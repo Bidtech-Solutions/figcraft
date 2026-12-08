@@ -1,0 +1,49 @@
+# A stand-in for the office: Traefik v3 and a container registry on this computer, so compose.yml,
+# deploy.sh and backup.sh run unchanged against them. dev/local.sh drives it; nothing here is used
+# in production.
+#
+#   https://figcraft.localhost/   Traefik's own self-signed certificate (browsers warn; tests skip
+#                                 the check). *.localhost needs no DNS: it is this computer.
+#   localhost:5000                the registry deploy.sh pulls from (LOCAL_REGISTRY)
+name: figcraft-local
+
+services:
+  traefik:
+    image: traefik:v3
+    restart: "no"
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=figcraft-local-traefik
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.websecure.address=:443
+      - --log.level=INFO
+      - --accesslog=true
+    ports:
+      - "127.0.0.1:80:80"
+      - "127.0.0.1:443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - traefik
+
+  registry:
+    image: registry:2
+    restart: "no"
+    ports:
+      - "127.0.0.1:5000:5000"
+    volumes:
+      - registry-data:/var/lib/registry
+
+networks:
+  traefik:
+    name: figcraft-local-traefik
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+
+volumes:
+  registry-data:
+    name: figcraft-local-registry

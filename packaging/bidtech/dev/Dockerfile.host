@@ -1,0 +1,4 @@
+# Stands in for the office server in local tests: a Linux shell with the Docker CLI and Compose,
+# talking to this computer's Docker daemon, where deploy.sh and backup.sh run as they would there.
+FROM docker:cli
+RUN apk add --no-cache bash coreutils findutils grep

@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# The local stand-in for the office server: Traefik and a registry (compose.local.yml), and a
+# "host" container where deploy.sh and backup.sh run from /opt/figcraft-local, as the deploy user
+# would on the server. Nothing here touches the real server.
+#
+#   local.sh up                 start Traefik and the registry
+#   local.sh build <tag>        build the images (dev/build-images.sh) and push them to the registry
+#   local.sh install            copy compose.yml and the scripts, write .env
+#   local.sh deploy <tag>       run deploy.sh <tag>
+#   local.sh backup             run backup.sh nightly
+#   local.sh host <command...>  run a command in /opt/figcraft-local
+#   local.sh down               stop everything, keep the data
+#   local.sh clean              stop everything and remove what these commands made
+#
+# Then open https://figcraft.localhost/app/ (accept the self-signed certificate).
+# LOCAL_ALLOWLIST overrides IP_ALLOWLIST (default: the private ranges, so this computer gets in).
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+pkg="$(cd "$here/.." && pwd)"
+
+path=/opt/figcraft-local
+registry=localhost:5000/bidtech
+host_image=figcraft-local-host
+# Docker Desktop on Windows wants C:/... for files of this checkout.
+if command -v cygpath >/dev/null 2>&1; then pkg_host="$(cygpath -m "$pkg")"; here_host="$(cygpath -m "$here")"; else pkg_host="$pkg"; here_host="$here"; fi
+
+host() {
+  if ! docker image inspect "$host_image" >/dev/null 2>&1; then
+    docker build -q -t "$host_image" -f "$here_host/Dockerfile.host" "$here_host" >/dev/null
+  fi
+  # The same path inside and outside, so the paths deploy.sh hands to `docker run -v` are right.
+  # These are paths in Docker's Linux VM: Git Bash must not rewrite them.
+  MSYS_NO_PATHCONV=1 docker run --rm -i -v /var/run/docker.sock:/var/run/docker.sock -v "$path:$path" -w "$path" "$host_image" "$@"
+}
+
+local_compose() {
+  docker compose -f "$pkg_host/compose.local.yml" "$@"
+}
+
+cmd="${1:-}"
+shift || true
+case "$cmd" in
+  up)
+    local_compose up -d --wait
+    ;;
+  build)
+    tag="${1:?usage: local.sh build <tag>}"
+    LOCAL_REGISTRY="$registry" PUSH=1 bash "$here/build-images.sh" "$tag" figcraft.localhost
+    ;;
+  install)
+    tar -C "$pkg" -cf - compose.yml common.sh backup.sh deploy.sh | host tar -xf - -C "$path"
+    host bash -euc "cat >.env && chmod 600 .env && chmod 700 deploy.sh backup.sh" <<EOF
+FIGCRAFT_IMAGE_PREFIX=$registry
+GHCR_PULL_USER=
+FIGCRAFT_DOMAIN=figcraft.localhost
+TRAEFIK_NETWORK=figcraft-local-traefik
+TRAEFIK_ENTRYPOINT=websecure
+TRAEFIK_CERTRESOLVER=none
+TRUSTED_PROXY=172.31.250.0/24
+IP_ALLOWLIST=${LOCAL_ALLOWLIST:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1/32}
+MAX_FILE_MB=64
+BACKUP_DIR=$path/backups
+BACKUP_KEEP=3
+EOF
+    echo "installed in $path"
+    ;;
+  deploy)
+    host ./deploy.sh "${1:?usage: local.sh deploy <tag>}" </dev/null
+    ;;
+  backup)
+    host ./backup.sh nightly
+    ;;
+  host)
+    host "$@"
+    ;;
+  down)
+    host bash -c 'if [[ -f compose.yml ]]; then FIGCRAFT_TAG="$(cat .deployed-tag 2>/dev/null || echo none)" docker compose down; fi' || true
+    local_compose down
+    ;;
+  clean)
+    host bash -c 'if [[ -f compose.yml ]]; then FIGCRAFT_TAG="$(cat .deployed-tag 2>/dev/null || echo none)" docker compose down -v; fi' || true
+    host bash -c "rm -rf $path/* $path/.env $path/.deployed-tag" || true
+    MSYS_NO_PATHCONV=1 docker volume rm figcraft-local-registry >/dev/null 2>&1 || true
+    local_compose down -v
+    docker volume rm figcraft-data 2>/dev/null || true
+    for repo in figcraft-server figcraft-web; do
+      docker images "$registry/$repo" --format '{{.Repository}}:{{.Tag}}' | xargs -r docker rmi >/dev/null 2>&1 || true
+    done
+    docker rmi "$host_image" >/dev/null 2>&1 || true
+    echo "cleaned (the dev build volumes figcraft-dev-* stay: see dev/cargo.sh)"
+    ;;
+  *)
+    sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    exit 1
+    ;;
+esac
