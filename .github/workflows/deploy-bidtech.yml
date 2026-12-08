@@ -1,0 +1,296 @@
+# Bidtech: build FigCraft and put it live on the office server on every push to main.
+# Setup and the Variables and Secrets it reads: packaging/bidtech/README.md.
+#
+# Run it by hand (Actions > Deploy Bidtech > Run workflow) with a tag to put an earlier build live
+# again without building: the tag is the commit SHA of that build.
+name: Deploy Bidtech
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag (commit SHA) to deploy again without building; empty builds this commit"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# One deploy at a time, and never cut one short halfway.
+concurrency:
+  group: deploy-bidtech
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  config:
+    name: Settings
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      prefix: ${{ steps.out.outputs.prefix }}
+      tag: ${{ steps.out.outputs.tag }}
+      build: ${{ steps.out.outputs.build }}
+    steps:
+      - id: out
+        env:
+          OWNER: ${{ github.repository_owner }}
+          INPUT_TAG: ${{ inputs.tag }}
+          DOMAIN: ${{ vars.FIGCRAFT_DOMAIN }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]]; then
+            echo "::error::Set the repository variable FIGCRAFT_DOMAIN (for example figcraft.bidtech.co.id)"
+            exit 1
+          fi
+          echo "prefix=ghcr.io/${OWNER,,}" >>"$GITHUB_OUTPUT"
+          if [[ -n "$INPUT_TAG" ]]; then
+            if ! [[ "$INPUT_TAG" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::tag must be a full 40-character commit SHA"
+              exit 1
+            fi
+            echo "tag=$INPUT_TAG" >>"$GITHUB_OUTPUT"
+            echo "build=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "tag=$GITHUB_SHA" >>"$GITHUB_OUTPUT"
+            echo "build=true" >>"$GITHUB_OUTPUT"
+          fi
+
+  check:
+    name: Checks
+    needs: config
+    if: needs.config.outputs.build == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@main
+        with:
+          components: rustfmt,clippy
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+          components: ${{ steps.rust.outputs.components }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: bidtech-check
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Lint figcraft-server
+        run: cargo clippy -p figcraft-server --all-targets --locked -- -D warnings
+      - name: Test figcraft-server
+        run: cargo test -p figcraft-server --locked
+      - name: Lint deploy scripts
+        run: shellcheck packaging/bidtech/*.sh
+
+  build-server:
+    name: Build figcraft-server image
+    needs: config
+    if: needs.config.outputs.build == 'true'
+    # 22.04 (glibc 2.35), so the binary runs on the image's Debian 12 (glibc 2.36).
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@main
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+          components: ${{ steps.rust.outputs.components }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: bidtech-server
+      - name: Build
+        run: cargo build --release --locked -p figcraft-server
+      - name: Build and push the image
+        env:
+          IMAGE: ${{ needs.config.outputs.prefix }}/figcraft-server
+          TAG: ${{ needs.config.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          ctx="$RUNNER_TEMP/server-image"
+          mkdir -p "$ctx/data"
+          cp target/release/figcraft-server packaging/bidtech/server.toml "$ctx/"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker build -f packaging/bidtech/Dockerfile.server \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$IMAGE:$TAG" -t "$IMAGE:main" "$ctx"
+          docker push "$IMAGE:$TAG"
+          docker push "$IMAGE:main"
+
+  build-web:
+    name: Build figcraft-web image
+    needs: config
+    if: needs.config.outputs.build == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@main
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+          components: ${{ steps.rust.outputs.components }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: bidtech-web
+      - uses: storytold/craft-common-actions/actions/install-trunk@main
+        with:
+          trunk-version: "0.21.14"
+      # The same craft-fonts commit as the upstream release: the browser has no system fonts.
+      - name: Check out craft-fonts
+        uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - name: Build the site
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: "1"
+          # Desktop-style sharing defaults to our server, never the public one upstream ships.
+          FIGCRAFT_DEFAULT_SERVER: wss://${{ vars.FIGCRAFT_DOMAIN }}/ws/
+        run: packaging/web/package.sh
+      - name: Name the Bidtech server in the page
+        env:
+          DOMAIN: ${{ vars.FIGCRAFT_DOMAIN }}
+        run: packaging/bidtech/inject-meta.sh dist/web "wss://$DOMAIN/ws/"
+      - name: Build and push the image
+        env:
+          IMAGE: ${{ needs.config.outputs.prefix }}/figcraft-web
+          TAG: ${{ needs.config.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          ctx="$RUNNER_TEMP/web-image"
+          mkdir -p "$ctx"
+          cp -R dist/web "$ctx/site"
+          cp packaging/bidtech/nginx.conf "$ctx/"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker build -f packaging/bidtech/Dockerfile.web \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$IMAGE:$TAG" -t "$IMAGE:main" "$ctx"
+          docker push "$IMAGE:$TAG"
+          docker push "$IMAGE:main"
+
+  deploy:
+    name: Deploy to the office server
+    needs: [config, check, build-server, build-web]
+    # A rebuild must pass every job; a redeploy of an earlier tag skips them.
+    if: >-
+      !cancelled() && needs.config.result == 'success' &&
+      (needs.config.outputs.build == 'false' ||
+       (needs.check.result == 'success' && needs.build-server.result == 'success' && needs.build-web.result == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: https://${{ vars.FIGCRAFT_DOMAIN }}/app/
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging/bidtech
+      - name: Prepare SSH and .env
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/figcraft' }}
+          FIGCRAFT_IMAGE_PREFIX: ${{ needs.config.outputs.prefix }}
+          GHCR_PULL_USER: ${{ vars.GHCR_PULL_USER }}
+          FIGCRAFT_DOMAIN: ${{ vars.FIGCRAFT_DOMAIN }}
+          TRAEFIK_NETWORK: ${{ vars.TRAEFIK_NETWORK }}
+          TRAEFIK_ENTRYPOINT: ${{ vars.TRAEFIK_ENTRYPOINT || 'websecure' }}
+          TRAEFIK_CERTRESOLVER: ${{ vars.TRAEFIK_CERTRESOLVER }}
+          TRUSTED_PROXY: ${{ vars.TRUSTED_PROXY || '172.16.0.0/12' }}
+          IP_ALLOWLIST: ${{ vars.IP_ALLOWLIST }}
+          MAX_FILE_MB: ${{ vars.MAX_FILE_MB || '64' }}
+          BACKUP_DIR: ${{ vars.BACKUP_DIR || '/opt/figcraft/backups' }}
+          BACKUP_KEEP: ${{ vars.BACKUP_KEEP || '14' }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for v in DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS TRAEFIK_NETWORK TRAEFIK_CERTRESOLVER IP_ALLOWLIST; do
+            [[ -n "${!v}" ]] || missing+=("$v")
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::Not set in the repository's Secrets or Variables: ${missing[*]} (packaging/bidtech/README.md)"
+            exit 1
+          fi
+          [[ "$DEPLOY_PATH" =~ ^/[A-Za-z0-9/_.-]+$ ]] || { echo "::error::DEPLOY_PATH must be an absolute path"; exit 1; }
+          [[ "$DEPLOY_PORT" =~ ^[0-9]+$ ]] || { echo "::error::DEPLOY_PORT must be a number"; exit 1; }
+          # A value must stay on one line of .env.
+          for v in FIGCRAFT_IMAGE_PREFIX GHCR_PULL_USER FIGCRAFT_DOMAIN TRAEFIK_NETWORK TRAEFIK_ENTRYPOINT TRAEFIK_CERTRESOLVER TRUSTED_PROXY IP_ALLOWLIST MAX_FILE_MB BACKUP_DIR BACKUP_KEEP; do
+            [[ "${!v}" != *$'\n'* ]] || { echo "::error::$v must be one line"; exit 1; }
+          done
+
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" >~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" >~/.ssh/known_hosts
+          chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
+          {
+            echo "Host figcraft-server"
+            echo "  HostName $DEPLOY_HOST"
+            echo "  Port $DEPLOY_PORT"
+            echo "  User $DEPLOY_USER"
+            echo "  IdentityFile ~/.ssh/deploy_key"
+            echo "  IdentitiesOnly yes"
+            echo "  StrictHostKeyChecking yes"
+          } >~/.ssh/config
+
+          umask 077
+          {
+            for v in FIGCRAFT_IMAGE_PREFIX GHCR_PULL_USER FIGCRAFT_DOMAIN TRAEFIK_NETWORK TRAEFIK_ENTRYPOINT TRAEFIK_CERTRESOLVER TRUSTED_PROXY IP_ALLOWLIST MAX_FILE_MB BACKUP_DIR BACKUP_KEEP; do
+              printf '%s=%s\n' "$v" "${!v}"
+            done
+          } >"$RUNNER_TEMP/figcraft.env"
+          echo "DEPLOY_PATH=$DEPLOY_PATH" >>"$GITHUB_ENV"
+      - name: Copy the files
+        run: |
+          set -euo pipefail
+          ssh figcraft-server "mkdir -p '$DEPLOY_PATH'"
+          scp -q packaging/bidtech/compose.yml packaging/bidtech/common.sh packaging/bidtech/backup.sh \
+            packaging/bidtech/deploy.sh figcraft-server:"$DEPLOY_PATH/"
+          scp -q "$RUNNER_TEMP/figcraft.env" figcraft-server:"$DEPLOY_PATH/.env"
+          ssh figcraft-server "chmod 600 '$DEPLOY_PATH/.env' && chmod 700 '$DEPLOY_PATH/deploy.sh' '$DEPLOY_PATH/backup.sh'"
+      - name: Deploy
+        env:
+          TAG: ${{ needs.config.outputs.tag }}
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        run: printf '%s' "$GHCR_PULL_TOKEN" | ssh figcraft-server "'$DEPLOY_PATH/deploy.sh' '$TAG'"
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key "$RUNNER_TEMP/figcraft.env"
