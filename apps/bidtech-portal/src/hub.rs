@@ -101,7 +101,9 @@ impl Backend for PortalBackend {
                 Err(reason) => AdminReply::Failed { reason }.into(),
             },
             Admin::Files => AdminReply::Files(self.store.list(open)).into(),
-            Admin::Rename { file, name } => self.store.rename(&file, &name).map_or_else(|reason| AdminReply::Failed { reason }.into(), |()| AdminReply::Done.into()),
+            Admin::Rename { file, name } => {
+                self.store.rename(&file, &name).map_or_else(|reason| AdminReply::Failed { reason }.into(), |()| AdminReply::Done.into())
+            }
             // A ticket's sessions (`t-<id>`): disconnected; the store has nothing to forget.
             Admin::Revoke { file, link } if link.starts_with("t-") => {
                 Handled { reply: AdminReply::Done, revoked: vec![(file, link)], removed: None, blocked: None }
@@ -174,7 +176,7 @@ pub fn start(settings: &HubSettings, db: Arc<Db>) -> Result<RunningHub, String> 
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let key = secret::token()?;
     let limits = cfg.net();
-    let hosting = Hosting::serve(listener, PortalBackend::new(store, db, key.clone()), limits.clone()).map_err(|e| format!("can't start the hub: {e}"))?;
+    let hosting = Hosting::serve(listener, PortalBackend::new(store, db, key.clone()), limits).map_err(|e| format!("can't start the hub: {e}"))?;
     log::info!("hub listening on {addr}, files in {}", cfg.data.display());
     Ok(RunningHub { hosting, client: HubClient { addr, key, limits } })
 }

@@ -46,3 +46,6 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 
 [dev-dependencies]
 tempfile = "3"
+# Real clients joining the hub in the integration tests, as the app joins.
+figcraft-engine = { workspace = true }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

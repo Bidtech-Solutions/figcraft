@@ -30,7 +30,7 @@ if [[ -t 0 && -t 1 ]]; then tty=(-it); fi
 
 # Passed on only when set: an empty FIGCRAFT_DEFAULT_SERVER means "no default server" to the build.
 envs=()
-for v in FIGCRAFT_DEFAULT_SERVER CRAFT_FONTS_DIR CRAFT_FONTS_REQUIRED; do
+for v in FIGCRAFT_DEFAULT_SERVER CRAFT_FONTS_DIR CRAFT_FONTS_REQUIRED FIGCRAFT_VERSION; do
   if [[ -n "${!v+set}" ]]; then envs+=(-e "$v=${!v}"); fi
 done
 

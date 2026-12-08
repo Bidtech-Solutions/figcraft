@@ -105,3 +105,79 @@ pub fn effective(who: &Principal, chain: &[Object], grants: &[Grant]) -> Option<
     }
     grants.iter().filter(|g| who.is(g.subject) && chain.contains(&g.object)).map(|g| g.role).max()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ANA: i64 = 1;
+    const BUDI: i64 = 2;
+    const DESIGN: i64 = 10;
+    const ROOT: i64 = 100;
+    const SUB: i64 = 101;
+
+    fn g(subject: Subject, object: Object, role: Role) -> Grant {
+        Grant { subject, object, role }
+    }
+
+    fn file() -> Object {
+        Object::File("f".into())
+    }
+
+    /// The file "f" in folder SUB in folder ROOT.
+    fn chain() -> Vec<Object> {
+        vec![file(), Object::Folder(SUB), Object::Folder(ROOT)]
+    }
+
+    fn ana(teams: &[i64]) -> Principal {
+        Principal { user: ANA, teams: teams.to_vec(), admin: false, disabled: false }
+    }
+
+    #[test]
+    fn the_highest_grant_on_the_file_or_a_folder_holding_it_wins() {
+        use Role::*;
+        let cases: Vec<(&str, Principal, Vec<Grant>, Option<Role>)> = vec![
+            ("nothing granted", ana(&[]), vec![], None),
+            ("on the file", ana(&[]), vec![g(Subject::User(ANA), file(), Editor)], Some(Editor)),
+            ("on its folder", ana(&[]), vec![g(Subject::User(ANA), Object::Folder(SUB), Viewer)], Some(Viewer)),
+            ("on the outer folder", ana(&[]), vec![g(Subject::User(ANA), Object::Folder(ROOT), Commenter)], Some(Commenter)),
+            (
+                "the folder gives more than the file",
+                ana(&[]),
+                vec![g(Subject::User(ANA), file(), Viewer), g(Subject::User(ANA), Object::Folder(ROOT), Editor)],
+                Some(Editor),
+            ),
+            (
+                "the file gives more than the folder",
+                ana(&[]),
+                vec![g(Subject::User(ANA), file(), Owner), g(Subject::User(ANA), Object::Folder(SUB), Viewer)],
+                Some(Owner),
+            ),
+            ("through a team she is in", ana(&[DESIGN]), vec![g(Subject::Team(DESIGN), Object::Folder(ROOT), Editor)], Some(Editor)),
+            ("through a team she isn't in", ana(&[]), vec![g(Subject::Team(DESIGN), Object::Folder(ROOT), Editor)], None),
+            (
+                "her own grant and her team's: the higher",
+                ana(&[DESIGN]),
+                vec![g(Subject::User(ANA), file(), Commenter), g(Subject::Team(DESIGN), Object::Folder(SUB), Editor)],
+                Some(Editor),
+            ),
+            ("someone else's grant", ana(&[]), vec![g(Subject::User(BUDI), file(), Owner)], None),
+            ("a grant on a folder elsewhere", ana(&[]), vec![g(Subject::User(ANA), Object::Folder(999), Owner)], None),
+            ("a grant on another file", ana(&[]), vec![g(Subject::User(ANA), Object::File("other".into()), Owner)], None),
+            ("an administrator", Principal { admin: true, ..ana(&[]) }, vec![], Some(Owner)),
+            ("a disabled account", Principal { disabled: true, ..ana(&[]) }, vec![g(Subject::User(ANA), file(), Owner)], None),
+            ("a disabled administrator", Principal { admin: true, disabled: true, ..ana(&[]) }, vec![], None),
+        ];
+        for (what, who, grants, want) in cases {
+            assert_eq!(effective(&who, &chain(), &grants), want, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_folder_grant_does_not_reach_up_or_sideways() {
+        // A grant on SUB covers the file inside it, not ROOT around it.
+        let grants = vec![g(Subject::User(ANA), Object::Folder(SUB), Role::Editor)];
+        assert_eq!(effective(&ana(&[]), &[Object::Folder(ROOT)], &grants), None);
+        assert_eq!(effective(&ana(&[]), &[Object::Folder(SUB), Object::Folder(ROOT)], &grants), Some(Role::Editor));
+    }
+}

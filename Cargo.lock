@@ -615,6 +615,7 @@ dependencies = [
  "env_logger",
  "figcraft-collab",
  "figcraft-collab-net",
+ "figcraft-engine",
  "figcraft-format",
  "figcraft-server",
  "getrandom 0.4.3",
@@ -627,6 +628,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower-http",
+ "tungstenite",
 ]
 
 [[package]]

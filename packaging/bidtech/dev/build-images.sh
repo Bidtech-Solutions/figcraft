@@ -35,7 +35,10 @@ echo "== craft-fonts $fonts_ref"
 
 echo "== web site"
 # The site goes to dist/web in this checkout; trunk caches its tools in the target volume.
-FIGCRAFT_DEFAULT_SERVER="$ws" CRAFT_FONTS_DIR=/fonts CRAFT_FONTS_REQUIRED=1 \
+# A Windows checkout has CRLF in Cargo.toml, which packaging/env.sh cannot read the version from.
+version="$(tr -d '\r' <"$root/Cargo.toml" | awk '/^\[/ { p = ($0 == "[workspace.package]"); next } p && $1 == "version" { gsub(/[" ]/, "", $3); print $3; exit }')"
+[[ -n "$version" ]] || { echo "error: no [workspace.package] version in Cargo.toml" >&2; exit 1; }
+FIGCRAFT_VERSION="$version" FIGCRAFT_DEFAULT_SERVER="$ws" CRAFT_FONTS_DIR=/fonts CRAFT_FONTS_REQUIRED=1 \
   "$cargo_sh" --run bash -euc 'export XDG_CACHE_HOME=/target/.cache; git config --global --add safe.directory /src; packaging/web/package.sh'
 
 out="$root/dist/bidtech"

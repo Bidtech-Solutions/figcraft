@@ -76,6 +76,12 @@ CREATE TABLE share_links (
     created INTEGER NOT NULL,
     revoked INTEGER
 );
+CREATE TABLE share_visits (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    share_link_id INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, share_link_id)
+);
 CREATE TABLE tickets (
     id INTEGER PRIMARY KEY,
     hash TEXT NOT NULL UNIQUE,
@@ -338,9 +344,11 @@ impl Db {
     /// The stored password hash of the account with `email`.
     pub fn password_of(&self, email: &str) -> Result<Option<(User, Option<String>)>> {
         let c = self.c();
-        c.query_row(&format!("SELECT {USER_COLS} FROM users WHERE email = ?1"), [email.trim()], |r| Ok((user_row(r)?, r.get::<_, Option<String>>(3)?)))
-            .optional()
-            .map_err(sql)
+        c.query_row(&format!("SELECT {USER_COLS} FROM users WHERE email = ?1"), [email.trim()], |r| {
+            Ok((user_row(r)?, r.get::<_, Option<String>>(3)?))
+        })
+        .optional()
+        .map_err(sql)
     }
 
     pub fn set_password(&self, user: i64, hash: &str) -> Result<()> {
@@ -373,7 +381,8 @@ impl Db {
         let token = secret::token()?;
         let c = self.c();
         c.execute("DELETE FROM invites WHERE user_id = ?1", [user]).map_err(sql)?;
-        c.execute("INSERT INTO invites (hash, user_id, expires) VALUES (?1, ?2, ?3)", params![secret::hash(&token), user, now() + ttl]).map_err(sql)?;
+        c.execute("INSERT INTO invites (hash, user_id, expires) VALUES (?1, ?2, ?3)", params![secret::hash(&token), user, now() + ttl])
+            .map_err(sql)?;
         Ok(token)
     }
 
@@ -473,7 +482,9 @@ impl Db {
         let c = self.c();
         let cols = USER_COLS.split(", ").map(|col| format!("u.{col}")).collect::<Vec<_>>().join(", ");
         let mut st = c
-            .prepare(&format!("SELECT {cols} FROM users u JOIN team_members m ON m.user_id = u.id WHERE m.team_id = ?1 ORDER BY u.name COLLATE NOCASE"))
+            .prepare(&format!(
+                "SELECT {cols} FROM users u JOIN team_members m ON m.user_id = u.id WHERE m.team_id = ?1 ORDER BY u.name COLLATE NOCASE"
+            ))
             .map_err(sql)?;
         st.query_map([team], user_row).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
     }
@@ -493,7 +504,8 @@ impl Db {
     pub fn create_folder(&self, parent: Option<i64>, name: &str, by: i64) -> Result<i64> {
         let name = clean_name(name)?;
         let c = self.c();
-        c.execute("INSERT INTO folders (parent_id, name, created_by, created) VALUES (?1, ?2, ?3, ?4)", params![parent, name, by, now()]).map_err(sql)?;
+        c.execute("INSERT INTO folders (parent_id, name, created_by, created) VALUES (?1, ?2, ?3, ?4)", params![parent, name, by, now()])
+            .map_err(sql)?;
         Ok(c.last_insert_rowid())
     }
 
@@ -538,7 +550,9 @@ impl Db {
     pub fn delete_folder(&self, id: i64) -> Result<()> {
         let c = self.c();
         let used: i64 = c
-            .query_row("SELECT (SELECT COUNT(*) FROM folders WHERE parent_id = ?1) + (SELECT COUNT(*) FROM files WHERE folder_id = ?1)", [id], |r| r.get(0))
+            .query_row("SELECT (SELECT COUNT(*) FROM folders WHERE parent_id = ?1) + (SELECT COUNT(*) FROM files WHERE folder_id = ?1)", [id], |r| {
+                r.get(0)
+            })
             .map_err(sql)?;
         if used > 0 {
             return Err("the folder isn't empty".into());
@@ -767,8 +781,9 @@ impl Db {
 
     pub fn share_links_of(&self, file: &str) -> Result<Vec<ShareLink>> {
         let c = self.c();
-        let mut st =
-            c.prepare("SELECT id, file_id, role, created, revoked FROM share_links WHERE file_id = ?1 AND revoked IS NULL ORDER BY id").map_err(sql)?;
+        let mut st = c
+            .prepare("SELECT id, file_id, role, created, revoked FROM share_links WHERE file_id = ?1 AND revoked IS NULL ORDER BY id")
+            .map_err(sql)?;
         st.query_map([file], |r| Ok(ShareLink { id: r.get(0)?, file: r.get(1)?, role: role_col(r.get(2)?)?, created: r.get(3)?, revoked: r.get(4)? }))
             .map_err(sql)?
             .collect::<rusqlite::Result<_>>()
@@ -777,6 +792,47 @@ impl Db {
 
     pub fn revoke_share_link(&self, id: i64) -> Result<()> {
         self.c().execute("UPDATE share_links SET revoked = ?1 WHERE id = ?2", params![now(), id]).map_err(sql).map(|_| ())
+    }
+
+    /// `user` opened share link `link`: it counts for them from now on, until it is revoked.
+    pub fn visit_share_link(&self, user: i64, link: i64) -> Result<()> {
+        self.c()
+            .execute(
+                "INSERT INTO share_visits (user_id, share_link_id, at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (user_id, share_link_id) DO UPDATE SET at = excluded.at",
+                params![user, link, now()],
+            )
+            .map_err(sql)
+            .map(|_| ())
+    }
+
+    /// The best share link `user` opened for `file` that still works: its id and role.
+    pub fn visited_link(&self, user: i64, file: &str) -> Result<Option<(i64, Role)>> {
+        let c = self.c();
+        let mut st = c
+            .prepare(
+                "SELECT l.id, l.role FROM share_visits v JOIN share_links l ON l.id = v.share_link_id
+                 WHERE v.user_id = ?1 AND l.file_id = ?2 AND l.revoked IS NULL",
+            )
+            .map_err(sql)?;
+        let links: Vec<(i64, Role)> = st
+            .query_map(params![user, file], |r| Ok((r.get(0)?, role_col(r.get(1)?)?)))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(sql)?;
+        Ok(links.into_iter().max_by_key(|(_, r)| *r))
+    }
+
+    /// The files `user` opened through share links that still work.
+    pub fn visited_files(&self, user: i64) -> Result<Vec<String>> {
+        let c = self.c();
+        let mut st = c
+            .prepare(
+                "SELECT DISTINCT l.file_id FROM share_visits v JOIN share_links l ON l.id = v.share_link_id
+                 WHERE v.user_id = ?1 AND l.revoked IS NULL",
+            )
+            .map_err(sql)?;
+        st.query_map([user], |r| r.get(0)).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
     }
 
     // ---- tickets ----------------------------------------------------------------------------------
@@ -798,7 +854,11 @@ impl Db {
     /// The unexpired ticket a token stands for.
     pub fn ticket(&self, token: &str) -> Result<Option<Ticket>> {
         self.c()
-            .query_row(&format!("SELECT {TICKET_COLS} FROM tickets WHERE hash = ?1 AND expires > ?2"), params![secret::hash(token), now()], ticket_row)
+            .query_row(
+                &format!("SELECT {TICKET_COLS} FROM tickets WHERE hash = ?1 AND expires > ?2"),
+                params![secret::hash(token), now()],
+                ticket_row,
+            )
             .optional()
             .map_err(sql)
     }
@@ -857,13 +917,16 @@ impl Db {
 
     pub fn audit(&self, user: Option<i64>, action: &str, target: &str, detail: &str) -> Result<()> {
         self.c()
-            .execute("INSERT INTO audit (at, user_id, action, target, detail) VALUES (?1, ?2, ?3, ?4, ?5)", params![now(), user, action, target, detail])
+            .execute(
+                "INSERT INTO audit (at, user_id, action, target, detail) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![now(), user, action, target, detail],
+            )
             .map_err(sql)
             .map(|_| ())
     }
 
-    /// The latest `limit` audit entries: (time, who, action, target, detail).
-    pub fn audit_log(&self, limit: i64) -> Result<Vec<(i64, String, String, String, String)>> {
+    /// The latest `limit` audit entries, newest first.
+    pub fn audit_log(&self, limit: i64) -> Result<Vec<AuditEntry>> {
         let c = self.c();
         let mut st = c
             .prepare(
@@ -871,6 +934,19 @@ impl Db {
                  ORDER BY a.id DESC LIMIT ?1",
             )
             .map_err(sql)?;
-        st.query_map([limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
+        st.query_map([limit], |r| Ok(AuditEntry { at: r.get(0)?, email: r.get(1)?, action: r.get(2)?, target: r.get(3)?, detail: r.get(4)? }))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(sql)
     }
+}
+
+/// One audit log line; `email` is empty when nobody signed in did it.
+#[derive(Clone, Debug)]
+pub struct AuditEntry {
+    pub at: i64,
+    pub email: String,
+    pub action: String,
+    pub target: String,
+    pub detail: String,
 }
