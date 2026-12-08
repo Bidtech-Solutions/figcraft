@@ -36,9 +36,11 @@ env_logger = { version = "0.11", default-features = false, features = ["humantim
 # HTTP: the dashboard, the editor's page, OAuth and MCP.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "query", "json", "multipart"] }
-tower-http = { version = "0.6", features = ["fs", "compression-gzip", "limit", "set-header"] }
+tower-http = { version = "0.6", features = ["fs"] }
+# Calling the static file service from a handler (already in the tree through axum).
+tower = { version = "0.5", default-features = false, features = ["util"] }
 # HTML with escaping checked at compile time.
-maud = "0.27"
+maud = { version = "0.27", features = ["axum"] }
 # Passwords.
 argon2 = { version = "0.5", features = ["std"] }
 # Accounts, folders, permissions: one SQLite file (compiled in; SQLite is public domain).

@@ -1,0 +1,239 @@
+//! The portal's web pages: sign-in, the file list, the editor's page and administration. Pages are
+//! HTML made on the server ([`maud`]), with no scripts; forms post back with a CSRF token.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use figcraft_collab_net::ProxyRange;
+
+use crate::auth::Limiter;
+use crate::config::PortalConfig;
+use crate::db::{Db, User};
+use crate::hub::HubClient;
+use crate::i18n::Lang;
+
+mod account;
+mod admin;
+mod editor;
+mod files;
+pub mod pages;
+
+/// Everything a request may need.
+pub struct App {
+    pub cfg: PortalConfig,
+    pub db: Arc<Db>,
+    pub hub: HubClient,
+    pub limiter: Limiter,
+    pub proxy: Option<ProxyRange>,
+    /// The editor's `index.html`, read once at start.
+    pub index: String,
+}
+
+pub type Shared = Arc<App>;
+
+impl App {
+    pub fn new(cfg: PortalConfig, db: Arc<Db>, hub: HubClient, index: String) -> Result<App, String> {
+        let proxy = match cfg.trusted_proxy.as_deref() {
+            Some(p) => Some(ProxyRange::parse(p).ok_or("PORTAL_TRUSTED_PROXY must be an address or a range like 172.16.0.0/12")?),
+            None => None,
+        };
+        // Ten wrong passwords per email, fifty per address, in 15 minutes.
+        Ok(App { cfg, db, hub, limiter: Limiter::new(15 * 60, 10, 50), proxy, index })
+    }
+
+    /// The session cookie's name: `__Host-` makes browsers keep it to this exact site over HTTPS.
+    pub fn cookie_name(&self) -> &'static str {
+        if self.cfg.secure() { "__Host-bt_session" } else { "bt_session" }
+    }
+
+    fn cookie(&self, token: &str, max_age: i64) -> String {
+        let secure = if self.cfg.secure() { "; Secure" } else { "" };
+        format!("{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}", self.cookie_name())
+    }
+}
+
+/// The routes. Static editor files come from `cfg.site`.
+pub fn router(app: Shared) -> Router {
+    let max_upload = usize::try_from(app.cfg.max_file_mb.saturating_mul(1024 * 1024)).unwrap_or(usize::MAX).saturating_add(64 * 1024);
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/login", get(account::login_page).post(account::login))
+        .route("/logout", post(account::logout))
+        .route("/invite/{token}", get(account::invite_page).post(account::invite))
+        .route("/account", get(account::account_page))
+        .route("/account/password", post(account::change_password))
+        .route("/", get(files::home))
+        .route("/folder/{id}", get(files::folder))
+        .route("/folders", post(files::new_folder))
+        .route("/files", post(files::new_file))
+        .route("/files/import", post(files::import).layer(DefaultBodyLimit::max(max_upload)))
+        .route("/app/", get(editor::page))
+        .route("/app/index.html", get(|| async { Redirect::to("/") }))
+        .route("/app/{*path}", get(editor::asset))
+        .route("/app", get(|| async { Redirect::to("/app/") }))
+        .route("/admin/people", get(admin::people).post(admin::add_person))
+        .route("/admin/people/{id}", post(admin::change_person))
+        .fallback(|lang: Lang| async move { Problem::new(StatusCode::NOT_FOUND, lang.t("Page not found.")) })
+        .with_state(app)
+}
+
+/// Run a blocking job (the database, the hub) off the async threads.
+pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, Problem> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| {
+        log::error!("a request's job stopped: {e}");
+        Problem::internal()
+    })
+}
+
+/// An error page.
+#[derive(Debug)]
+pub struct Problem {
+    pub status: StatusCode,
+    pub message: String,
+}
+
+impl Problem {
+    pub fn new(status: StatusCode, message: impl Into<String>) -> Problem {
+        Problem { status, message: message.into() }
+    }
+
+    /// Something broke on our side: the details go to the log, not the page.
+    pub fn internal() -> Problem {
+        Problem::new(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong. Try again, or tell an administrator.")
+    }
+
+    pub fn not_found(lang: Lang) -> Problem {
+        Problem::new(StatusCode::NOT_FOUND, lang.t("Not found, or you don't have access."))
+    }
+}
+
+/// A database or hub error: logged, and shown as [`Problem::internal`].
+pub fn internal(e: String) -> Problem {
+    log::error!("{e}");
+    Problem::internal()
+}
+
+impl IntoResponse for Problem {
+    fn into_response(self) -> Response {
+        // The message is already in the page's language, except the internal one (a key).
+        let body = pages::problem(&self.message);
+        let mut r = (self.status, body).into_response();
+        no_store(r.headers_mut());
+        r
+    }
+}
+
+pub fn no_store(h: &mut HeaderMap) {
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Lang {
+    type Rejection = std::convert::Infallible;
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        Ok(Lang::from_accept(parts.headers.get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok())))
+    }
+}
+
+/// The address the request came from (through the trusted proxy, the one it saw).
+pub struct ClientIp(pub IpAddr);
+
+impl FromRequestParts<Shared> for ClientIp {
+    type Rejection = std::convert::Infallible;
+    async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Result<Self, Self::Rejection> {
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map_or(IpAddr::from([0, 0, 0, 0]), |c| c.0.ip());
+        let fwd = parts.headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
+        Ok(ClientIp(crate::auth::client_ip(peer, fwd, app.proxy.as_ref())))
+    }
+}
+
+/// The signed-in person. Pages that need one send everyone else to the sign-in page.
+pub struct Signed {
+    pub user: User,
+    /// The session token's hash (tickets are tied to it).
+    pub session_hash: String,
+    pub csrf: String,
+    pub expires: i64,
+    pub lang: Lang,
+}
+
+impl Signed {
+    /// Refuse a form whose CSRF token isn't this session's, or that came from another site.
+    pub fn check(&self, form_csrf: &str, headers: &HeaderMap, app: &App) -> Result<(), Problem> {
+        if crate::secret::same(form_csrf, &self.csrf) && same_origin(headers, app) {
+            Ok(())
+        } else {
+            Err(Problem::new(StatusCode::FORBIDDEN, self.lang.t("This form expired. Try again.")))
+        }
+    }
+
+    pub fn admin_only(&self) -> Result<(), Problem> {
+        if self.user.admin { Ok(()) } else { Err(Problem::new(StatusCode::FORBIDDEN, self.lang.t("Only administrators can do that."))) }
+    }
+}
+
+/// A form post from this site: `Origin` (or, without it, `Sec-Fetch-Site`) must say so. Browsers
+/// that send neither are let through: the CSRF token still has to match.
+pub fn same_origin(headers: &HeaderMap, app: &App) -> bool {
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        return origin.to_str().is_ok_and(|o| o == app.cfg.public_url);
+    }
+    headers.get("sec-fetch-site").is_none_or(|s| s == "same-origin" || s == "none")
+}
+
+/// The session cookie's token.
+pub fn session_token(headers: &HeaderMap, app: &App) -> Option<String> {
+    let name = app.cookie_name();
+    headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|c| {
+        let (k, v) = c.trim().split_once('=')?;
+        (k == name && !v.is_empty()).then(|| v.to_string())
+    })
+}
+
+/// Send to the sign-in page, coming back to `back` (a path on this site) afterwards.
+pub struct ToSignIn(pub String);
+
+impl IntoResponse for ToSignIn {
+    fn into_response(self) -> Response {
+        let back =
+            if self.0.starts_with('/') && !self.0.starts_with("//") && self.0 != "/" { format!("?next={}", encode(&self.0)) } else { String::new() };
+        Redirect::to(&format!("/login{back}")).into_response()
+    }
+}
+
+impl FromRequestParts<Shared> for Signed {
+    type Rejection = Response;
+    async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Result<Self, Self::Rejection> {
+        let lang = Lang::from_accept(parts.headers.get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok()));
+        let here = parts.uri.path_and_query().map_or("/".to_string(), |p| p.as_str().to_string());
+        let Some(token) = session_token(&parts.headers, app) else { return Err(ToSignIn(here).into_response()) };
+        let db = app.db.clone();
+        let found = blocking(move || -> Result<_, String> {
+            let Some(s) = db.session(&token)? else { return Ok(None) };
+            let Some(user) = db.user(s.user)? else { return Ok(None) };
+            Ok((!user.disabled).then(|| (user, s, crate::secret::hash(&token))))
+        })
+        .await
+        .map_err(IntoResponse::into_response)?
+        .map_err(|e| internal(e).into_response())?;
+        match found {
+            Some((user, s, session_hash)) => Ok(Signed { user, session_hash, csrf: s.csrf, expires: s.expires, lang }),
+            None => Err(ToSignIn(here).into_response()),
+        }
+    }
+}
+
+/// Percent-encode `s` for a query value.
+pub fn encode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// A redirect after a form post (303: the browser follows it with a GET).
+pub fn see_other(to: &str) -> Response {
+    Redirect::to(to).into_response()
+}
