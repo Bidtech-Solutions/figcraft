@@ -1,0 +1,876 @@
+//! The portal's database: accounts, sessions, teams, folders, the files the store keeps, grants,
+//! share links and the tickets a browser or an MCP worker joins a file with. One SQLite file;
+//! every token is kept as a hash ([`crate::secret`]).
+
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use crate::roles::{Grant, Object, Principal, Role, Subject, effective};
+use crate::secret::{self, now};
+
+/// The schema, one entry per version: a database at version n runs the entries after n.
+const MIGRATIONS: &[&str] = &[r"
+CREATE TABLE users (
+    id INTEGER PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name TEXT NOT NULL,
+    password TEXT,
+    admin INTEGER NOT NULL DEFAULT 0,
+    disabled INTEGER NOT NULL DEFAULT 0,
+    created INTEGER NOT NULL
+);
+CREATE TABLE invites (
+    hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires INTEGER NOT NULL
+);
+CREATE TABLE sessions (
+    hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    csrf TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    expires INTEGER NOT NULL
+);
+CREATE TABLE teams (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE
+);
+CREATE TABLE team_members (
+    team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (team_id, user_id)
+);
+CREATE TABLE folders (
+    id INTEGER PRIMARY KEY,
+    parent_id INTEGER REFERENCES folders(id),
+    name TEXT NOT NULL,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created INTEGER NOT NULL,
+    trashed INTEGER
+);
+CREATE TABLE files (
+    id TEXT PRIMARY KEY,
+    folder_id INTEGER REFERENCES folders(id),
+    name TEXT NOT NULL,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created INTEGER NOT NULL,
+    trashed INTEGER
+);
+CREATE TABLE grants (
+    subject_kind TEXT NOT NULL CHECK (subject_kind IN ('user', 'team')),
+    subject_id INTEGER NOT NULL,
+    object_kind TEXT NOT NULL CHECK (object_kind IN ('folder', 'file')),
+    object_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    PRIMARY KEY (subject_kind, subject_id, object_kind, object_id)
+);
+CREATE INDEX grants_object ON grants (object_kind, object_id);
+CREATE TABLE share_links (
+    id INTEGER PRIMARY KEY,
+    hash TEXT NOT NULL UNIQUE,
+    file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created INTEGER NOT NULL,
+    revoked INTEGER
+);
+CREATE TABLE tickets (
+    id INTEGER PRIMARY KEY,
+    hash TEXT NOT NULL UNIQUE,
+    file_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    share_link_id INTEGER REFERENCES share_links(id) ON DELETE CASCADE,
+    session_hash TEXT,
+    kind TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    expires INTEGER NOT NULL,
+    admitted TEXT
+);
+CREATE INDEX tickets_file ON tickets (file_id);
+CREATE TABLE audit (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    user_id INTEGER,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+"];
+
+pub type Result<T> = std::result::Result<T, String>;
+
+fn sql(e: rusqlite::Error) -> String {
+    format!("database: {e}")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct User {
+    pub id: i64,
+    pub email: String,
+    pub name: String,
+    pub admin: bool,
+    pub disabled: bool,
+    pub has_password: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub user: i64,
+    pub csrf: String,
+    pub expires: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folder {
+    pub id: i64,
+    pub parent: Option<i64>,
+    pub name: String,
+    pub trashed: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileRow {
+    pub id: String,
+    pub folder: Option<i64>,
+    pub name: String,
+    pub created_by: Option<i64>,
+    pub created: i64,
+    pub trashed: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Team {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareLink {
+    pub id: i64,
+    pub file: String,
+    pub role: Role,
+    pub created: i64,
+    pub revoked: Option<i64>,
+}
+
+/// What a ticket was made for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TicketKind {
+    /// A browser tab of a signed-in person.
+    Web,
+    /// An MCP worker acting for a person.
+    Mcp,
+}
+
+impl TicketKind {
+    fn id(self) -> &'static str {
+        match self {
+            TicketKind::Web => "web",
+            TicketKind::Mcp => "mcp",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ticket {
+    pub id: i64,
+    pub file: String,
+    pub user: i64,
+    pub share_link: Option<i64>,
+    pub session_hash: Option<String>,
+    pub expires: i64,
+    /// The role it was last let in with (None: not used yet).
+    pub admitted: Option<Role>,
+}
+
+impl Ticket {
+    /// The link id the hub knows the ticket's sessions by: revoking it disconnects them.
+    pub fn link(&self) -> String {
+        format!("t-{}", self.id)
+    }
+}
+
+/// A grant as the dashboard shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantRow {
+    pub subject: Subject,
+    pub subject_name: String,
+    pub role: Role,
+}
+
+pub struct Db {
+    conn: Mutex<Connection>,
+}
+
+fn user_row(r: &Row<'_>) -> rusqlite::Result<User> {
+    Ok(User {
+        id: r.get(0)?,
+        email: r.get(1)?,
+        name: r.get(2)?,
+        has_password: r.get::<_, Option<String>>(3)?.is_some(),
+        admin: r.get(4)?,
+        disabled: r.get(5)?,
+    })
+}
+
+const USER_COLS: &str = "id, email, name, password, admin, disabled";
+
+fn file_row(r: &Row<'_>) -> rusqlite::Result<FileRow> {
+    Ok(FileRow { id: r.get(0)?, folder: r.get(1)?, name: r.get(2)?, created_by: r.get(3)?, created: r.get(4)?, trashed: r.get(5)? })
+}
+
+const FILE_COLS: &str = "id, folder_id, name, created_by, created, trashed";
+
+fn folder_row(r: &Row<'_>) -> rusqlite::Result<Folder> {
+    Ok(Folder { id: r.get(0)?, parent: r.get(1)?, name: r.get(2)?, trashed: r.get(3)? })
+}
+
+fn role_col(s: String) -> rusqlite::Result<Role> {
+    Role::parse(&s).ok_or_else(|| rusqlite::Error::InvalidColumnType(0, format!("role {s}"), rusqlite::types::Type::Text))
+}
+
+fn ticket_row(r: &Row<'_>) -> rusqlite::Result<Ticket> {
+    Ok(Ticket {
+        id: r.get(0)?,
+        file: r.get(1)?,
+        user: r.get(2)?,
+        share_link: r.get(3)?,
+        session_hash: r.get(4)?,
+        expires: r.get(5)?,
+        admitted: r.get::<_, Option<String>>(6)?.and_then(|s| Role::parse(&s)),
+    })
+}
+
+const TICKET_COLS: &str = "id, file_id, user_id, share_link_id, session_hash, expires, admitted";
+
+fn object_cols(o: &Object) -> (&'static str, String) {
+    match o {
+        Object::Folder(id) => ("folder", id.to_string()),
+        Object::File(id) => ("file", id.clone()),
+    }
+}
+
+fn subject_cols(s: Subject) -> (&'static str, i64) {
+    match s {
+        Subject::User(id) => ("user", id),
+        Subject::Team(id) => ("team", id),
+    }
+}
+
+/// A name for a file, folder or team: trimmed, one line, 1 to 200 characters.
+pub fn clean_name(name: &str) -> Result<String> {
+    let n: String = name.trim().chars().filter(|c| !c.is_control()).collect();
+    match n.chars().count() {
+        0 => Err("the name is empty".into()),
+        1..=200 => Ok(n),
+        _ => Err("the name is longer than 200 characters".into()),
+    }
+}
+
+impl Db {
+    /// Open (or make) the database at `path` and bring its schema up to date.
+    pub fn open(path: &Path) -> Result<Db> {
+        let conn = Connection::open(path).map_err(sql)?;
+        Self::setup(conn)
+    }
+
+    /// A database in memory (tests).
+    pub fn memory() -> Result<Db> {
+        Self::setup(Connection::open_in_memory().map_err(sql)?)
+    }
+
+    fn setup(conn: Connection) -> Result<Db> {
+        conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;").map_err(sql)?;
+        let version: usize = conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).map_err(sql)?.try_into().unwrap_or(0);
+        if version > MIGRATIONS.len() {
+            return Err(format!("the database is from a newer portal (schema {version}, this one knows {})", MIGRATIONS.len()));
+        }
+        for (i, m) in MIGRATIONS.iter().enumerate().skip(version) {
+            conn.execute_batch(&format!("BEGIN; {m} PRAGMA user_version = {}; COMMIT;", i + 1)).map_err(sql)?;
+        }
+        Ok(Db { conn: Mutex::new(conn) })
+    }
+
+    fn c(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    // ---- users ----------------------------------------------------------------------------------
+
+    pub fn user_count(&self) -> Result<i64> {
+        self.c().query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0)).map_err(sql)
+    }
+
+    pub fn create_user(&self, email: &str, name: &str, admin: bool) -> Result<i64> {
+        let email = email.trim();
+        if !email.contains('@') || email.len() > 200 || email.contains(char::is_whitespace) {
+            return Err("that isn't an email address".into());
+        }
+        let name = clean_name(name)?;
+        let c = self.c();
+        c.execute("INSERT INTO users (email, name, admin, created) VALUES (?1, ?2, ?3, ?4)", params![email, name, admin, now()]).map_err(|e| {
+            if matches!(e, rusqlite::Error::SqliteFailure(ref f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation) {
+                "someone already has that email address".to_string()
+            } else {
+                sql(e)
+            }
+        })?;
+        Ok(c.last_insert_rowid())
+    }
+
+    pub fn user(&self, id: i64) -> Result<Option<User>> {
+        self.c().query_row(&format!("SELECT {USER_COLS} FROM users WHERE id = ?1"), [id], user_row).optional().map_err(sql)
+    }
+
+    pub fn user_by_email(&self, email: &str) -> Result<Option<User>> {
+        self.c().query_row(&format!("SELECT {USER_COLS} FROM users WHERE email = ?1"), [email.trim()], user_row).optional().map_err(sql)
+    }
+
+    pub fn users(&self) -> Result<Vec<User>> {
+        let c = self.c();
+        let mut st = c.prepare(&format!("SELECT {USER_COLS} FROM users ORDER BY name COLLATE NOCASE")).map_err(sql)?;
+        st.query_map([], user_row).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    /// The stored password hash of the account with `email`.
+    pub fn password_of(&self, email: &str) -> Result<Option<(User, Option<String>)>> {
+        let c = self.c();
+        c.query_row(&format!("SELECT {USER_COLS} FROM users WHERE email = ?1"), [email.trim()], |r| Ok((user_row(r)?, r.get::<_, Option<String>>(3)?)))
+            .optional()
+            .map_err(sql)
+    }
+
+    pub fn set_password(&self, user: i64, hash: &str) -> Result<()> {
+        self.c().execute("UPDATE users SET password = ?1 WHERE id = ?2", params![hash, user]).map_err(sql).map(|_| ())
+    }
+
+    pub fn set_user_flags(&self, user: i64, admin: bool, disabled: bool) -> Result<()> {
+        self.c().execute("UPDATE users SET admin = ?1, disabled = ?2 WHERE id = ?3", params![admin, disabled, user]).map_err(sql).map(|_| ())
+    }
+
+    pub fn rename_user(&self, user: i64, name: &str) -> Result<()> {
+        let name = clean_name(name)?;
+        self.c().execute("UPDATE users SET name = ?1 WHERE id = ?2", params![name, user]).map_err(sql).map(|_| ())
+    }
+
+    /// Who `user` is to the permission rules (None: no such account).
+    pub fn principal(&self, user: i64) -> Result<Option<Principal>> {
+        let Some(u) = self.user(user)? else { return Ok(None) };
+        let c = self.c();
+        let mut st = c.prepare("SELECT team_id FROM team_members WHERE user_id = ?1 ORDER BY team_id").map_err(sql)?;
+        let teams = st.query_map([user], |r| r.get(0)).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)?;
+        Ok(Some(Principal { user, teams, admin: u.admin, disabled: u.disabled }))
+    }
+
+    // ---- invites (one-time links to set a password) ----------------------------------------------
+
+    /// A one-time link token for `user` to set a password, valid `ttl` seconds. Earlier ones stop
+    /// working.
+    pub fn create_invite(&self, user: i64, ttl: i64) -> Result<String> {
+        let token = secret::token()?;
+        let c = self.c();
+        c.execute("DELETE FROM invites WHERE user_id = ?1", [user]).map_err(sql)?;
+        c.execute("INSERT INTO invites (hash, user_id, expires) VALUES (?1, ?2, ?3)", params![secret::hash(&token), user, now() + ttl]).map_err(sql)?;
+        Ok(token)
+    }
+
+    /// The account an invite token is for, if it is still valid (it stays valid until used).
+    pub fn invite(&self, token: &str) -> Result<Option<i64>> {
+        self.c()
+            .query_row("SELECT user_id FROM invites WHERE hash = ?1 AND expires > ?2", params![secret::hash(token), now()], |r| r.get(0))
+            .optional()
+            .map_err(sql)
+    }
+
+    /// Use up an invite: the account it was for.
+    pub fn take_invite(&self, token: &str) -> Result<Option<i64>> {
+        let user = self.invite(token)?;
+        self.c().execute("DELETE FROM invites WHERE hash = ?1", [secret::hash(token)]).map_err(sql)?;
+        Ok(user)
+    }
+
+    // ---- sessions ---------------------------------------------------------------------------------
+
+    /// A new sign-in for `user`: its cookie token.
+    pub fn create_session(&self, user: i64, ttl: i64) -> Result<String> {
+        let token = secret::token()?;
+        let csrf = secret::token()?;
+        let t = now();
+        self.c()
+            .execute(
+                "INSERT INTO sessions (hash, user_id, csrf, created, expires) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![secret::hash(&token), user, csrf, t, t + ttl],
+            )
+            .map_err(sql)?;
+        Ok(token)
+    }
+
+    /// The sign-in a cookie token stands for, if valid and its account is enabled.
+    pub fn session(&self, token: &str) -> Result<Option<Session>> {
+        self.c()
+            .query_row(
+                "SELECT s.user_id, s.csrf, s.expires FROM sessions s JOIN users u ON u.id = s.user_id
+                 WHERE s.hash = ?1 AND s.expires > ?2 AND u.disabled = 0",
+                params![secret::hash(token), now()],
+                |r| Ok(Session { user: r.get(0)?, csrf: r.get(1)?, expires: r.get(2)? }),
+            )
+            .optional()
+            .map_err(sql)
+    }
+
+    /// Whether the session with this hash is still valid (tickets made in it live as long).
+    pub fn session_live(&self, hash: &str) -> Result<bool> {
+        self.c()
+            .query_row("SELECT 1 FROM sessions WHERE hash = ?1 AND expires > ?2", params![hash, now()], |_| Ok(()))
+            .optional()
+            .map(|o| o.is_some())
+            .map_err(sql)
+    }
+
+    pub fn end_session(&self, token: &str) -> Result<()> {
+        self.c().execute("DELETE FROM sessions WHERE hash = ?1", [secret::hash(token)]).map_err(sql).map(|_| ())
+    }
+
+    pub fn end_sessions_of(&self, user: i64) -> Result<()> {
+        self.c().execute("DELETE FROM sessions WHERE user_id = ?1", [user]).map_err(sql).map(|_| ())
+    }
+
+    // ---- teams ------------------------------------------------------------------------------------
+
+    pub fn create_team(&self, name: &str) -> Result<i64> {
+        let name = clean_name(name)?;
+        let c = self.c();
+        c.execute("INSERT INTO teams (name) VALUES (?1)", [name]).map_err(|e| {
+            if matches!(e, rusqlite::Error::SqliteFailure(ref f, _) if f.code == rusqlite::ErrorCode::ConstraintViolation) {
+                "a team with that name exists".to_string()
+            } else {
+                sql(e)
+            }
+        })?;
+        Ok(c.last_insert_rowid())
+    }
+
+    pub fn teams(&self) -> Result<Vec<Team>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT id, name FROM teams ORDER BY name COLLATE NOCASE").map_err(sql)?;
+        st.query_map([], |r| Ok(Team { id: r.get(0)?, name: r.get(1)? })).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    pub fn team(&self, id: i64) -> Result<Option<Team>> {
+        self.c().query_row("SELECT id, name FROM teams WHERE id = ?1", [id], |r| Ok(Team { id: r.get(0)?, name: r.get(1)? })).optional().map_err(sql)
+    }
+
+    pub fn delete_team(&self, id: i64) -> Result<()> {
+        let c = self.c();
+        c.execute("DELETE FROM grants WHERE subject_kind = 'team' AND subject_id = ?1", [id]).map_err(sql)?;
+        c.execute("DELETE FROM teams WHERE id = ?1", [id]).map_err(sql).map(|_| ())
+    }
+
+    pub fn team_members(&self, team: i64) -> Result<Vec<User>> {
+        let c = self.c();
+        let cols = USER_COLS.split(", ").map(|col| format!("u.{col}")).collect::<Vec<_>>().join(", ");
+        let mut st = c
+            .prepare(&format!("SELECT {cols} FROM users u JOIN team_members m ON m.user_id = u.id WHERE m.team_id = ?1 ORDER BY u.name COLLATE NOCASE"))
+            .map_err(sql)?;
+        st.query_map([team], user_row).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    pub fn set_member(&self, team: i64, user: i64, member: bool) -> Result<()> {
+        let c = self.c();
+        let q = if member {
+            "INSERT OR IGNORE INTO team_members (team_id, user_id) VALUES (?1, ?2)"
+        } else {
+            "DELETE FROM team_members WHERE team_id = ?1 AND user_id = ?2"
+        };
+        c.execute(q, params![team, user]).map_err(sql).map(|_| ())
+    }
+
+    // ---- folders and files ------------------------------------------------------------------------
+
+    pub fn create_folder(&self, parent: Option<i64>, name: &str, by: i64) -> Result<i64> {
+        let name = clean_name(name)?;
+        let c = self.c();
+        c.execute("INSERT INTO folders (parent_id, name, created_by, created) VALUES (?1, ?2, ?3, ?4)", params![parent, name, by, now()]).map_err(sql)?;
+        Ok(c.last_insert_rowid())
+    }
+
+    pub fn folder(&self, id: i64) -> Result<Option<Folder>> {
+        self.c().query_row("SELECT id, parent_id, name, trashed FROM folders WHERE id = ?1", [id], folder_row).optional().map_err(sql)
+    }
+
+    /// Folders inside `parent` (None: at the top), trashed ones too when `trashed`.
+    pub fn folders_in(&self, parent: Option<i64>) -> Result<Vec<Folder>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT id, parent_id, name, trashed FROM folders WHERE parent_id IS ?1 ORDER BY name COLLATE NOCASE").map_err(sql)?;
+        st.query_map([parent], folder_row).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    pub fn all_folders(&self) -> Result<Vec<Folder>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT id, parent_id, name, trashed FROM folders ORDER BY name COLLATE NOCASE").map_err(sql)?;
+        st.query_map([], folder_row).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    pub fn rename_folder(&self, id: i64, name: &str) -> Result<()> {
+        let name = clean_name(name)?;
+        self.c().execute("UPDATE folders SET name = ?1 WHERE id = ?2", params![name, id]).map_err(sql).map(|_| ())
+    }
+
+    /// Move folder `id` into `parent`, refusing a move into itself or a folder inside it.
+    pub fn move_folder(&self, id: i64, parent: Option<i64>) -> Result<()> {
+        if let Some(p) = parent
+            && self.folder_chain(p)?.contains(&Object::Folder(id))
+        {
+            return Err("a folder can't go inside itself".into());
+        }
+        self.c().execute("UPDATE folders SET parent_id = ?1 WHERE id = ?2", params![parent, id]).map_err(sql).map(|_| ())
+    }
+
+    pub fn set_folder_trashed(&self, id: i64, trashed: bool) -> Result<()> {
+        let at = trashed.then(now);
+        self.c().execute("UPDATE folders SET trashed = ?1 WHERE id = ?2", params![at, id]).map_err(sql).map(|_| ())
+    }
+
+    /// Delete an empty folder for good (its grants with it).
+    pub fn delete_folder(&self, id: i64) -> Result<()> {
+        let c = self.c();
+        let used: i64 = c
+            .query_row("SELECT (SELECT COUNT(*) FROM folders WHERE parent_id = ?1) + (SELECT COUNT(*) FROM files WHERE folder_id = ?1)", [id], |r| r.get(0))
+            .map_err(sql)?;
+        if used > 0 {
+            return Err("the folder isn't empty".into());
+        }
+        c.execute("DELETE FROM grants WHERE object_kind = 'folder' AND object_id = ?1", [id.to_string()]).map_err(sql)?;
+        c.execute("DELETE FROM folders WHERE id = ?1", [id]).map_err(sql).map(|_| ())
+    }
+
+    pub fn add_file(&self, id: &str, folder: Option<i64>, name: &str, by: i64) -> Result<()> {
+        let name = clean_name(name)?;
+        self.c()
+            .execute("INSERT INTO files (id, folder_id, name, created_by, created) VALUES (?1, ?2, ?3, ?4, ?5)", params![id, folder, name, by, now()])
+            .map_err(sql)
+            .map(|_| ())
+    }
+
+    pub fn file(&self, id: &str) -> Result<Option<FileRow>> {
+        self.c().query_row(&format!("SELECT {FILE_COLS} FROM files WHERE id = ?1"), [id], file_row).optional().map_err(sql)
+    }
+
+    pub fn files_in(&self, folder: Option<i64>) -> Result<Vec<FileRow>> {
+        let c = self.c();
+        let mut st = c.prepare(&format!("SELECT {FILE_COLS} FROM files WHERE folder_id IS ?1 ORDER BY name COLLATE NOCASE")).map_err(sql)?;
+        st.query_map([folder], file_row).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    pub fn all_files(&self) -> Result<Vec<FileRow>> {
+        let c = self.c();
+        let mut st = c.prepare(&format!("SELECT {FILE_COLS} FROM files ORDER BY name COLLATE NOCASE")).map_err(sql)?;
+        st.query_map([], file_row).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    pub fn rename_file(&self, id: &str, name: &str) -> Result<()> {
+        let name = clean_name(name)?;
+        self.c().execute("UPDATE files SET name = ?1 WHERE id = ?2", params![name, id]).map_err(sql).map(|_| ())
+    }
+
+    pub fn move_file(&self, id: &str, folder: Option<i64>) -> Result<()> {
+        self.c().execute("UPDATE files SET folder_id = ?1 WHERE id = ?2", params![folder, id]).map_err(sql).map(|_| ())
+    }
+
+    pub fn set_file_trashed(&self, id: &str, trashed: bool) -> Result<()> {
+        let at = trashed.then(now);
+        self.c().execute("UPDATE files SET trashed = ?1 WHERE id = ?2", params![at, id]).map_err(sql).map(|_| ())
+    }
+
+    /// Forget a file (after the store removed it): its grants, links and tickets go with it.
+    pub fn delete_file(&self, id: &str) -> Result<()> {
+        let c = self.c();
+        c.execute("DELETE FROM grants WHERE object_kind = 'file' AND object_id = ?1", [id]).map_err(sql)?;
+        c.execute("DELETE FROM tickets WHERE file_id = ?1", [id]).map_err(sql)?;
+        c.execute("DELETE FROM files WHERE id = ?1", [id]).map_err(sql).map(|_| ())
+    }
+
+    /// Folder `id` and the folders holding it, innermost first. Stops at a loop (which
+    /// [`move_folder`](Self::move_folder) prevents) rather than running forever.
+    pub fn folder_chain(&self, id: i64) -> Result<Vec<Object>> {
+        let mut chain = Vec::new();
+        let mut next = Some(id);
+        while let Some(f) = next {
+            if chain.contains(&Object::Folder(f)) || chain.len() > 1000 {
+                break;
+            }
+            let Some(folder) = self.folder(f)? else { break };
+            chain.push(Object::Folder(f));
+            next = folder.parent;
+        }
+        Ok(chain)
+    }
+
+    /// Whether folder `id` or a folder holding it is in the trash.
+    pub fn folder_trashed(&self, id: i64) -> Result<bool> {
+        for o in self.folder_chain(id)? {
+            if let Object::Folder(f) = o
+                && self.folder(f)?.is_some_and(|f| f.trashed.is_some())
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The file and the folders holding it, innermost first (empty: no such file).
+    pub fn file_chain(&self, id: &str) -> Result<Vec<Object>> {
+        let Some(f) = self.file(id)? else { return Ok(Vec::new()) };
+        let mut chain = vec![Object::File(f.id)];
+        if let Some(folder) = f.folder {
+            chain.extend(self.folder_chain(folder)?);
+        }
+        Ok(chain)
+    }
+
+    /// Whether the file, or a folder holding it, is in the trash.
+    pub fn file_trashed(&self, id: &str) -> Result<bool> {
+        let Some(f) = self.file(id)? else { return Ok(true) };
+        Ok(f.trashed.is_some() || f.folder.map(|d| self.folder_trashed(d)).transpose()?.unwrap_or(false))
+    }
+
+    // ---- grants -----------------------------------------------------------------------------------
+
+    /// The grants on any of `objects`.
+    pub fn grants_on(&self, objects: &[Object]) -> Result<Vec<Grant>> {
+        let c = self.c();
+        let mut st = c.prepare("SELECT subject_kind, subject_id, role FROM grants WHERE object_kind = ?1 AND object_id = ?2").map_err(sql)?;
+        let mut out = Vec::new();
+        for o in objects {
+            let (kind, id) = object_cols(o);
+            let rows = st
+                .query_map(params![kind, id], |r| {
+                    let subject = match r.get::<_, String>(0)?.as_str() {
+                        "team" => Subject::Team(r.get(1)?),
+                        _ => Subject::User(r.get(1)?),
+                    };
+                    Ok(Grant { subject, object: o.clone(), role: role_col(r.get(2)?)? })
+                })
+                .map_err(sql)?;
+            for g in rows {
+                out.push(g.map_err(sql)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The grants on `object` itself, with the names of whom they are for.
+    pub fn grant_rows(&self, object: &Object) -> Result<Vec<GrantRow>> {
+        let (kind, id) = object_cols(object);
+        let c = self.c();
+        let mut st = c
+            .prepare(
+                "SELECT g.subject_kind, g.subject_id, g.role,
+                        CASE g.subject_kind WHEN 'team' THEN (SELECT name FROM teams WHERE id = g.subject_id)
+                                            ELSE (SELECT name || ' <' || email || '>' FROM users WHERE id = g.subject_id) END
+                 FROM grants g WHERE g.object_kind = ?1 AND g.object_id = ?2 ORDER BY g.subject_kind DESC, 4",
+            )
+            .map_err(sql)?;
+        st.query_map(params![kind, id], |r| {
+            let subject = match r.get::<_, String>(0)?.as_str() {
+                "team" => Subject::Team(r.get(1)?),
+                _ => Subject::User(r.get(1)?),
+            };
+            Ok(GrantRow { subject, role: role_col(r.get(2)?)?, subject_name: r.get::<_, Option<String>>(3)?.unwrap_or_default() })
+        })
+        .map_err(sql)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(sql)
+    }
+
+    /// Give `subject` `role` on `object` (None: take its grant away).
+    pub fn set_grant(&self, subject: Subject, object: &Object, role: Option<Role>) -> Result<()> {
+        let (sk, sid) = subject_cols(subject);
+        let (ok, oid) = object_cols(object);
+        let c = self.c();
+        match role {
+            Some(r) => c.execute(
+                "INSERT INTO grants (subject_kind, subject_id, object_kind, object_id, role) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (subject_kind, subject_id, object_kind, object_id) DO UPDATE SET role = excluded.role",
+                params![sk, sid, ok, oid, r.id()],
+            ),
+            None => c.execute(
+                "DELETE FROM grants WHERE subject_kind = ?1 AND subject_id = ?2 AND object_kind = ?3 AND object_id = ?4",
+                params![sk, sid, ok, oid],
+            ),
+        }
+        .map_err(sql)
+        .map(|_| ())
+    }
+
+    /// The role `user` has on file `id` (None: none, or the file is gone or in the trash).
+    pub fn file_role(&self, user: i64, id: &str) -> Result<Option<Role>> {
+        let Some(who) = self.principal(user)? else { return Ok(None) };
+        if self.file_trashed(id)? {
+            return Ok(None);
+        }
+        let chain = self.file_chain(id)?;
+        Ok(effective(&who, &chain, &self.grants_on(&chain)?))
+    }
+
+    /// The role `user` has on file `id` whether or not it is in the trash (for the trash view).
+    pub fn file_role_any(&self, user: i64, id: &str) -> Result<Option<Role>> {
+        let Some(who) = self.principal(user)? else { return Ok(None) };
+        let chain = self.file_chain(id)?;
+        Ok(effective(&who, &chain, &self.grants_on(&chain)?))
+    }
+
+    /// The role `user` has on folder `id` (None: none, or it is gone).
+    pub fn folder_role(&self, user: i64, id: i64) -> Result<Option<Role>> {
+        let Some(who) = self.principal(user)? else { return Ok(None) };
+        let chain = self.folder_chain(id)?;
+        Ok(effective(&who, &chain, &self.grants_on(&chain)?))
+    }
+
+    // ---- share links ------------------------------------------------------------------------------
+
+    /// A link anyone signed in can open `file` with, as `role`: its token.
+    pub fn create_share_link(&self, file: &str, role: Role, by: i64) -> Result<String> {
+        let token = secret::token()?;
+        self.c()
+            .execute(
+                "INSERT INTO share_links (hash, file_id, role, created_by, created) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![secret::hash(&token), file, role.id(), by, now()],
+            )
+            .map_err(sql)?;
+        Ok(token)
+    }
+
+    /// The share link a token stands for, if it isn't revoked.
+    pub fn share_link(&self, token: &str) -> Result<Option<ShareLink>> {
+        self.c()
+            .query_row(
+                "SELECT id, file_id, role, created, revoked FROM share_links WHERE hash = ?1 AND revoked IS NULL",
+                [secret::hash(token)],
+                |r| Ok(ShareLink { id: r.get(0)?, file: r.get(1)?, role: role_col(r.get(2)?)?, created: r.get(3)?, revoked: r.get(4)? }),
+            )
+            .optional()
+            .map_err(sql)
+    }
+
+    pub fn share_link_by_id(&self, id: i64) -> Result<Option<ShareLink>> {
+        self.c()
+            .query_row("SELECT id, file_id, role, created, revoked FROM share_links WHERE id = ?1", [id], |r| {
+                Ok(ShareLink { id: r.get(0)?, file: r.get(1)?, role: role_col(r.get(2)?)?, created: r.get(3)?, revoked: r.get(4)? })
+            })
+            .optional()
+            .map_err(sql)
+    }
+
+    pub fn share_links_of(&self, file: &str) -> Result<Vec<ShareLink>> {
+        let c = self.c();
+        let mut st =
+            c.prepare("SELECT id, file_id, role, created, revoked FROM share_links WHERE file_id = ?1 AND revoked IS NULL ORDER BY id").map_err(sql)?;
+        st.query_map([file], |r| Ok(ShareLink { id: r.get(0)?, file: r.get(1)?, role: role_col(r.get(2)?)?, created: r.get(3)?, revoked: r.get(4)? }))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(sql)
+    }
+
+    pub fn revoke_share_link(&self, id: i64) -> Result<()> {
+        self.c().execute("UPDATE share_links SET revoked = ?1 WHERE id = ?2", params![now(), id]).map_err(sql).map(|_| ())
+    }
+
+    // ---- tickets ----------------------------------------------------------------------------------
+
+    /// A ticket for `user` to join `file` (through a share link, when `share_link` is set), valid
+    /// `ttl` seconds and, when `session` names a sign-in's hash, only while it lasts.
+    pub fn create_ticket(&self, file: &str, user: i64, share_link: Option<i64>, session: Option<&str>, kind: TicketKind, ttl: i64) -> Result<String> {
+        let token = secret::token()?;
+        let t = now();
+        self.c()
+            .execute(
+                "INSERT INTO tickets (hash, file_id, user_id, share_link_id, session_hash, kind, created, expires) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![secret::hash(&token), file, user, share_link, session, kind.id(), t, t + ttl],
+            )
+            .map_err(sql)?;
+        Ok(token)
+    }
+
+    /// The unexpired ticket a token stands for.
+    pub fn ticket(&self, token: &str) -> Result<Option<Ticket>> {
+        self.c()
+            .query_row(&format!("SELECT {TICKET_COLS} FROM tickets WHERE hash = ?1 AND expires > ?2"), params![secret::hash(token), now()], ticket_row)
+            .optional()
+            .map_err(sql)
+    }
+
+    /// Tickets that were used and haven't expired: the sessions that may be open.
+    pub fn admitted_tickets(&self) -> Result<Vec<Ticket>> {
+        let c = self.c();
+        let mut st = c.prepare(&format!("SELECT {TICKET_COLS} FROM tickets WHERE admitted IS NOT NULL AND expires > ?1")).map_err(sql)?;
+        st.query_map([now()], ticket_row).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    pub fn set_admitted(&self, ticket: i64, role: Option<Role>) -> Result<()> {
+        self.c().execute("UPDATE tickets SET admitted = ?1 WHERE id = ?2", params![role.map(Role::id), ticket]).map_err(sql).map(|_| ())
+    }
+
+    pub fn delete_ticket(&self, ticket: i64) -> Result<()> {
+        self.c().execute("DELETE FROM tickets WHERE id = ?1", [ticket]).map_err(sql).map(|_| ())
+    }
+
+    /// Forget tickets that expired a day ago or more.
+    pub fn sweep(&self) -> Result<()> {
+        let c = self.c();
+        let old = now() - 86_400;
+        c.execute("DELETE FROM tickets WHERE expires < ?1", [old]).map_err(sql)?;
+        c.execute("DELETE FROM sessions WHERE expires < ?1", [old]).map_err(sql)?;
+        c.execute("DELETE FROM invites WHERE expires < ?1", [old]).map_err(sql)?;
+        Ok(())
+    }
+
+    /// The role a ticket lets its holder in with now: their own role on the file, or the share
+    /// link's when that is higher and the link isn't revoked. None: the ticket no longer lets
+    /// anyone in (expired, its sign-in ended, the account disabled, the file trashed or gone, no
+    /// role left).
+    pub fn ticket_role(&self, t: &Ticket) -> Result<Option<Role>> {
+        if t.expires <= now() {
+            return Ok(None);
+        }
+        if let Some(s) = &t.session_hash
+            && !self.session_live(s)?
+        {
+            return Ok(None);
+        }
+        let Some(who) = self.principal(t.user)? else { return Ok(None) };
+        if who.disabled || self.file_trashed(&t.file)? {
+            return Ok(None);
+        }
+        let own = self.file_role(t.user, &t.file)?;
+        let link = match t.share_link {
+            Some(id) => self.share_link_by_id(id)?.filter(|l| l.revoked.is_none() && l.file == t.file).map(|l| l.role),
+            None => None,
+        };
+        Ok(own.max(link))
+    }
+
+    // ---- audit ------------------------------------------------------------------------------------
+
+    pub fn audit(&self, user: Option<i64>, action: &str, target: &str, detail: &str) -> Result<()> {
+        self.c()
+            .execute("INSERT INTO audit (at, user_id, action, target, detail) VALUES (?1, ?2, ?3, ?4, ?5)", params![now(), user, action, target, detail])
+            .map_err(sql)
+            .map(|_| ())
+    }
+
+    /// The latest `limit` audit entries: (time, who, action, target, detail).
+    pub fn audit_log(&self, limit: i64) -> Result<Vec<(i64, String, String, String, String)>> {
+        let c = self.c();
+        let mut st = c
+            .prepare(
+                "SELECT a.at, COALESCE(u.email, ''), a.action, a.target, a.detail FROM audit a LEFT JOIN users u ON u.id = a.user_id
+                 ORDER BY a.id DESC LIMIT ?1",
+            )
+            .map_err(sql)?;
+        st.query_map([limit], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+}

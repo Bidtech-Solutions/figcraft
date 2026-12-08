@@ -1,0 +1,48 @@
+[package]
+name = "bidtech-portal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Bidtech's FigCraft portal: accounts, folders and permissions in front of the collaboration server's file store, the browser editor's page, and a remote MCP endpoint (headless, native only)"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "bidtech-portal"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The collaboration server's file store and hub, wrapped with the portal's own authorization.
+# Departs from AGENTS.md rule 9 (an app depending on another app): moving the store into a crate
+# would make every upstream merge expensive (docs/bidtech/rencana-hosting.md).
+figcraft-server = { path = "../figcraft-server" }
+figcraft-collab = { workspace = true }
+figcraft-collab-net = { workspace = true }
+figcraft-format = { workspace = true }
+log = { workspace = true }
+# Dates shown on the dashboard.
+chrono = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+base64 = { workspace = true }
+getrandom = "0.4"
+env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
+# HTTP: the dashboard, the editor's page, OAuth and MCP.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "query", "json", "multipart"] }
+tower-http = { version = "0.6", features = ["fs", "compression-gzip", "limit", "set-header"] }
+# HTML with escaping checked at compile time.
+maud = "0.27"
+# Passwords.
+argon2 = { version = "0.5", features = ["std"] }
+# Accounts, folders, permissions: one SQLite file (compiled in; SQLite is public domain).
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3"
