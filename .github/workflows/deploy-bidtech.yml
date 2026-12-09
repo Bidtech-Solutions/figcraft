@@ -134,6 +134,10 @@ jobs:
           CRAFT_FONTS_REQUIRED: "1"
           # Desktop-style sharing defaults to our server, never the public one upstream ships.
           FIGCRAFT_DEFAULT_SERVER: wss://${{ vars.FIGCRAFT_DOMAIN }}/ws/
+          # Upstream caps the wasm at Cloudflare's 25 MiB per file; the portal serves it itself (a
+          # gzip copy, about a third of the size, cached by browsers), so the cap here is 40 MiB:
+          # still a guard against a build that balloons.
+          FIGCRAFT_WASM_MAX_BYTES: "41943040"
         run: packaging/web/package.sh
       - name: Build the portal
         run: cargo build --release --locked -p bidtech-portal
