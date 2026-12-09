@@ -1,0 +1,9 @@
+{
+  "name": "figcraft-bidtech-e2e",
+  "private": true,
+  "description": "End-to-end tests of the Bidtech portal and editor on the local stack (run.sh). Test code only: not part of any app.",
+  "license": "MIT OR Apache-2.0",
+  "devDependencies": {
+    "@playwright/test": "1.62.0"
+  }
+}
