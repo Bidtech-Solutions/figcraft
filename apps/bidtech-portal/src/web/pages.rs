@@ -132,7 +132,7 @@ button.danger:hover { background: var(--danger); border-color: var(--danger); fi
 .authbox .cobrand .times { color: var(--muted); font-size: 18px; }
 .authbox .cobrand img.partner { height: 26px; width: auto; }
 .authbox h1 { text-align: center; }
-.authbox .center { text-align: center; }
+.authbox .centered { text-align: center; }
 .authbox .forgot { margin: 6px 0 0; text-align: right; }
 button.wide { width: 100%; padding: 10px 14px; }
 .authbox input[type=text], .authbox input[type=email], .authbox input[type=password] { width: 100%; min-width: 0; }

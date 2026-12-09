@@ -53,7 +53,7 @@ fn login_form(lang: Lang, email: &str, next: &str, error: Option<&str>) -> Marku
                 p.forgot { a href="/forgot" { (lang.t("Forgot your password?")) } }
                 p { button.wide type="submit" { (lang.t("Sign in")) } }
             }
-            p.muted.center { (lang.t("Ask an administrator for an invite link to get an account.")) }
+            p.muted.centered { (lang.t("Ask an administrator for an invite link to get an account.")) }
         },
     )
 }
@@ -379,7 +379,7 @@ fn forgot_form(app: &Shared, lang: Lang, email: &str, error: Option<&str>) -> Ma
                     p { button.wide type="submit" { (lang.t("Send the code")) } }
                 }
             }
-            p.center { a href="/login" { (lang.t("Back to sign in")) } }
+            p.centered { a href="/login" { (lang.t("Back to sign in")) } }
         },
     )
 }
@@ -457,7 +457,7 @@ fn code_form(lang: Lang, email: &str, error: Option<&str>) -> Markup {
                 input #repeat type="password" name="repeat" autocomplete="new-password" required minlength=(auth::MIN_PASSWORD) maxlength=(auth::MAX_PASSWORD);
                 p { button.wide type="submit" { (lang.t("Save and sign in")) } }
             }
-            p.center { a href={ "/forgot?email=" (super::encode(email)) } { (lang.t("Send a new code")) } }
+            p.centered { a href={ "/forgot?email=" (super::encode(email)) } { (lang.t("Send a new code")) } }
         },
     )
 }
