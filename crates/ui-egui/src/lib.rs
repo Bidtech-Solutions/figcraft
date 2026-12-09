@@ -699,6 +699,9 @@ pub struct UiState {
     /// An opacity digit just typed and when (a second one soon after makes an exact percentage).
     pub opacity_digit: Option<(u32, f64)>,
     pub home: bool,
+    /// A short status a page embedding the app shows after the tab bar's new-tab button (a web
+    /// host's save state); none by default.
+    pub strip_status: Option<tabs::StripStatus>,
     /// The home screen's section, and the Templates search and filter.
     pub home_view: home::Home,
     /// How the window's title bar is drawn (the desktop app sets it when it opens the window).
@@ -959,6 +962,7 @@ impl Default for UiState {
             shortcut_rebind: None,
             opacity_digit: None,
             home: false,
+            strip_status: None,
             home_view: home::Home::default(),
             title_bar: TitleBar::Native,
             captions: craft_window::policy::Captions {

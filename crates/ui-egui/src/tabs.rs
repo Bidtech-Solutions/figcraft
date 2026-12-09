@@ -142,8 +142,14 @@ pub fn tab_bar(app: &mut FigApp, ui: &mut Ui) {
             motion.opening.clone()
         });
         let preferred: Vec<f32> = document_tabs.iter().map(|&i| preferred_width(app, i)).collect();
-        // Leave the new-tab button, bell, theme toggle, window controls and a draggable gap free.
-        let room = (rect.max.x - end_w - 70.0 - x - 34.0 - BELL_ROOM).max(0.0);
+        // Leave the new-tab button (and a host's status after it), bell, theme toggle, window
+        // controls and a draggable gap free.
+        let status_w = app
+            .ui
+            .strip_status
+            .as_ref()
+            .map_or(0.0, |s| ui.painter().layout_no_wrap(s.text.clone(), egui::FontId::proportional(12.0), t.text).size().x + 24.0);
+        let room = (rect.max.x - end_w - 70.0 - x - 34.0 - BELL_ROOM - status_w).max(0.0);
         let present_pref: Vec<f32> = app.ui.presents.iter().map(present_tab_width).collect();
         let present_on = app.ui.present.as_ref().and(app.ui.present_active);
         let active_present = present_on.and_then(|id| app.ui.presents.iter().position(|p| p.id == id));
@@ -308,6 +314,43 @@ pub fn tab_bar(app: &mut FigApp, ui: &mut Ui) {
     });
 }
 
+/// A status shown after the new-tab button ([`crate::UiState::strip_status`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StripStatus {
+    pub text: String,
+    pub tone: StatusTone,
+}
+
+/// How a [`StripStatus`] reads: its dot's colour (the text keeps the bar's own).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusTone {
+    /// Under way (saving).
+    Busy,
+    /// Done (saved).
+    Done,
+    /// Something is wrong (offline, not saved).
+    Problem,
+}
+
+/// Draw `status` from `x` along the strip (mirrored in a right-to-left window): the room it took.
+fn strip_status(ui: &mut Ui, t: &Tokens, rect: Rect, rtl: bool, x: f32, status: &StripStatus) -> Rect {
+    let galley = ui.painter().layout_no_wrap(status.text.clone(), egui::FontId::proportional(12.0), t.text);
+    let w = 8.0 + 6.0 + galley.size().x;
+    let area = crate::widgets::flip_rect(rtl, rect, Rect::from_min_size(pos2(x, rect.center().y - 10.0), vec2(w, 20.0)));
+    let dot = match status.tone {
+        StatusTone::Busy => t.text_secondary,
+        StatusTone::Done => t.accent,
+        StatusTone::Problem => t.danger,
+    };
+    let dot_x = if rtl { area.max.x - 4.0 } else { area.min.x + 4.0 };
+    ui.painter().circle_filled(pos2(dot_x, area.center().y), 4.0, dot);
+    let text_x = if rtl { area.min.x } else { area.min.x + 14.0 };
+    ui.painter().galley(pos2(text_x, area.center().y - galley.size().y / 2.0), galley, t.text);
+    let resp = ui.interact(area, ui.scope_id().with("strip_status"), Sense::hover());
+    crate::a11y::live_status(&resp, &status.text);
+    area
+}
+
 /// The new-tab button at `x` after the last tab, the bell and the theme toggle at the strip's end
 /// (`end_w` from the bar's edge, for the window buttons), and the draggable gap between them; all
 /// laid out from the strip's start and mirrored across the bar `rect` in a right-to-left window.
@@ -325,13 +368,18 @@ fn strip_end(app: &mut FigApp, ui: &mut Ui, t: &Tokens, rect: Rect, x: f32, end_
         app.run("file.new", json!({}));
         app.ui.home = false;
     }
+    // A host's status after the button: the gap to drag the window by starts after it.
+    let mut after_new = nr;
+    if let Some(status) = app.ui.strip_status.clone() {
+        after_new = after_new.union(strip_status(ui, t, rect, rtl, x + 22.0 + BAR_BUTTON / 2.0 + 10.0, &status));
+    }
     let theme_r = theme_toggle(app, ui, t, flip(Rect::from_center_size(pos2(rect.max.x - end_w - 26.0, rect.center().y), Vec2::splat(BAR_BUTTON))));
     // The bell before the theme toggle, on its left (its right when mirrored).
     let fx = |x: f32| crate::widgets::flip_x(rtl, rect, x);
     let bell_at = pos2(fx(fx(theme_r.center().x) - BELL_ROOM), theme_r.center().y);
     let bell_r = crate::notices::bell(app, ui, t, bell_at, BAR_BUTTON, BAR_ICON);
     if app.ui.title_bar != TitleBar::Native {
-        let (from, to) = if rtl { (bell_r.max.x, nr.min.x) } else { (nr.max.x, bell_r.min.x) };
+        let (from, to) = if rtl { (bell_r.max.x, after_new.min.x) } else { (after_new.max.x, bell_r.min.x) };
         drag_free_space(ui, rect, from, to);
     }
 }

@@ -970,6 +970,15 @@ pub fn status(resp: &Response, label: &str, description: &str) {
     });
 }
 
+/// A status that changes on its own (saving, saved, offline): announced when it changes, without
+/// taking the keyboard ([`accesskit::Live::Polite`]).
+pub fn live_status(resp: &Response, label: &str) {
+    node(resp, label, |n| {
+        n.set_role(Role::Status);
+        n.set_live(accesskit::Live::Polite);
+    });
+}
+
 /// A tab, selected when it's the one shown.
 pub fn tab(resp: &Response, label: &str, selected: bool) {
     node(resp, label, |n| {
