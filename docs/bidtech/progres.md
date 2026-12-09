@@ -17,7 +17,7 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 
 ## Sedang dikerjakan
 
-Fase 0 dan Fase 1 selesai secara lokal (kecuali hook Share/Home di editor, dipindah ke Fase 2). Fase 2: halaman akses (share) untuk file dan folder, link share `/s/<token>`, rename, pindah, trash dan restore, cari, tim, audit log; hook Share/Home di editor; Playwright viewer dan pencabutan.
+Fase 0, 1 dan 2 selesai secara lokal. Berikutnya Fase 3: OAuth (discovery, DCR, PKCE, refresh), `/mcp` Streamable HTTP, worker per (user, client, file) dengan tiket Mcp, allowlist perintah (termasuk di dalam `command.batch`).
 
 ## Selesai
 
@@ -34,6 +34,9 @@ Fase 0 dan Fase 1 selesai secara lokal (kecuali hook Share/Home di editor, dipin
 | Workflow deploy: job `build-portal` | `b8e396eeb` |
 | Bit executable skrip packaging | `5ebccb14d` |
 | Tes Playwright `tests/e2e-bidtech/` (bukan kode aplikasi) | `8c3d578a9` |
+| Catatan hasil Fase 1 | `3e273d0cb` |
+| Portal Fase 2: halaman bagikan file/folder, link share, pindah, trash, cari, tim, log audit | `84414da55` |
+| Playwright Fase 2 (viewer, pencabutan), README | (commit berikutnya) |
 
 ## Tersisa (urutan kerja)
 
@@ -57,10 +60,10 @@ Fase 1 (portal `apps/bidtech-portal`)
 
 Fase 2
 - [x] `role()` dengan tes tabel (sudah di Fase 1: `roles.rs`)
-- [ ] Hook Share dan Home di editor (popover Share bawaan menampilkan link berisi tiket)
-- [ ] Folder bertingkat, tim, grant
-- [ ] Share link, rename, pindah, trash, cari, audit log, pencabutan live
-- [ ] Playwright lengkap
+- [x] Hook Share dan Home di editor: tidak dibuat (lihat Keputusan)
+- [x] Folder bertingkat, tim, grant
+- [x] Share link, rename, pindah, trash, cari, audit log, pencabutan live
+- [x] Playwright lengkap
 
 Fase 3
 - [ ] OAuth (discovery, registrasi client, PKCE, refresh), `/mcp`, worker per user/file, allowlist perintah
@@ -70,6 +73,9 @@ Fase 3
 
 | Tanggal | Apa | Hasil |
 |---|---|---|
+| 2026-12-09 | `bidtech-portal` Fase 2: fmt, clippy `--all-targets -D warnings`, test; `cargo xtask layers` | lulus; 17 unit, 23 integration (6 baru di `sharing.rs`: berbagi dan mencabut dari halaman, link share sampai dicabut, pindah mengubah akses lewat folder, trash/restore/hapus permanen, anggota tim, cari). Uji mutasi: tanpa `reconcile` di halaman bagikan, 4 tes gagal |
+| 2026-12-09 | Playwright dengan image `p2a` | lulus 6/6: tambahan "viewer tidak bisa edit, dan mencabut aksesnya memutus editor yang terbuka" (edit viewer ditolak, edit pemilik tetap sampai, setelah Hapus editor viewer tidak lagi live dan halaman file 404) |
+| 2026-12-09 | clippy figcraft-web target wasm32 | gagal di crate upstream `figcraft-text` (2 kode mati: `embedded.rs:17`, `fontdb.rs:1291`) tanpa craft-fonts; bukan dari perubahan ini (crate itu tidak disentuh). `cargo xtask wasm` lulus |
 | 2026-12-09 | figcraft-web: fmt, clippy `--all-targets -D warnings`, test; `cargo xtask layers`; `cargo xtask wasm` | lulus; 53 test (2 baru: `portal.rs`) |
 | 2026-12-09 | Upgrade lokal `p0a` ke `p1a` lewat `deploy.sh` | lulus setelah perbaikan: percobaan pertama gagal sebelum ada yang berhenti (`backup.sh` membaca compose baru). Kini backup menghentikan container per label project, dan install menyimpan compose rilis lama |
 | 2026-12-09 | Portal lewat Traefik lokal | lulus: `/` 303 ke `/login`; `/login` dan `/healthz` 200; `/ws/healthz` 200; `/app/` tanpa login 303 ke `/login?next=/app/`; halaman tak dikenal 404; HSTS dan `nosniff`; HTTP 301 ke HTTPS |
@@ -103,6 +109,10 @@ Fase 3
 
 - **Deploy sadar compose per rilis**: `deploy.sh` menyimpan `.deployed-compose.yml` saat sukses dan rollback memakainya; sebelum file baru disalin, workflow (dan `local.sh install`) menyimpan `compose.yml` rilis lama bila rilis itu belum punya `.deployed-compose.yml`. Alasan: Fase 0 punya dua service, portal satu; rollback lintas fase butuh compose lama.
 - **Backup menghentikan container per label** `com.docker.compose.project=figcraft`, bukan per compose file. Alasan: compose yang ada di folder bisa sudah milik rilis berikutnya.
+- **Tidak ada hook Share/Home di `ui-egui`**: dicek bahwa editor tidak menampilkan link berisi tiket ke tamu (popover Share tamu hanya alamat server dan hak akses; link komentar `figcraft://comment/<id>`; daftar Online butuh manage yang ditolak hub portal). Alasan: tidak perlu untuk keamanan, dan menghindari perubahan pada kode upstream. Kembali ke portal lewat tab/Back browser.
+- **Pemindah tetap pemilik**: memindahkan file/folder memberi pemindah grant Owner eksplisit bila aksesnya dari folder lama. Akses dari folder yang ditinggalkan hilang (seperti Figma).
+- **Link share hanya untuk file**, peran maksimal Editor, token ditampilkan sekali (disimpan hash).
+- **Hapus permanen folder** menghapus seluruh isinya, termasuk dari store hub. Isi tempat sampah tidak dihapus otomatis.
 - **Tes Playwright di `tests/e2e-bidtech/` (TypeScript)**: bukan kode aplikasi, jadi aturan 11 (Rust saja) tidak dilanggar untuk aplikasi; dijalankan di image Playwright, tanpa Node di komputer ini. Lisensi paket: Apache-2.0 dan MIT.
 
 ## Masalah
