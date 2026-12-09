@@ -97,6 +97,10 @@ Diisi di Settings › Secrets and variables › Actions › **Variables**.
 
 `FIGCRAFT_DOMAIN` ikut tertanam di build editor. Mengubahnya butuh build baru, cukup dengan push berikutnya.
 
+## Email undangan
+
+Saat pemilik file membagikan file ke email yang belum punya akun (halaman **Bagikan**, juga tombol Share di editor), portal membuat akun undangan dan mengirim email undangan (HTML dengan versi teks). Tanpa server email, link undangan ditampilkan untuk disalin. Isi di **Variables**: `SMTP_HOST` (misalnya `mx.bidtech.co.id`), `SMTP_PORT` (`587`), `SMTP_SECURITY` (`starttls`), `SMTP_USER` (akun pengirim), `MAIL_FROM` (misalnya `FigCraft <noreply@bidtech.co.id>`), dan bila perlu `INVITE_DOMAINS` (misalnya `bidtech.co.id`: orang non-admin hanya bisa mengundang alamat di domain itu). Kata sandinya di **Secret** `SMTP_PASSWORD`, tidak pernah di repo. Satu orang bisa mengirim paling banyak 20 undangan per jam.
+
 ## GitHub Secrets
 
 Diisi di Settings › Secrets and variables › Actions › **Secrets**, atau sebagai secret Environment `production`.
@@ -109,6 +113,7 @@ Diisi di Settings › Secrets and variables › Actions › **Secrets**, atau se
 | `DEPLOY_KNOWN_HOSTS` | ya | Keluaran `ssh-keyscan` dari langkah 3 |
 | `GHCR_PULL_TOKEN` | jika image privat | Personal access token (classic) dengan izin `read:packages` |
 | `PORTAL_BOOTSTRAP_ADMIN_PASSWORD` | tidak | Lihat "Administrator pertama" |
+| `SMTP_PASSWORD` | untuk email undangan | Kata sandi akun email pengirim (lihat "Email undangan") |
 
 Image yang dibangun dari repo privat bersifat privat di GHCR. Server butuh `GHCR_PULL_TOKEN` dan `GHCR_PULL_USER` untuk menariknya. Push image memakai `GITHUB_TOKEN` bawaan, jadi tidak perlu secret tambahan.
 

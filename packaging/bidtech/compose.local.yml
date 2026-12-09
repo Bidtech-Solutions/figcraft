@@ -5,6 +5,7 @@
 #   https://figcraft.localhost/   Traefik's own self-signed certificate (browsers warn; tests skip
 #                                 the check). *.localhost needs no DNS: it is this computer.
 #   localhost:5000                the registry deploy.sh pulls from (LOCAL_REGISTRY)
+#   http://localhost:8025/        Mailpit: every email the portal sends lands here, none leaves
 name: figcraft-local
 
 services:
@@ -26,6 +27,15 @@ services:
       - "127.0.0.1:443:443"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - traefik
+
+  # A mail server that keeps what it gets (the portal reaches it as mailpit:1025, no TLS).
+  mailpit:
+    image: axllent/mailpit:v1.27
+    restart: "no"
+    ports:
+      - "127.0.0.1:8025:8025"
     networks:
       - traefik
 

@@ -16,6 +16,8 @@
 # admin@example.com with local-test-password (LOCAL_ADMIN_PASSWORD overrides it): a test account
 # of this stand-in only, made while the local data has no accounts.
 # LOCAL_ALLOWLIST overrides IP_ALLOWLIST (default: the private ranges, so this computer gets in).
+# Mail goes to Mailpit (http://localhost:8025/). LOCAL_SMTP_HOST, _PORT, _SECURITY, _USER, _PASSWORD
+# and LOCAL_MAIL_FROM point it at a real server instead, from this shell only: never written here.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pkg="$(cd "$here/.." && pwd)"
@@ -68,6 +70,13 @@ BACKUP_DIR=$path/backups
 BACKUP_KEEP=3
 PORTAL_BOOTSTRAP_ADMIN_EMAIL=admin@example.com
 PORTAL_BOOTSTRAP_ADMIN_PASSWORD=${LOCAL_ADMIN_PASSWORD:-local-test-password}
+SMTP_HOST=${LOCAL_SMTP_HOST:-mailpit}
+SMTP_PORT=${LOCAL_SMTP_PORT:-1025}
+SMTP_SECURITY=${LOCAL_SMTP_SECURITY:-none}
+SMTP_USER=${LOCAL_SMTP_USER:-}
+SMTP_PASSWORD=${LOCAL_SMTP_PASSWORD:-}
+MAIL_FROM=${LOCAL_MAIL_FROM:-FigCraft <noreply@example.com>}
+INVITE_DOMAINS=
 EOF
     echo "installed in $path"
     ;;
@@ -97,7 +106,7 @@ EOF
     echo "cleaned (the dev build volumes figcraft-dev-* stay: see dev/cargo.sh)"
     ;;
   *)
-    sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

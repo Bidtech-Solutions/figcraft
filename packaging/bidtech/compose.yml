@@ -25,6 +25,14 @@ services:
       # docker compose exec figcraft-portal bidtech-portal invite-admin EMAIL).
       PORTAL_BOOTSTRAP_ADMIN_EMAIL: ${PORTAL_BOOTSTRAP_ADMIN_EMAIL:-}
       PORTAL_BOOTSTRAP_ADMIN_PASSWORD: ${PORTAL_BOOTSTRAP_ADMIN_PASSWORD:-}
+      # Invitation emails (none without SMTP_HOST: the invite link is shown to pass on).
+      PORTAL_SMTP_HOST: ${SMTP_HOST:-}
+      PORTAL_SMTP_PORT: ${SMTP_PORT:-}
+      PORTAL_SMTP_SECURITY: ${SMTP_SECURITY:-}
+      PORTAL_SMTP_USER: ${SMTP_USER:-}
+      PORTAL_SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      PORTAL_MAIL_FROM: ${MAIL_FROM:-}
+      PORTAL_INVITE_DOMAINS: ${INVITE_DOMAINS:-}
       RUST_LOG: ${PORTAL_LOG:-info}
     volumes:
       - figcraft-data:/data
