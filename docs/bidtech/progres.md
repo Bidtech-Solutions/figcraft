@@ -17,7 +17,7 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 
 ## Sedang dikerjakan
 
-Fase 0, 1 dan 2 selesai secara lokal. Kode dan test Rust Fase 3 selesai (`c07964234`). Berikutnya: image `p3a`, deploy lokal, cek discovery dan `/mcp` lewat Traefik, coba Claude Code ke endpoint lokal, README.
+**Fase 0 sampai 3 selesai secara lokal (2026-12-09), menunggu review operator.** Semua commit hanya di `main` lokal; belum ada yang di-push. Langkah berikutnya ada di "Langkah berikutnya".
 
 ## Selesai
 
@@ -39,6 +39,10 @@ Fase 0, 1 dan 2 selesai secara lokal. Kode dan test Rust Fase 3 selesai (`c07964
 | Playwright Fase 2 (viewer, pencabutan), README | `7ef34d32c` |
 | Catatan hasil Fase 2 | `74a0dfc9e` |
 | Portal Fase 3: OAuth, `/mcp`, worker MCP per sesi, allowlist perintah, halaman Aplikasi terhubung | `c07964234` |
+| Catatan kode dan hasil test Fase 3 | `1b81eec3a` |
+| Test: agen tidak bisa menulis file di server (export dengan path ditolak) | `f518b0678` |
+| Playwright MCP lewat Traefik, `run.sh` memetakan `figcraft.localhost` untuk request Node, README bagian Claude | `64bd4d801` |
+| Catatan akhir (berkas ini) | commit terakhir |
 
 ## Tersisa (urutan kerja)
 
@@ -70,14 +74,19 @@ Fase 2
 Fase 3
 - [x] OAuth (discovery, registrasi client, PKCE, refresh), `/mcp`, worker per sesi MCP, allowlist perintah
 - [x] Tes Rust: OAuth, isolasi user, `batch` terlarang, edit live, putus aplikasi
-- [ ] Image `p3a`, deploy lokal, discovery dan `/mcp` lewat Traefik
-- [ ] Claude Code ke endpoint lokal (bila memungkinkan)
-- [ ] README (connector, IP allowlist untuk claude.ai)
+- [x] Image `p3a`, deploy lokal, discovery dan `/mcp` lewat Traefik
+- [x] Claude Code ke endpoint lokal: sampai "Needs authentication"; login interaktif tidak bisa dari sesi ini (lihat Belum bisa dites)
+- [x] README (connector, IP allowlist untuk claude.ai)
 
 ## Hasil tes
 
 | Tanggal | Apa | Hasil |
 |---|---|---|
+| 2026-12-09 | Claude Code 2.1.337 (`claude mcp add --transport http` ke `https://figcraft.localhost/mcp`, scope local di folder scratch, TLS check dimatikan hanya untuk perintah itu karena sertifikat lokal self-signed) | sebagian: `claude mcp list` membaca 401 dan menampilkan "Needs authentication" (perilaku yang benar sebelum login). Login OAuth butuh orang di browser (`/mcp` di sesi interaktif), tidak dijalankan. Registrasi dihapus lagi |
+| 2026-12-09 | Playwright dengan image `p3a` | lulus 7/7: tambahan `mcp.spec.ts` lewat Traefik (401 dengan alamat metadata, discovery, registrasi, login dan persetujuan di browser, PKCE, kode hanya sekali, refresh berotasi dan refresh lama 400, sesi MCP, `list_files`/`open_file`, persegi dari agen muncul di editor yang terbuka dengan nama "Claude Code … (Administrator)", batch terlarang ditolak, Putuskan mengeluarkan agen dan token jadi 401). Percobaan pertama gagal karena tes: `page.route` tidak menangkap redirect; diganti `waitForRequest` |
+| 2026-12-09 | Lewat Traefik dengan `p3a` (curl) | lulus: kedua dokumen `.well-known` benar; `POST /mcp` tanpa token 401 dengan `WWW-Authenticate` berisi `resource_metadata`; `Origin` situs lain 403 |
+| 2026-12-09 | Deploy lokal `p2a` ke `p3a` lewat `deploy.sh` (migrasi database 2 pada data yang ada) | lulus, sehat; database lama dipakai (akun admin dari Fase 1 tetap bisa login) dan tabel OAuth dari migrasi 2 dipakai oleh tes MCP. Isi file Fase 1–2 tidak dicek terpisah |
+| 2026-12-09 | Test tambahan: `export` / `file.export` dengan path ditolak | lulus; uji mutasi: dengan `with_roots(None)` tes gagal |
 | 2026-12-09 | `bidtech-portal` Fase 3: fmt, clippy `--all-targets -D warnings`, test; `cargo xtask layers` | lulus; 22 unit (5 baru: PKCE, redirect, allowlist), 27 integration (4 baru di `mcp_remote.rs`: discovery + DCR + PKCE + refresh berotasi + refresh lama ditolak; `/mcp` 401 tanpa token dengan `WWW-Authenticate`; agen Ada tidak bisa membuka file Bob; perintah terlarang ditolak langsung dan di dalam `batch`; persegi dari agen muncul live di editor Ada, lalu Putuskan di Aplikasi terhubung mengeluarkan agen dan token jadi 401). Uji mutasi: tanpa cek di dalam batch, tes batch gagal; tanpa `reconcile` dan `end_grant` saat memutus, tes edit-live gagal |
 | 2026-12-09 | `bidtech-portal` Fase 2: fmt, clippy `--all-targets -D warnings`, test; `cargo xtask layers` | lulus; 17 unit, 23 integration (6 baru di `sharing.rs`: berbagi dan mencabut dari halaman, link share sampai dicabut, pindah mengubah akses lewat folder, trash/restore/hapus permanen, anggota tim, cari). Uji mutasi: tanpa `reconcile` di halaman bagikan, 4 tes gagal |
 | 2026-12-09 | Playwright dengan image `p2a` | lulus 6/6: tambahan "viewer tidak bisa edit, dan mencabut aksesnya memutus editor yang terbuka" (edit viewer ditolak, edit pemilik tetap sampai, setelah Hapus editor viewer tidak lagi live dan halaman file 404) |
@@ -101,7 +110,11 @@ Fase 3
 
 ## Belum bisa dites
 
-- Deploy ke server kantor, Traefik kantor, claude.ai sungguhan: dilarang atau butuh domain publik.
+- **Deploy ke server kantor dan Traefik kantor**: dilarang oleh aturan kerja (tidak SSH, tidak deploy). Yang diuji adalah tiruannya di Docker lokal (`dev/local.sh`). Nama network, certresolver dan perilaku Traefik kantor belum diketahui.
+- **Workflow GitHub Actions dan Secrets**: tidak boleh menyentuh GitHub. Workflow hanya dicek dengan actionlint; langkah-langkahnya diuji lewat skrip yang sama di stack lokal.
+- **claude.ai**: claude.ai menghubungi connector dari cloud Anthropic, jadi butuh domain publik dengan HTTPS valid. Alur OAuth yang sama (discovery, DCR, PKCE, refresh) diuji dengan Playwright, tetapi belum dengan claude.ai sungguhan.
+- **Login Claude Code sampai selesai**: butuh orang di browser. Sampai "Needs authentication" sudah dicek.
+- **File asli tim media** (ukuran, memori browser), **WebSocket lebih dari 10 menit lewat Traefik kantor**: butuh file dan server asli (Fase 0 butir 5 rencana).
 
 ## Keputusan yang diambil sendiri
 
@@ -124,6 +137,8 @@ Fase 3
 - **Satu thread worker per sesi MCP** (bukan per file): sesi engine headless yang join ke hub dengan tiket Mcp 12 jam milik orang itu, jadi agen punya hak orang itu saja dan editnya live sebagai "Nama klien (Nama orang)". Maks 4 sesi per orang, 32 total, mati setelah 30 menit diam.
 - **Allowlist perintah** (namespace desain plus beberapa perintah persis), dicek rekursif di setiap langkah `command.batch` (maks 8 tingkat). Tool berbasis path file dan kontrol UI dimatikan; `Roots::none()`.
 - **`/mcp` hanya JSON** (Streamable HTTP tanpa SSE): GET 405. Cukup untuk alat request/response; notifikasi server tidak dikirim.
+- **Sesi MCP hanya di memori**: setelah portal restart atau deploy, sesi MCP hilang (Claude mendapat 404 dan memulai `initialize` lagi sesuai spesifikasi); token dan aplikasi terhubung tetap ada di database.
+- **`export` agen mengembalikan hasil di balasan**, tidak menulis file di server; link unduh export (rencana) belum dibuat.
 - **Tes Playwright di `tests/e2e-bidtech/` (TypeScript)**: bukan kode aplikasi, jadi aturan 11 (Rust saja) tidak dilanggar untuk aplikasi; dijalankan di image Playwright, tanpa Node di komputer ini. Lisensi paket: Apache-2.0 dan MIT.
 
 ## Masalah
@@ -132,3 +147,31 @@ Fase 3
 - Build wasm release (LTO fat) dengan 6 job membuat VM Docker Desktop (sekitar 6 GB) kehabisan memori; daemon berhenti menjawab (HTTP 500). `dev/build-images.sh` kini membatasi build web ke 3 job (`WEB_CPUS`). Dengan 3 job pun link akhir (LTO fat) dimatikan karena kehabisan memori. Keputusan: image **lokal** membangun wasm dengan LTO thin dan 8 codegen unit (batas ukuran dinaikkan ke 60 MiB khusus lokal); CI dan produksi tetap memakai profil `web-release` asli. `WEB_FULL=1` memakai profil asli bila memori cukup. Alternatif (menaikkan memori VM lewat `.wslconfig`) tidak diambil karena mengubah pengaturan komputer operator.
 - `local.sh host` dulu menjalankan perintah lewat entrypoint image `docker:cli`, yang mengubah `rm ...` menjadi `docker rm ...` (diam-diam tidak menghapus apa pun). Diperbaiki dengan `--entrypoint ""`.
 - Docker Desktop sempat mati sendiri (kemungkinan tertutup semalam) dan sekali macet; dijalankan ulang dengan `docker desktop start/restart`. Container proyek lain di komputer ini tidak disentuh (semuanya sudah berhenti sebelumnya).
+
+## Langkah berikutnya (untuk operator)
+
+1. Review commit `999604533..HEAD` di `main` lokal, lalu push bila disetujui.
+2. Siapkan GitHub Variables dan Secrets sesuai `packaging/bidtech/README.md`, dan server (folder `/opt/figcraft`, user deploy, network Traefik). Nonaktifkan workflow upstream yang tidak dipakai.
+3. Deploy pertama ke `figcraft.bidtech.co.id`, buat administrator pertama, lalu cek di server asli: login, dua browser, WebSocket lama lewat Traefik kantor, backup malam dan uji restore.
+4. Longgarkan `IP_ALLOWLIST` agar claude.ai bisa menjangkau `/mcp` dan `/oauth/*`, lalu tambahkan connector di claude.ai dan Claude Code (`/mcp` untuk login).
+5. Uji dengan file asli tim media (Fase 0 butir 5).
+6. Fase 4 (rencana): file baru/impor dari dalam editor, library aset dan upload (juga untuk agen), thumbnail, unduh `.figcraft`, link unduh export untuk agen, font brand.
+
+## Menjalankan stack lokal dan Playwright
+
+Butuh Docker Desktop dan Git Bash. Tidak ada Rust atau Node di Windows: semuanya jalan di container.
+
+```bash
+packaging/bidtech/dev/local.sh up          # Traefik dan registry lokal
+packaging/bidtech/dev/local.sh build p3a   # build image portal (wasm profil ringan), push ke registry lokal
+packaging/bidtech/dev/local.sh install     # salin compose dan skrip ke /opt/figcraft-local, tulis .env
+packaging/bidtech/dev/local.sh deploy p3a  # deploy.sh, dengan rollback bila tidak sehat
+# buka https://figcraft.localhost/ (terima sertifikat self-signed), masuk sebagai
+# admin@example.com / local-test-password (akun tes stack lokal saja)
+tests/e2e-bidtech/run.sh                   # semua tes Playwright, restart portal, lalu tes @after-restart
+tests/e2e-bidtech/run.sh check             # hanya tes @after-restart (setelah deploy, rollback, restore)
+packaging/bidtech/dev/local.sh backup      # backup.sh nightly
+packaging/bidtech/dev/local.sh clean       # hapus semua yang dibuat perintah di atas
+```
+
+Test Rust: `DEV_CPUS=6 bash packaging/bidtech/dev/cargo.sh --run bash -c 'cargo test -p bidtech-portal'` (container `rust:1-bookworm`; volume cache `figcraft-dev-*`).
