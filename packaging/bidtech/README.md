@@ -94,6 +94,12 @@ Diisi di Settings › Secrets and variables › Actions › **Variables**.
 | `PORTAL_SESSION_DAYS` | tidak | `14`: berapa hari orang tetap masuk |
 | `PORTAL_BOOTSTRAP_ADMIN_EMAIL` | tidak | Lihat "Administrator pertama" |
 | `GHCR_PULL_USER` | jika image privat | Akun GitHub pemilik `GHCR_PULL_TOKEN` |
+| `SMTP_HOST` | untuk email undangan | `mx.bidtech.co.id` (kosong: link undangan ditampilkan untuk disalin, lupa password tidak tersedia) |
+| `SMTP_PORT` | tidak | `587` |
+| `SMTP_SECURITY` | tidak | `starttls` |
+| `SMTP_USER` | untuk email undangan | `figcraft@bidtech.co.id` |
+| `MAIL_FROM` | untuk email undangan | `FigCraft <noreply@bidtech.co.id>` |
+| `INVITE_DOMAINS` | tidak | kosong (siapa saja), atau `bidtech.co.id` |
 
 `FIGCRAFT_DOMAIN` ikut tertanam di build editor. Mengubahnya butuh build baru, cukup dengan push berikutnya.
 
