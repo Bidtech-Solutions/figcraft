@@ -17,7 +17,18 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 
 ## Sedang dikerjakan
 
-**Fase 0 sampai 3 selesai secara lokal (2026-12-09), menunggu review operator.** Semua commit hanya di `main` lokal; belum ada yang di-push. Langkah berikutnya ada di "Langkah berikutnya".
+Fase 0 sampai 3 selesai secara lokal (2026-12-09). Semua commit hanya di `main` lokal; belum ada yang di-push.
+
+**Fase 3b: satu home** (permintaan operator 2026-12-09, setelah mencoba stack lokal). Masalah yang dilaporkan:
+1. Ada dua home: portal (`/`, tampilan seadanya) dan home bawaan FigCraft di dalam editor (`/app/?file=`).
+2. New design file di home editor membuat dokumen hanya di tab browser; Ctrl+S men-download; daftar file editor tidak ada di portal; file "muncul lalu hilang" (fitur pemulihan browser membuka salinan dari halaman sebelumnya).
+
+Keputusan operator: **portal bergaya FigCraft** (bukan home egui). Langkah:
+- [ ] Kerangka halaman portal bergaya home FigCraft (bilah atas, sidebar, token warna tema FigCraft terang/gelap, font Inter dan Archivo dari craft-fonts yang sudah tertanam, logo aplikasi), berlaku untuk semua halaman
+- [ ] Home: kartu New design file, New board, New folder, Import; file dan folder sebagai kartu; Share per kartu
+- [ ] Endpoint unggah dokumen dari editor (`POST /api/files`, sesi + CSRF + Origin) dan meta tag di halaman editor
+- [ ] figcraft-web mode portal: Home/tutup tab kembali ke portal; dokumen baru (New, Open, template, tab +) diunggah ke portal lalu dibuka dari sana; Ctrl+S menunggu konfirmasi server (tanpa download); pemulihan browser dimatikan
+- [ ] Test Rust, Playwright diperbarui dan ditambah (Home kembali ke portal, file baru dari editor muncul di portal, Ctrl+S tanpa download), build dan cek di stack lokal
 
 ## Selesai
 
