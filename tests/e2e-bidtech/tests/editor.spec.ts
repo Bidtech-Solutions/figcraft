@@ -2,7 +2,7 @@
 // made in the editor becomes a portal file and opens from there, and closing the file (as Home
 // does) goes back to the portal's home page.
 import { test, expect, type Page } from "@playwright/test";
-import { ADMIN, run, signIn, openEditor, newDesign, run_, peers } from "./helpers";
+import { ADMIN, run, signIn, openEditor, newDesign, run_, peers, filesSection } from "./helpers";
 
 /** Run `id` in the editor; the page may leave while it runs. */
 async function runLeaving(page: Page, id: string) {
@@ -32,7 +32,7 @@ test("the editor keeps every file on the portal", async ({ page }) => {
   await page.waitForURL((u) => u.pathname === "/app/" && !!u.searchParams.get("file") && u.searchParams.get("file") !== before);
   const made = new URL(page.url()).searchParams.get("file")!;
   await page.goto("/");
-  await expect(page.locator(`a.name[href="/app/?file=${made}"]`)).toBeVisible();
+  await expect(filesSection(page).locator(`a.name[href="/app/?file=${made}"]`)).toBeVisible();
 
   // Closing the file goes back to the portal's home page.
   await openEditor(page, `/app/?file=${made}`);

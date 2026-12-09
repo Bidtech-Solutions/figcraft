@@ -82,6 +82,11 @@ export async function newDesign(page: Page, name: string): Promise<string> {
   return url.pathname + url.search;
 }
 
+/** The Files section of a file list (a file opened lately is under Recents too). */
+export function filesSection(page: Page) {
+  return page.locator("h2", { hasText: /^Files$/ }).locator("xpath=following-sibling::ul[1]");
+}
+
 export type Person = { email: string; name: string; password: string };
 
 /** As an administrator on `page`: add `who` and return their invite link. */

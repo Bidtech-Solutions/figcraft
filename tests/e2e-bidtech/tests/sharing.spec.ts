@@ -1,7 +1,7 @@
 // Sharing from the portal's pages, as an owner and the person they share with see it: someone who
 // may only view can't change the file, and taking their access away cuts them off at once.
 import { test, expect } from "@playwright/test";
-import { ADMIN, run, context, signIn, peers, openEditor, run_, docText, addPerson, acceptInvite, newDesign } from "./helpers";
+import { ADMIN, run, context, signIn, peers, openEditor, run_, docText, addPerson, acceptInvite, newDesign, filesSection } from "./helpers";
 
 test("a viewer can't edit, and removing their access cuts their open editor", async ({ page, browser }) => {
   const cy = { email: `cy-${run}@example.com`, name: `Cy ${run}`, password: "cy's long password" };
@@ -13,7 +13,7 @@ test("a viewer can't edit, and removing their access cuts their open editor", as
   await page.goto("/");
   const fileUrl = await newDesign(page, fileName);
   await page.goto("/");
-  await page.getByRole("link", { name: `Share ${fileName}` }).click();
+  await filesSection(page).getByRole("link", { name: `Share ${fileName}` }).click();
   await expect(page.getByRole("heading", { name: fileName })).toBeVisible();
   await page.getByLabel("Add a person by email").fill(cy.email);
   await page.locator("#grant-role").selectOption("viewer");
