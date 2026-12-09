@@ -1,35 +1,38 @@
-# FigCraft for Bidtech behind the office Traefik (phase 0: the browser editor and the collaboration
-# server, no accounts yet). deploy.sh runs it; .env holds the settings (.env.example lists them) and
-# FIGCRAFT_TAG comes from deploy.sh.
+# FigCraft for Bidtech behind the office Traefik (phase 1 on: the portal). deploy.sh runs it; .env
+# holds the settings (.env.example lists them) and FIGCRAFT_TAG comes from deploy.sh.
 #
-#   https://<domain>/app/  -> figcraft-web    (the editor)
-#   wss://<domain>/ws/     -> figcraft-server (files and live editing)
+#   https://<domain>/      -> figcraft-portal :8080   (sign-in, files, the editor at /app/)
+#   wss://<domain>/ws/     -> figcraft-portal :47900  (the collaboration hub: files and live editing)
 #
-# Without accounts, anyone who reaches the site can open and edit every file: IP_ALLOWLIST limits
-# both routes to the office. The labels use Traefik v3 names (ipallowlist).
+# One container: the portal decides who may open which file and gives each page a ticket for the
+# hub, in the same process. Its data (accounts, folders, permissions and the files) is the
+# figcraft-data volume, as in phase 0. IP_ALLOWLIST still limits who reaches the site; with
+# accounts in place it may be widened (0.0.0.0/0 for everyone; claude.ai needs that in phase 3).
+# The labels use Traefik v3 names (ipallowlist).
 name: figcraft
 
 services:
-  figcraft-server:
-    image: ${FIGCRAFT_IMAGE_PREFIX:?set FIGCRAFT_IMAGE_PREFIX}/figcraft-server:${FIGCRAFT_TAG:?set FIGCRAFT_TAG}
+  figcraft-portal:
+    image: ${FIGCRAFT_IMAGE_PREFIX:?set FIGCRAFT_IMAGE_PREFIX}/figcraft-portal:${FIGCRAFT_TAG:?set FIGCRAFT_TAG}
     restart: unless-stopped
     environment:
-      FIGCRAFT_SERVER_PUBLIC_URL: wss://${FIGCRAFT_DOMAIN:?set FIGCRAFT_DOMAIN}/ws/
-      FIGCRAFT_SERVER_WEB_URL: https://${FIGCRAFT_DOMAIN}/app/
-      # A workspace for the team (docs/server.md): every file made in the browser is kept on the
-      # server and listed for everyone who reaches it.
-      FIGCRAFT_SERVER_TEAM_FILES: edit
-      FIGCRAFT_SERVER_TEAM_PUBLISH: "true"
-      # Traefik's address range on its network, so per-address limits count people, not Traefik.
-      FIGCRAFT_SERVER_TRUSTED_PROXY: ${TRUSTED_PROXY:-172.16.0.0/12}
-      FIGCRAFT_SERVER_MAX_FILE_MB: ${MAX_FILE_MB:-64}
+      PORTAL_PUBLIC_URL: https://${FIGCRAFT_DOMAIN:?set FIGCRAFT_DOMAIN}
+      # Traefik's address range on its network: sign-in limits and the hub count people, not Traefik.
+      PORTAL_TRUSTED_PROXY: ${TRUSTED_PROXY:-172.16.0.0/12}
+      PORTAL_MAX_FILE_MB: ${MAX_FILE_MB:-64}
+      PORTAL_SESSION_DAYS: ${PORTAL_SESSION_DAYS:-14}
+      # The first administrator, used only while there are no accounts (or, with no secrets:
+      # docker compose exec figcraft-portal bidtech-portal invite-admin EMAIL).
+      PORTAL_BOOTSTRAP_ADMIN_EMAIL: ${PORTAL_BOOTSTRAP_ADMIN_EMAIL:-}
+      PORTAL_BOOTSTRAP_ADMIN_PASSWORD: ${PORTAL_BOOTSTRAP_ADMIN_PASSWORD:-}
+      RUST_LOG: ${PORTAL_LOG:-info}
     volumes:
       - figcraft-data:/data
     networks:
       - traefik
-    # The server saves open files on SIGTERM.
+    # The hub saves open files on SIGTERM.
     stop_grace_period: 30s
-    logging: &logging
+    logging:
       driver: json-file
       options:
         max-size: 10m
@@ -37,6 +40,7 @@ services:
     labels:
       - traefik.enable=true
       - traefik.docker.network=${TRAEFIK_NETWORK:?set TRAEFIK_NETWORK}
+      # The hub.
       - "traefik.http.routers.figcraft-ws.rule=Host(`${FIGCRAFT_DOMAIN}`) && PathPrefix(`/ws/`)"
       - traefik.http.routers.figcraft-ws.priority=100
       - traefik.http.routers.figcraft-ws.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}
@@ -45,16 +49,7 @@ services:
       - traefik.http.routers.figcraft-ws.middlewares=figcraft-allow@docker
       - traefik.http.routers.figcraft-ws.service=figcraft-ws
       - traefik.http.services.figcraft-ws.loadbalancer.server.port=47900
-
-  figcraft-web:
-    image: ${FIGCRAFT_IMAGE_PREFIX}/figcraft-web:${FIGCRAFT_TAG}
-    restart: unless-stopped
-    networks:
-      - traefik
-    logging: *logging
-    labels:
-      - traefik.enable=true
-      - traefik.docker.network=${TRAEFIK_NETWORK}
+      # Everything else: the portal's pages and the editor.
       - "traefik.http.routers.figcraft-web.rule=Host(`${FIGCRAFT_DOMAIN}`)"
       - traefik.http.routers.figcraft-web.priority=10
       - traefik.http.routers.figcraft-web.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}
@@ -63,7 +58,7 @@ services:
       - traefik.http.routers.figcraft-web.middlewares=figcraft-allow@docker,figcraft-headers@docker
       - traefik.http.routers.figcraft-web.service=figcraft-web
       - traefik.http.services.figcraft-web.loadbalancer.server.port=8080
-      # Who may reach either route. 0.0.0.0/0 opens it to everyone: only once logins exist.
+      # Who may reach either route (comma-separated addresses or ranges).
       - traefik.http.middlewares.figcraft-allow.ipallowlist.sourcerange=${IP_ALLOWLIST:?set IP_ALLOWLIST}
       - traefik.http.middlewares.figcraft-headers.headers.stsSeconds=31536000
       - traefik.http.middlewares.figcraft-headers.headers.contentTypeNosniff=true

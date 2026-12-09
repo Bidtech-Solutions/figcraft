@@ -1,4 +1,0 @@
-# figcraft-server inside the Bidtech container. Everything else (public_url, team list, limits)
-# comes from FIGCRAFT_SERVER_* variables set in compose.yml, which override this file.
-listen = "0.0.0.0:47900"
-data = "/data"

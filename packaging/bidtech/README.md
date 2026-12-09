@@ -2,27 +2,29 @@
 
 Berkas di folder ini memasang FigCraft di server kantor dengan Docker, di belakang Traefik, dan memperbaruinya otomatis setiap ada push ke `main`. Rencana lengkapnya ada di [docs/bidtech/rencana-hosting.md](../../docs/bidtech/rencana-hosting.md).
 
-Isi saat ini adalah **Fase 0**: editor di browser dan server kolaborasi, **tanpa login**. Akses dibatasi dengan `IP_ALLOWLIST`, karena siapa pun yang bisa membuka situs bisa mengedit semua file.
+Isi saat ini adalah **Fase 1**: portal dengan akun dan izin per orang, di depan editor browser dan server kolaborasi. Semuanya berjalan dalam **satu container**, `figcraft-portal`.
 
-| Alamat | Layanan |
+| Alamat | Isi |
 |---|---|
-| `https://<domain>/app/` | Editor (`figcraft-web`, nginx) |
-| `wss://<domain>/ws/` | Penyimpanan dan kolaborasi (`figcraft-server`) |
-| `https://<domain>/` | Diarahkan ke `/app/` |
+| `https://<domain>/` | Masuk, daftar file dan folder, file baru, impor `.figcraft`, administrasi orang |
+| `https://<domain>/app/?file=<id>` | Editor untuk satu file. Halaman ini membawa tiket sekali pakai milik orang yang membukanya. |
+| `wss://<domain>/ws/` | Kolaborasi. Hanya menerima tiket dari portal. |
+
+`IP_ALLOWLIST` tetap membatasi siapa yang bisa menjangkau situs. Dengan login, daftar ini boleh dilonggarkan (`0.0.0.0/0` untuk semua orang). Fase 3 (claude.ai) membutuhkannya terbuka.
 
 ## Cara kerja deploy
 
 Setiap push ke `main` menjalankan [deploy-bidtech.yml](../../.github/workflows/deploy-bidtech.yml):
 
-1. **Cek:** `cargo fmt`, clippy dan test `figcraft-server`, shellcheck skrip di folder ini.
-2. **Build:** image `figcraft-server` dan `figcraft-web` (dengan font dari `storytold/craft-fonts`) di runner GitHub.
-3. **Push:** ke `ghcr.io/<owner>/figcraft-server` dan `figcraft-web`, dengan tag SHA commit dan `main`.
+1. **Cek:** `cargo fmt`, clippy dan test `figcraft-server` serta `bidtech-portal`, shellcheck skrip di folder ini.
+2. **Build:** editor browser (dengan font dari `storytold/craft-fonts`) dan binary portal di runner GitHub, dirakit oleh [portal-context.sh](portal-context.sh) menjadi image `figcraft-portal`.
+3. **Push:** ke `ghcr.io/<owner>/figcraft-portal`, dengan tag SHA commit dan `main`.
 4. **Deploy:** lewat SSH, workflow menyalin `compose.yml` dan skrip ke `DEPLOY_PATH`, menulis `.env` dari Secrets dan Variables, lalu menjalankan `deploy.sh`.
 5. **`deploy.sh`:**
    1. Menarik image baru.
-   2. Menghentikan server dan mem-backup data versi yang sedang berjalan.
+   2. Menghentikan versi yang berjalan dan mem-backup datanya.
    3. Menjalankan versi baru dan menunggu sampai sehat.
-   4. Kalau gagal, menjalankan lagi versi sebelumnya dan menandai workflow gagal.
+   4. Kalau gagal, menjalankan lagi versi sebelumnya dengan file compose miliknya sendiri (`.deployed-compose.yml`) dan menandai workflow gagal.
 
 Setiap deploy membuat editor yang sedang terbuka terputus beberapa detik, lalu tersambung lagi sendiri.
 
@@ -56,6 +58,21 @@ Server butuh Linux, Docker Engine, Docker Compose v2.17 atau lebih baru (untuk `
    - Nama entrypoint HTTPS dan certresolver dari konfigurasi Traefik.
 6. **DNS:** `figcraft.bidtech.co.id` mengarah ke server.
 
+## Administrator pertama
+
+Pilih salah satu cara:
+
+- **Tanpa secret (disarankan):** setelah deploy pertama, jalankan di server:
+  ```sh
+  cd /opt/figcraft
+  COMPOSE_FILE=.deployed-compose.yml FIGCRAFT_TAG=$(cat .deployed-tag) \
+    docker compose exec figcraft-portal bidtech-portal invite-admin nama@bidtech.co.id "Nama"
+  ```
+  Perintah ini mencetak link undangan sekali pakai (berlaku 7 hari). Buka link itu, isi nama dan kata sandi.
+- **Dengan secret:** isi variable `PORTAL_BOOTSTRAP_ADMIN_EMAIL` dan secret `PORTAL_BOOTSTRAP_ADMIN_PASSWORD` (minimal 10 karakter). Keduanya hanya dipakai selama portal belum punya akun sama sekali. Setelah masuk, ganti kata sandi di halaman Akun, lalu hapus secret itu.
+
+Orang lain ditambahkan oleh administrator di halaman **Orang**. Portal tidak mengirim email: administrator menyalin link undangan dan mengirimnya sendiri. Lupa kata sandi ditangani dengan tombol **Link undangan baru**.
+
 ## GitHub Variables
 
 Diisi di Settings › Secrets and variables › Actions › **Variables**.
@@ -65,7 +82,7 @@ Diisi di Settings › Secrets and variables › Actions › **Variables**.
 | `FIGCRAFT_DOMAIN` | ya | `figcraft.bidtech.co.id` |
 | `TRAEFIK_NETWORK` | ya | `traefik` |
 | `TRAEFIK_CERTRESOLVER` | ya | `letsencrypt` |
-| `IP_ALLOWLIST` | ya | IP publik kantor, misalnya `203.0.113.10/32`; beberapa dipisah koma |
+| `IP_ALLOWLIST` | ya | IP publik kantor, misalnya `203.0.113.10/32`; beberapa dipisah koma; `0.0.0.0/0` untuk semua |
 | `TRAEFIK_ENTRYPOINT` | tidak | `websecure` |
 | `TRUSTED_PROXY` | tidak | `172.16.0.0/12`; lebih baik subnet network Traefik |
 | `DEPLOY_PORT` | tidak | `22` |
@@ -73,6 +90,8 @@ Diisi di Settings › Secrets and variables › Actions › **Variables**.
 | `MAX_FILE_MB` | tidak | `64` |
 | `BACKUP_DIR` | tidak | `/opt/figcraft/backups` |
 | `BACKUP_KEEP` | tidak | `14` |
+| `PORTAL_SESSION_DAYS` | tidak | `14`: berapa hari orang tetap masuk |
+| `PORTAL_BOOTSTRAP_ADMIN_EMAIL` | tidak | Lihat "Administrator pertama" |
 | `GHCR_PULL_USER` | jika image privat | Akun GitHub pemilik `GHCR_PULL_TOKEN` |
 
 `FIGCRAFT_DOMAIN` ikut tertanam di build editor. Mengubahnya butuh build baru, cukup dengan push berikutnya.
@@ -88,10 +107,20 @@ Diisi di Settings › Secrets and variables › Actions › **Secrets**, atau se
 | `DEPLOY_SSH_KEY` | ya | Kunci privat dari langkah 2, termasuk baris `BEGIN` dan `END` |
 | `DEPLOY_KNOWN_HOSTS` | ya | Keluaran `ssh-keyscan` dari langkah 3 |
 | `GHCR_PULL_TOKEN` | jika image privat | Personal access token (classic) dengan izin `read:packages` |
+| `PORTAL_BOOTSTRAP_ADMIN_PASSWORD` | tidak | Lihat "Administrator pertama" |
 
 Image yang dibangun dari repo privat bersifat privat di GHCR. Server butuh `GHCR_PULL_TOKEN` dan `GHCR_PULL_USER` untuk menariknya. Push image memakai `GITHUB_TOKEN` bawaan, jadi tidak perlu secret tambahan.
 
-Secret untuk fase berikutnya (`PORTAL_SECRET_KEY`, `PORTAL_BOOTSTRAP_ADMIN_PASSWORD`, kredensial backup di luar server) belum dipakai. Daftarnya ada di [.env.example](.env.example).
+Portal tidak butuh kunci rahasia sendiri: sesi, undangan, dan tiket disimpan sebagai hash di database. Kredensial backup di luar server belum dipakai. Daftarnya ada di [.env.example](.env.example).
+
+## Data
+
+Volume `figcraft-data` berisi semua data:
+
+| Isi | Letak di volume |
+|---|---|
+| Akun, folder, izin, link share, log aktivitas | `portal.db` (SQLite) |
+| File desain | `store/` |
 
 ## Backup
 
@@ -100,16 +129,17 @@ Secret untuk fase berikutnya (`PORTAL_SECRET_KEY`, `PORTAL_BOOTSTRAP_ADMIN_PASSW
   ```cron
   30 2 * * * /opt/figcraft/backup.sh nightly >>/opt/figcraft/backups/backup.log 2>&1
   ```
-  Server berhenti beberapa detik saat arsip dibuat.
+  Portal berhenti beberapa detik saat arsip dibuat, supaya database dan file tersalin utuh.
 - Yang tersimpan adalah `BACKUP_KEEP` arsip terbaru untuk tiap jenis.
-- **Arsip ini masih di server yang sama.** Salin juga ke mesin lain. Arsip berisi semua file desain, jadi simpan serahasia server itu sendiri.
+- **Arsip ini masih di server yang sama.** Salin juga ke mesin lain. Arsip berisi semua file desain dan daftar akun, jadi simpan serahasia server itu sendiri.
 - **Pulihkan:**
   ```sh
   cd /opt/figcraft
-  FIGCRAFT_TAG=$(cat .deployed-tag) docker compose stop figcraft-server
+  export COMPOSE_FILE=.deployed-compose.yml FIGCRAFT_TAG=$(cat .deployed-tag)
+  docker compose stop
   docker run --rm -v figcraft-data:/data -v /opt/figcraft/backups:/b:ro alpine:3 \
     sh -c 'rm -rf /data/* && tar xzf /b/<arsip>.tar.gz -C /data && chown -R 65532:65532 /data'
-  FIGCRAFT_TAG=$(cat .deployed-tag) docker compose up -d
+  docker compose up -d
   ```
   Uji langkah ini sekali sebelum pekerjaan asli masuk.
 
@@ -117,12 +147,8 @@ Secret untuk fase berikutnya (`PORTAL_SECRET_KEY`, `PORTAL_BOOTSTRAP_ADMIN_PASSW
 
 Fork ini membawa workflow upstream (`ci.yml`, `release.yml`, `nightly*.yml`, `sonarcloud.yml`, dan lainnya). Sebagian butuh secret milik storytold dan akan gagal. Nonaktifkan yang tidak dipakai di tab Actions (pilih workflow › `...` › Disable workflow), tanpa menghapus filenya, supaya merge dari upstream tetap mudah.
 
-## Batasan Fase 0
+## Batasan saat ini
 
-- Tanpa login dan izin per user. Semua yang lolos `IP_ALLOWLIST` bisa membuka, mengedit, dan menambah file.
-- Rename dan hapus file dari browser terbatas. Admin memakai CLI di server:
-  ```sh
-  docker compose exec figcraft-server figcraft-server --config /etc/figcraft-server/server.toml files
-  ```
-- File dari Fase 0 tetap ada saat portal datang di Fase 1, tapi perlu dimasukkan ke folder portal (langkah migrasi direncanakan di Fase 1).
-- Kalau Traefik berada di belakang proxy lain (misalnya Cloudflare), `IP_ALLOWLIST` melihat IP proxy itu. Pengaturannya perlu disesuaikan.
+- Fase 2 belum ada: tim, pemberian izin lewat halaman, link share, rename, pindah, dan tempat sampah. Pembuat file atau folder menjadi pemiliknya. Administrator bisa membuka semuanya.
+- Tombol Share di editor masih tombol bawaan FigCraft. Akses diatur di portal.
+- Kalau Traefik berada di belakang proxy lain (misalnya Cloudflare), `IP_ALLOWLIST` dan batas percobaan login melihat IP proxy itu. Pengaturannya perlu disesuaikan.

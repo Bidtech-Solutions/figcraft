@@ -31,23 +31,23 @@ if ! docker volume inspect figcraft-data >/dev/null 2>&1; then
   exit 0
 fi
 
-# Compose needs a tag to read compose.yml; the one running is the one deployed last.
 deployed="$(cat .deployed-tag 2>/dev/null || true)"
-export FIGCRAFT_TAG="${FIGCRAFT_TAG:-${deployed:-unknown}}"
 label="${deployed:-unknown}"
 
 mkdir -p "$backup_dir"
 name="figcraft-$kind-$(date -u +%Y%m%dT%H%M%SZ)-$label.tar.gz"
 
-was_running=0
-if [[ -n "$(docker compose ps --status running -q figcraft-server 2>/dev/null)" ]]; then was_running=1; fi
+# Every container of the release running is stopped for the copy (the one holding the data among
+# them), and started again afterwards. They are found by their compose project, not by a compose
+# file: the compose.yml here may already describe the next release's services.
+mapfile -t running < <(docker ps -q --filter label=com.docker.compose.project=figcraft)
 
 start_again() {
-  if [[ "$was_running" == 1 ]]; then docker compose start figcraft-server >/dev/null || true; fi
+  if [[ "${#running[@]}" -gt 0 ]]; then docker start "${running[@]}" >/dev/null || true; fi
   return 0
 }
 
-if [[ "$was_running" == 1 ]]; then docker compose stop figcraft-server >/dev/null; fi
+if [[ "${#running[@]}" -gt 0 ]]; then docker stop "${running[@]}" >/dev/null; fi
 
 # Root inside the container reads the server's files; the archive is handed to this user.
 if ! docker run --rm \

@@ -4,8 +4,9 @@
 #
 #   packaging/bidtech/dev/build-images.sh <tag> [domain]     domain defaults to figcraft.localhost
 #
-# Images: $LOCAL_REGISTRY/figcraft-server:<tag> and .../figcraft-web:<tag> (LOCAL_REGISTRY defaults
-# to localhost:5000/bidtech, the registry dev/local.sh starts). Pushed when PUSH=1.
+# Image: $LOCAL_REGISTRY/figcraft-portal:<tag> (LOCAL_REGISTRY defaults to localhost:5000/bidtech,
+# the registry dev/local.sh starts). Pushed when PUSH=1. (Phase 0's figcraft-server and
+# figcraft-web images were built by this script's first version, at commit 503985f8a.)
 # Image build contexts go to dist/bidtech/ (ignored by git).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,8 +22,8 @@ ws="wss://$domain/ws/"
 
 [[ "$tag" =~ ^[A-Za-z0-9_.-]{1,128}$ ]] || { echo "error: bad tag '$tag'" >&2; exit 1; }
 
-echo "== figcraft-server"
-"$cargo_sh" build --release --locked -p figcraft-server
+echo "== bidtech-portal"
+"$cargo_sh" build --release --locked -p bidtech-portal
 
 echo "== craft-fonts $fonts_ref"
 "$cargo_sh" --run bash -euc "
@@ -51,21 +52,14 @@ env "${web_env[@]}" FIGCRAFT_VERSION="$version" FIGCRAFT_DEFAULT_SERVER="$ws" CR
   "$cargo_sh" --run bash -euc 'export XDG_CACHE_HOME=/target/.cache; git config --global --add safe.directory /src; packaging/web/package.sh'
 
 out="$root/dist/bidtech"
-rm -rf "$out/server-image" "$out/web-image"
-mkdir -p "$out/server-image/data" "$out/web-image"
-
+mkdir -p "$out"
 # The binary is in the target volume: copy it out through the container.
-"$cargo_sh" --run cp /target/release/figcraft-server /src/dist/bidtech/server-image/figcraft-server
-cp "$pkg/server.toml" "$out/server-image/"
-cp -R "$root/dist/web" "$out/web-image/site"
-cp "$pkg/nginx.conf" "$out/web-image/"
-bash "$pkg/inject-meta.sh" "$out/web-image/site" "$ws"
+"$cargo_sh" --run cp /target/release/bidtech-portal /src/dist/bidtech/bidtech-portal
+bash "$pkg/portal-context.sh" "$out/bidtech-portal" "$root/dist/web" "$out/portal-image"
 
-echo "== images"
-docker build -q -f "$pkg/Dockerfile.server" -t "$registry/figcraft-server:$tag" "$out/server-image"
-docker build -q -f "$pkg/Dockerfile.web" -t "$registry/figcraft-web:$tag" "$out/web-image"
+echo "== image"
+docker build -q -f "$pkg/Dockerfile.portal" -t "$registry/figcraft-portal:$tag" "$out/portal-image"
 if [[ "${PUSH:-0}" == 1 ]]; then
-  docker push -q "$registry/figcraft-server:$tag"
-  docker push -q "$registry/figcraft-web:$tag"
+  docker push -q "$registry/figcraft-portal:$tag"
 fi
-echo "built $registry/figcraft-server:$tag and $registry/figcraft-web:$tag"
+echo "built $registry/figcraft-portal:$tag"

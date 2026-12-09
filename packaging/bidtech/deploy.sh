@@ -29,33 +29,39 @@ fi
 
 prev="$(cat .deployed-tag 2>/dev/null || true)"
 echo "deploying $tag (running: ${prev:-nothing})"
+# The running release's own compose file, kept by the last deploy (or, after a release that
+# predates it, by the copy step before compose.yml was replaced): compose.yml may now describe other
+# services (phase 0 had two containers, the portal has one), and going back needs the old one.
+prev_compose=compose.yml
+if [[ -f .deployed-compose.yml ]]; then prev_compose=.deployed-compose.yml; fi
 
-FIGCRAFT_TAG="$tag" docker compose pull --quiet
+COMPOSE_FILE=compose.yml FIGCRAFT_TAG="$tag" docker compose pull --quiet
 
 if [[ -n "$prev" ]]; then
-  FIGCRAFT_TAG="$prev" ./backup.sh deploy --leave-stopped
+  ./backup.sh deploy --leave-stopped
 fi
 
-if FIGCRAFT_TAG="$tag" docker compose up -d --remove-orphans --wait --wait-timeout 180; then
+if COMPOSE_FILE=compose.yml FIGCRAFT_TAG="$tag" docker compose up -d --remove-orphans --wait --wait-timeout 180; then
   printf '%s\n' "$tag" >.deployed-tag
+  cp compose.yml .deployed-compose.yml
 else
   echo "error: $tag did not become healthy" >&2
-  FIGCRAFT_TAG="$tag" docker compose logs --tail 50 >&2 || true
+  COMPOSE_FILE=compose.yml FIGCRAFT_TAG="$tag" docker compose logs --tail 50 >&2 || true
   if [[ -n "$prev" ]]; then
     echo "starting $prev again" >&2
-    FIGCRAFT_TAG="$prev" docker compose up -d --remove-orphans --wait --wait-timeout 180 ||
+    COMPOSE_FILE="$prev_compose" FIGCRAFT_TAG="$prev" docker compose up -d --remove-orphans --wait --wait-timeout 180 ||
       echo "error: $prev did not become healthy either; check the server" >&2
   fi
   exit 1
 fi
 
 # Keep only the images of this tag and the previous one (a quick way back).
-for repo in figcraft-server figcraft-web; do
+for repo in figcraft-server figcraft-web figcraft-portal; do
   docker images "$prefix/$repo" --format '{{.Tag}}' | while IFS= read -r t; do
     [[ "$t" == "$tag" || "$t" == "$prev" || "$t" == "<none>" ]] && continue
     docker rmi "$prefix/$repo:$t" >/dev/null 2>&1 || true
   done
 done
 
-FIGCRAFT_TAG="$tag" docker compose ps
+COMPOSE_FILE=compose.yml FIGCRAFT_TAG="$tag" docker compose ps
 echo "deployed $tag"

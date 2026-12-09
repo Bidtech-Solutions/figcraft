@@ -1,8 +1,0 @@
-# The browser editor for the Bidtech deployment, served at /app/ by nginx (unprivileged, port 8080).
-# Build context: a folder holding site/ (the output of packaging/web/package.sh with the meta tags
-# from inject-meta.sh) and nginx.conf (.github/workflows/deploy-bidtech.yml makes it).
-FROM nginxinc/nginx-unprivileged:stable-alpine
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY site/ /usr/share/nginx/html/app/
-EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s CMD wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1

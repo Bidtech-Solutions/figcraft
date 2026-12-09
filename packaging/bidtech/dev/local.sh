@@ -12,7 +12,9 @@
 #   local.sh down               stop everything, keep the data
 #   local.sh clean              stop everything and remove what these commands made
 #
-# Then open https://figcraft.localhost/app/ (accept the self-signed certificate).
+# Then open https://figcraft.localhost/ (accept the self-signed certificate) and sign in as
+# admin@example.com with local-test-password (LOCAL_ADMIN_PASSWORD overrides it): a test account
+# of this stand-in only, made while the local data has no accounts.
 # LOCAL_ALLOWLIST overrides IP_ALLOWLIST (default: the private ranges, so this computer gets in).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,8 +31,9 @@ host() {
     docker build -q -t "$host_image" -f "$here_host/Dockerfile.host" "$here_host" >/dev/null
   fi
   # The same path inside and outside, so the paths deploy.sh hands to `docker run -v` are right.
-  # These are paths in Docker's Linux VM: Git Bash must not rewrite them.
-  MSYS_NO_PATHCONV=1 docker run --rm -i -v /var/run/docker.sock:/var/run/docker.sock -v "$path:$path" -w "$path" "$host_image" "$@"
+  # These are paths in Docker's Linux VM: Git Bash must not rewrite them. No entrypoint: the
+  # image's own would turn a command named like a docker one (rm, ps, cp...) into `docker <command>`.
+  MSYS_NO_PATHCONV=1 docker run --rm -i --entrypoint "" -v /var/run/docker.sock:/var/run/docker.sock -v "$path:$path" -w "$path" "$host_image" "$@"
 }
 
 local_compose() {
@@ -48,6 +51,8 @@ case "$cmd" in
     LOCAL_REGISTRY="$registry" PUSH=1 bash "$here/build-images.sh" "$tag" figcraft.localhost
     ;;
   install)
+    # As the deploy workflow does: a release older than .deployed-compose.yml keeps its compose file.
+    host sh -c 'if [ -f .deployed-tag ] && [ -f compose.yml ] && [ ! -f .deployed-compose.yml ]; then cp compose.yml .deployed-compose.yml; fi'
     tar -C "$pkg" -cf - compose.yml common.sh backup.sh deploy.sh | host tar -xf - -C "$path"
     host bash -euc "cat >.env && chmod 600 .env && chmod 700 deploy.sh backup.sh" <<EOF
 FIGCRAFT_IMAGE_PREFIX=$registry
@@ -61,6 +66,8 @@ IP_ALLOWLIST=${LOCAL_ALLOWLIST:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.
 MAX_FILE_MB=64
 BACKUP_DIR=$path/backups
 BACKUP_KEEP=3
+PORTAL_BOOTSTRAP_ADMIN_EMAIL=admin@example.com
+PORTAL_BOOTSTRAP_ADMIN_PASSWORD=${LOCAL_ADMIN_PASSWORD:-local-test-password}
 EOF
     echo "installed in $path"
     ;;
@@ -74,23 +81,23 @@ EOF
     host "$@"
     ;;
   down)
-    host bash -c 'if [[ -f compose.yml ]]; then FIGCRAFT_TAG="$(cat .deployed-tag 2>/dev/null || echo none)" docker compose down; fi' || true
+    host bash -c 'f=compose.yml; [[ -f .deployed-compose.yml ]] && f=.deployed-compose.yml; if [[ -f $f ]]; then COMPOSE_FILE=$f FIGCRAFT_TAG="$(cat .deployed-tag 2>/dev/null || echo none)" docker compose down; fi' || true
     local_compose down
     ;;
   clean)
-    host bash -c 'if [[ -f compose.yml ]]; then FIGCRAFT_TAG="$(cat .deployed-tag 2>/dev/null || echo none)" docker compose down -v; fi' || true
-    host bash -c "rm -rf $path/* $path/.env $path/.deployed-tag" || true
+    host bash -c 'f=compose.yml; [[ -f .deployed-compose.yml ]] && f=.deployed-compose.yml; if [[ -f $f ]]; then COMPOSE_FILE=$f FIGCRAFT_TAG="$(cat .deployed-tag 2>/dev/null || echo none)" docker compose down -v; fi' || true
+    host bash -c "rm -rf $path/* $path/.env $path/.deployed-tag $path/.deployed-compose.yml" || true
     MSYS_NO_PATHCONV=1 docker volume rm figcraft-local-registry >/dev/null 2>&1 || true
     local_compose down -v
     docker volume rm figcraft-data 2>/dev/null || true
-    for repo in figcraft-server figcraft-web; do
+    for repo in figcraft-server figcraft-web figcraft-portal; do
       docker images "$registry/$repo" --format '{{.Repository}}:{{.Tag}}' | xargs -r docker rmi >/dev/null 2>&1 || true
     done
     docker rmi "$host_image" >/dev/null 2>&1 || true
     echo "cleaned (the dev build volumes figcraft-dev-* stay: see dev/cargo.sh)"
     ;;
   *)
-    sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac
