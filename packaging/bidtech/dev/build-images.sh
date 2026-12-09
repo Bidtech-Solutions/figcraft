@@ -22,9 +22,6 @@ ws="wss://$domain/ws/"
 
 [[ "$tag" =~ ^[A-Za-z0-9_.-]{1,128}$ ]] || { echo "error: bad tag '$tag'" >&2; exit 1; }
 
-echo "== bidtech-portal"
-"$cargo_sh" build --release --locked -p bidtech-portal
-
 echo "== craft-fonts $fonts_ref"
 "$cargo_sh" --run bash -euc "
   if [[ \"\$(git -C /fonts rev-parse HEAD 2>/dev/null || true)\" != $fonts_ref ]]; then
@@ -33,6 +30,10 @@ echo "== craft-fonts $fonts_ref"
     git -C /fonts checkout -q $fonts_ref
   fi
   git -C /fonts rev-parse HEAD"
+
+echo "== bidtech-portal"
+# With the fonts, as the deploy workflow builds it: its pages serve FigCraft's typefaces from them.
+CRAFT_FONTS_DIR=/fonts CRAFT_FONTS_REQUIRED=1 "$cargo_sh" build --release --locked -p bidtech-portal
 
 echo "== web site"
 # The site goes to dist/web in this checkout; trunk caches its tools in the target volume.

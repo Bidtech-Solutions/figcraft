@@ -3,7 +3,7 @@
 // @after-restart. The editor is a canvas: these tests drive it through its control channel
 // (`?control`, window.figcraft: apps/figcraft-web/src/api.rs), as an agent would.
 import { test, expect } from "@playwright/test";
-import { ADMIN, run, save, load, context, signIn, peers, openEditor, run_, docText, addPerson, acceptInvite } from "./helpers";
+import { ADMIN, run, save, load, context, signIn, peers, openEditor, run_, docText, addPerson, acceptInvite, newFolder, newDesign } from "./helpers";
 
 test.describe.serial("the portal", () => {
   let fileUrl = "";
@@ -21,13 +21,9 @@ test.describe.serial("the portal", () => {
 
   test("a folder and a file in it are made from the file list", async ({ page }) => {
     await signIn(page, ADMIN.email, ADMIN.password);
-    await page.getByLabel("New folder").fill(folder);
-    await page.locator('form[action="/folders"]').getByRole("button", { name: "Create" }).click();
-    await expect(page.getByRole("heading", { name: folder })).toBeVisible();
-    await page.getByLabel("New file").fill(`Poster ${run}`);
+    await newFolder(page, folder);
     // Don't wait for the editor to load here: only its address is needed.
-    await Promise.all([page.waitForURL(/\/app\/\?file=/, { waitUntil: "commit" }), page.locator('form[action="/files"]').getByRole("button", { name: "Create" }).click()]);
-    fileUrl = new URL(page.url()).pathname + new URL(page.url()).search;
+    fileUrl = await newDesign(page, `Poster ${run}`);
     await page.goto("/");
     await page.getByRole("link", { name: folder, exact: true }).click();
     await expect(page.getByRole("link", { name: `Poster ${run}`, exact: true })).toBeVisible();

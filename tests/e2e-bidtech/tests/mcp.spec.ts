@@ -3,7 +3,7 @@
 // editor live, and disconnecting it on the Connected apps page stops it.
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import * as crypto from "node:crypto";
-import { ADMIN, run, signIn, peers, openEditor, docText } from "./helpers";
+import { ADMIN, run, signIn, peers, openEditor, docText, newDesign } from "./helpers";
 
 const SITE = "https://figcraft.localhost";
 // A loopback callback, as Claude Code registers; nothing listens there, the test catches the redirect.
@@ -81,9 +81,7 @@ test("an agent connects with OAuth, edits a file live, and stops when disconnect
 
   // A file the administrator has open in the editor.
   await signIn(page, ADMIN.email, ADMIN.password);
-  await page.getByLabel("New file").fill(fileName);
-  await Promise.all([page.waitForURL(/\/app\/\?file=/, { waitUntil: "commit" }), page.locator('form[action="/files"]').getByRole("button", { name: "Create" }).click()]);
-  const fileId = new URL(page.url()).searchParams.get("file")!;
+  const fileId = new URL(await newDesign(page, fileName), "https://figcraft.localhost").searchParams.get("file")!;
   const editor = await page.context().newPage();
   await openEditor(editor, `/app/?file=${fileId}`);
 

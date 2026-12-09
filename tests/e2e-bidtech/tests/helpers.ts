@@ -62,6 +62,26 @@ export async function docText(page: Page): Promise<string> {
   return page.evaluate(async () => JSON.stringify(await (window as any).figcraft.inspect()));
 }
 
+/** On a file list (home or a folder): a new folder named `name`; the page is then the folder's. */
+export async function newFolder(page: Page, name: string) {
+  await page.locator("summary", { hasText: "New folder" }).click();
+  await page.getByLabel("Folder name").fill(name);
+  await page.getByRole("button", { name: "Create folder" }).click();
+  await expect(page.getByRole("heading", { name })).toBeVisible();
+}
+
+/** On a file list: a new design file named `name` there (made Untitled, as FigCraft does, then
+ * renamed on its share page). Its editor address, which isn't waited for. */
+export async function newDesign(page: Page, name: string): Promise<string> {
+  await Promise.all([page.waitForURL(/\/app\/\?file=/, { waitUntil: "commit" }), page.getByRole("button", { name: /^New design file/ }).click()]);
+  const url = new URL(page.url());
+  await page.goto(`/file/${url.searchParams.get("file")}/share`);
+  await page.getByLabel("Name", { exact: true }).fill(name);
+  await page.getByRole("button", { name: "Rename" }).click();
+  await expect(page.getByRole("heading", { name })).toBeVisible();
+  return url.pathname + url.search;
+}
+
 export type Person = { email: string; name: string; password: string };
 
 /** As an administrator on `page`: add `who` and return their invite link. */

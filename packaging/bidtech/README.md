@@ -6,7 +6,7 @@ Isi saat ini adalah **Fase 3**: portal dengan akun dan izin per orang, folder, t
 
 | Alamat | Isi |
 |---|---|
-| `https://<domain>/` | Masuk, daftar file dan folder, file baru, impor `.figcraft`, administrasi orang |
+| `https://<domain>/` | Home bergaya FigCraft: masuk, file dan folder, file desain dan board baru, impor `.figcraft`, berbagi, tempat sampah, administrasi |
 | `https://<domain>/app/?file=<id>` | Editor untuk satu file. Halaman ini membawa tiket sekali pakai milik orang yang membukanya. |
 | `wss://<domain>/ws/` | Kolaborasi. Hanya menerima tiket dari portal. |
 | `https://<domain>/mcp` | MCP untuk claude.ai dan Claude Code, dengan login OAuth ke portal. |
@@ -161,7 +161,9 @@ Fork ini membawa workflow upstream (`ci.yml`, `release.yml`, `nightly*.yml`, `so
 ## Batasan saat ini
 
 - Akses diatur di portal: tautan **Bagikan** di daftar file membuka halaman akses file atau folder (orang, tim, link share, ganti nama, pindah, buang). Tim dan log audit ada di menu administrator. Pembuat file atau folder menjadi pemiliknya; administrator bisa membuka semuanya.
-- Tombol Share di dalam editor masih tombol bawaan FigCraft: tidak membagikan apa pun dan tidak menampilkan link berisi tiket. Kembali ke portal lewat tab atau tombol Back browser.
+- Editor hanya memegang file portalnya. Tombol Home (atau menutup file) kembali ke home portal. File baru, board baru, file yang dibuka dari komputer, atau tab + di editor langsung disimpan sebagai file portal (di folder yang sama bila boleh, kalau tidak di tingkat teratas Anda) lalu dibuka dari sana. Save (Ctrl+S) dan Save As tidak men-download: perubahan sudah tersimpan di server, dan keduanya hanya menunggu konfirmasi server. Export (PNG, PDF, SVG, dan lainnya) tetap men-download; unduhan `.figcraft` dari portal belum ada (Fase 4).
+- File baru dari home bernama "Tanpa judul"; ganti nama lewat **Bagikan** (pemilik).
+- Tombol Share di dalam editor masih tombol bawaan FigCraft: tidak membagikan apa pun dan tidak menampilkan link berisi tiket. Berbagi dilakukan dari portal.
 - Akses yang naik (misalnya dari Pelihat ke Editor) memutus editor yang sedang terbuka; muat ulang halaman untuk mendapat akses baru.
 - Isi tempat sampah tidak terhapus otomatis.
 - MCP hanya mendukung registrasi client dinamis (cara yang dipakai claude.ai dan Claude Code), bukan Client ID Metadata Document. Agen belum bisa mengunggah gambar atau memakai library aset (Fase 4).

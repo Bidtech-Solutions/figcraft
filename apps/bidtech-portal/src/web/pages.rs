@@ -37,13 +37,14 @@ svg.i { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor;
 .topbar .right { margin-left: auto; display: flex; gap: 12px; align-items: center; padding: 0 12px; }
 .topbar form { margin: 0; }
 .shell { display: grid; grid-template-columns: 240px minmax(0, 1fr); min-height: calc(100vh - 41px); }
-.side { border-right: 1px solid var(--line); padding: 16px 10px; display: flex; flex-direction: column; gap: 2px; background: var(--panel); }
+.side { border-right: 1px solid var(--line); padding: 16px 10px; display: flex; flex-direction: column; gap: 2px; background: var(--panel);
+  position: sticky; top: 0; align-self: start; height: calc(100vh - 41px); overflow-y: auto; }
 .brandmark { display: flex; align-items: center; gap: 10px; padding: 2px 8px 14px; color: var(--fg); text-decoration: none; }
 .brandmark img { width: 32px; height: 32px; border-radius: 6px; }
 .wordmark { font: 600 20px/1 "FigCraft Archivo", "FigCraft Inter", system-ui, sans-serif; letter-spacing: -.01em; }
 .wordmark span { color: var(--link); }
 .side form { margin: 0 0 10px; }
-.side input[type=search] { width: 100%; }
+.side input[type=search] { width: 100%; min-width: 0; }
 .side a.nav { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 6px; color: var(--fg); text-decoration: none; }
 .side a.nav:hover { background: var(--hover); }
 .side a.nav[aria-current=page] { background: var(--selected); }
@@ -105,7 +106,7 @@ code.link { word-break: break-all; user-select: all; }
 .authbox .brandmark { padding: 0 0 18px; }
 .authbox input[type=text], .authbox input[type=email], .authbox input[type=password] { width: 100%; min-width: 0; }
 .authbox.wide { width: min(640px, 100%); }
-@media (max-width: 760px) { .shell { grid-template-columns: 1fr; } .side { border-right: 0; border-bottom: 1px solid var(--line); } main { padding: 20px 16px 40px; } }
+@media (max-width: 760px) { .shell { grid-template-columns: 1fr; } .side { border-right: 0; border-bottom: 1px solid var(--line); position: static; height: auto; } main { padding: 20px 16px 40px; } }
 "#;
 
 /// A line icon of our own (24-unit grid), hidden from screen readers: the text beside it names it.
