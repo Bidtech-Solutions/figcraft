@@ -25,6 +25,11 @@ pub struct Web {
 }
 
 pub fn web() -> Web {
+    web_with(&[], None)
+}
+
+/// [`web`] with more settings (`env`) and an outbox for its mail.
+pub fn web_with(env: &[(&str, &str)], mail: Option<Arc<dyn bidtech_portal::mail::Outbox>>) -> Web {
     let f = Fixture::new();
     let site = tempfile::tempdir().unwrap();
     std::fs::write(site.path().join("index.html"), "<html><head><title>FigCraft</title></head><body></body></html>").unwrap();
@@ -34,10 +39,12 @@ pub fn web() -> Web {
         "PORTAL_PUBLIC_URL" => Some(SITE.into()),
         "PORTAL_SITE" => Some(site_path.clone()),
         "PORTAL_DATA" => Some(format!("{site_path}/data")),
-        _ => None,
+        k => env.iter().find(|(name, _)| *name == k).map(|(_, v)| (*v).to_string()),
     })
     .unwrap();
-    let app = Arc::new(App::new(cfg, f.db.clone(), f.hub.client.clone(), std::fs::read_to_string(site.path().join("index.html")).unwrap()).unwrap());
+    let mut app = App::new(cfg, f.db.clone(), f.hub.client.clone(), std::fs::read_to_string(site.path().join("index.html")).unwrap()).unwrap();
+    app.mail = mail;
+    let app = Arc::new(app);
     // The page names the public address; the test joins the hub on loopback (see `link_here`).
     for u in [f.owner, f.viewer, f.stranger] {
         f.db.set_password(u, &hash_password(PASSWORD).unwrap()).unwrap();

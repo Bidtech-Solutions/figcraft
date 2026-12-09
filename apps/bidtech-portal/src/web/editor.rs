@@ -73,6 +73,7 @@ pub async fn page(State(app): State<Shared>, me: Signed, Query(q): Query<FileQue
     let Some((role, name, ticket, folder)) = opened else { return Err(Problem::not_found(lang)) };
     let ws = app.cfg.ws_url();
     let link = join_link(&ws, &file, &ticket).map_err(internal)?;
+    let share = if role.can_manage() { format!("/file/{file}/share?embed=1") } else { String::new() };
     let access = match role.access() {
         figcraft_collab::message::Access::Edit => "edit",
         figcraft_collab::message::Access::Comment => "comment",
@@ -88,6 +89,8 @@ pub async fn page(State(app): State<Shared>, me: Signed, Query(q): Query<FileQue
         // For keeping documents made in the page as portal files (`/api/files`).
         ("bidtech-csrf", me.csrf.as_str()),
         ("bidtech-folder", folder.as_str()),
+        // Owners share from the editor: its Share button opens this page in a dialog.
+        ("bidtech-share", share.as_str()),
     ];
     let Some(html) = with_metas(&app.index, &metas) else { return Err(internal("the editor's index.html has no </head>".into())) };
     let mut r = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();

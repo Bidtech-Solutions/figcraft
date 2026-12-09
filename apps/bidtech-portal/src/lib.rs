@@ -13,6 +13,7 @@ pub mod config;
 pub mod db;
 pub mod hub;
 pub mod i18n;
+pub mod mail;
 pub mod mcp;
 pub mod oauth;
 pub mod roles;

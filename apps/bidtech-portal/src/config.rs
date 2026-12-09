@@ -21,6 +21,47 @@ pub struct PortalConfig {
     /// The first administrator, made when there are no accounts.
     pub bootstrap_email: Option<String>,
     pub bootstrap_password: Option<String>,
+    /// The mail server for invitations; without it, invite links are shown to copy.
+    pub smtp: Option<Smtp>,
+    /// The domains people may invite new accounts from (`bidtech.co.id`); empty: any. Administrators
+    /// may always.
+    pub invite_domains: Vec<String>,
+}
+
+/// How the mail server is reached (`PORTAL_SMTP_*`).
+#[derive(Clone)]
+pub struct Smtp {
+    pub host: String,
+    pub port: u16,
+    pub user: Option<String>,
+    pub password: Option<String>,
+    pub security: SmtpSecurity,
+    /// The sender: `FigCraft <noreply@bidtech.co.id>`.
+    pub from: String,
+}
+
+/// The password never shows in logs.
+impl std::fmt::Debug for Smtp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Smtp")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("password", &self.password.as_ref().map(|_| "(set)"))
+            .field("security", &self.security)
+            .field("from", &self.from)
+            .finish()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmtpSecurity {
+    /// Plain, then upgraded with STARTTLS (port 587); refused if the server can't.
+    StartTls,
+    /// TLS from the start (port 465).
+    Tls,
+    /// No encryption: a test server on this machine only.
+    None,
 }
 
 impl PortalConfig {
@@ -52,6 +93,24 @@ impl PortalConfig {
             session_secs: i64::try_from(days * 86_400).unwrap_or(i64::MAX),
             bootstrap_email: get("PORTAL_BOOTSTRAP_ADMIN_EMAIL"),
             bootstrap_password: get("PORTAL_BOOTSTRAP_ADMIN_PASSWORD"),
+            smtp: match get("PORTAL_SMTP_HOST") {
+                None => None,
+                Some(host) => {
+                    let security = match get("PORTAL_SMTP_SECURITY").as_deref().unwrap_or("starttls") {
+                        "starttls" => SmtpSecurity::StartTls,
+                        "tls" => SmtpSecurity::Tls,
+                        "none" => SmtpSecurity::None,
+                        _ => return Err("PORTAL_SMTP_SECURITY must be starttls, tls or none".into()),
+                    };
+                    let default_port = if security == SmtpSecurity::Tls { 465 } else { 587 };
+                    let port = u16::try_from(number("PORTAL_SMTP_PORT", default_port)?).map_err(|_| "PORTAL_SMTP_PORT is not a port")?;
+                    let from = get("PORTAL_MAIL_FROM").ok_or("set PORTAL_MAIL_FROM (FigCraft <noreply@example.com>) with PORTAL_SMTP_HOST")?;
+                    Some(Smtp { host, port, user: get("PORTAL_SMTP_USER"), password: get("PORTAL_SMTP_PASSWORD"), security, from })
+                }
+            },
+            invite_domains: get("PORTAL_INVITE_DOMAINS")
+                .map(|d| d.split(',').map(|s| s.trim().trim_start_matches('@').to_lowercase()).filter(|s| !s.is_empty()).collect())
+                .unwrap_or_default(),
         })
     }
 

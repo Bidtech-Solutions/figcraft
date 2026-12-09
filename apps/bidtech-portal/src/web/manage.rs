@@ -5,7 +5,7 @@
 //! access went away is disconnected, one whose access changed joins again with the new one.
 
 use axum::Form;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use maud::{Markup, html};
@@ -83,6 +83,10 @@ struct View {
     /// Where the person may move it: the top level and the folders they may add to, by path.
     destinations: Vec<(Option<i64>, String)>,
     teams: Vec<Team>,
+    /// This page's address: the item's share page, `?embed=1` in the editor's Share dialog.
+    here: String,
+    /// Shown in the editor's Share dialog: who has access and share links only.
+    embed: bool,
 }
 
 /// The item `which` names, if it exists and isn't in the trash.
@@ -158,7 +162,8 @@ fn load(db: &Db, user: i64, which: &Which) -> Result<Option<View>, String> {
         destinations.push((Some(f.id), path_of(db, user, f.id)?));
     }
     destinations.sort_by_key(|(_, path)| path.to_lowercase());
-    Ok(Some(View { item, grants, inherited, links, destinations, teams: db.teams()? }))
+    let here = item.here();
+    Ok(Some(View { item, grants, inherited, links, destinations, teams: db.teams()?, here, embed: false }))
 }
 
 fn subject_id(s: Subject) -> String {
@@ -192,7 +197,7 @@ const LINK_ROLES: [Role; 3] = [Role::Viewer, Role::Commenter, Role::Editor];
 
 fn access_section(me: &Signed, v: &View) -> Markup {
     let lang = me.lang;
-    let here = v.item.here();
+    let here = v.here.clone();
     html! {
         h2 { (lang.t("Who has access")) }
         @if v.grants.is_empty() {
@@ -265,7 +270,7 @@ fn access_section(me: &Signed, v: &View) -> Markup {
 
 fn links_section(me: &Signed, v: &View, new_link: Option<&str>) -> Markup {
     let lang = me.lang;
-    let here = v.item.here();
+    let here = v.here.clone();
     html! {
         h2 { (lang.t("Share links")) }
         p.muted { (lang.t("Anyone signed in to this portal who opens a share link gets its access to this file, until the link is revoked.")) }
@@ -307,7 +312,7 @@ fn links_section(me: &Signed, v: &View, new_link: Option<&str>) -> Markup {
 
 fn settings_section(me: &Signed, v: &View) -> Markup {
     let lang = me.lang;
-    let here = v.item.here();
+    let here = v.here.clone();
     let parent = v.item.parent();
     html! {
         h2 { (lang.t("Rename")) }
@@ -345,7 +350,28 @@ fn settings_section(me: &Signed, v: &View) -> Markup {
     }
 }
 
-fn view(me: &Signed, v: &View, error: Option<&str>, new_link: Option<&str>) -> Markup {
+/// What an action left to say: a new share link, or an invitation.
+#[derive(Default)]
+struct Said<'a> {
+    new_link: Option<&'a str>,
+    invited: Option<(&'a str, Option<&'a str>)>,
+}
+
+fn invited_note(lang: Lang, email: &str, link: Option<&str>) -> Markup {
+    html! {
+        div.note role="status" {
+            @match link {
+                None => p { (lang.f("Invited {}. They got an email to join and open it.", email)) },
+                Some(link) => {
+                    p { (lang.f("Invited {}. No email could be sent: pass them this link to join (it works once):", email)) }
+                    p { code.link { (link) } }
+                }
+            }
+        }
+    }
+}
+
+fn view(me: &Signed, v: &View, error: Option<&str>, said: &Said<'_>) -> Markup {
     let lang = me.lang;
     let back = v.item.parent().map_or_else(|| "/".to_string(), |p| format!("/folder/{p}"));
     let kind = match v.item {
@@ -353,13 +379,29 @@ fn view(me: &Signed, v: &View, error: Option<&str>, new_link: Option<&str>) -> M
         Item::Folder(_) => lang.t("Folder"),
     };
     html! {
-        nav.crumbs aria-label=(lang.t("Back")) { a href=(back) { "‹ " (lang.t("Back")) } }
-        h1 { (v.item.name()) span.muted { " · " (kind) } }
-        p { a href=(v.item.open()) { (lang.t("Open")) } }
+        @if v.embed {
+            h1 { (lang.f("Share {}", v.item.name())) }
+        } @else {
+            nav.crumbs aria-label=(lang.t("Back")) { a href=(back) { "‹ " (lang.t("Back")) } }
+            h1 { (v.item.name()) span.muted { " · " (kind) } }
+            p { a href=(v.item.open()) { (lang.t("Open")) } }
+        }
         (message(error, None))
+        @if let Some((email, link)) = said.invited { (invited_note(lang, email, link)) }
         (access_section(me, v))
-        @if matches!(v.item, Item::File(_)) { (links_section(me, v, new_link)) }
-        (settings_section(me, v))
+        @if matches!(v.item, Item::File(_)) { (links_section(me, v, said.new_link)) }
+        @if !v.embed { (settings_section(me, v)) }
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct EmbedQuery {
+    embed: Option<String>,
+}
+
+impl EmbedQuery {
+    fn on(&self) -> bool {
+        self.embed.as_deref() == Some("1")
     }
 }
 
@@ -367,26 +409,38 @@ async fn render(
     app: &Shared,
     me: &Signed,
     which: Which,
+    embed: bool,
     status: StatusCode,
     error: Option<&str>,
-    new_link: Option<&str>,
+    said: &Said<'_>,
 ) -> Result<Response, Problem> {
     let (db, user) = (app.db.clone(), me.user.id);
     let found = blocking(move || load(&db, user, &which)).await?.map_err(internal)?;
     let lang = me.lang;
-    let Some(v) = found else { return Err(Problem::not_found(lang)) };
+    let Some(mut v) = found else { return Err(Problem::not_found(lang)) };
+    embedded(&mut v, embed);
     let title = lang.f("Share {}", v.item.name());
-    let mut r = (status, page(lang, &title, Some((&me.user.name, &me.csrf, me.user.admin)), view(me, &v, error, new_link))).into_response();
+    let body = view(me, &v, error, said);
+    let markup = if embed { pages::embedded(lang, &title, body) } else { page(lang, &title, Some((&me.user.name, &me.csrf, me.user.admin)), body) };
+    let mut r = (status, markup).into_response();
     no_store(r.headers_mut());
     Ok(r)
 }
 
-pub async fn file_page(State(app): State<Shared>, me: Signed, Path(id): Path<String>) -> Result<Response, Problem> {
-    render(&app, &me, Which::File(id), StatusCode::OK, None, None).await
+/// In the editor's Share dialog the page keeps to it.
+fn embedded(v: &mut View, embed: bool) {
+    v.embed = embed;
+    if embed {
+        v.here = format!("{}?embed=1", v.item.here());
+    }
 }
 
-pub async fn folder_page(State(app): State<Shared>, me: Signed, Path(id): Path<i64>) -> Result<Response, Problem> {
-    render(&app, &me, Which::Folder(id), StatusCode::OK, None, None).await
+pub async fn file_page(State(app): State<Shared>, me: Signed, Path(id): Path<String>, Query(q): Query<EmbedQuery>) -> Result<Response, Problem> {
+    render(&app, &me, Which::File(id), q.on(), StatusCode::OK, None, &Said::default()).await
+}
+
+pub async fn folder_page(State(app): State<Shared>, me: Signed, Path(id): Path<i64>, Query(q): Query<EmbedQuery>) -> Result<Response, Problem> {
+    render(&app, &me, Which::Folder(id), q.on(), StatusCode::OK, None, &Said::default()).await
 }
 
 #[derive(Deserialize)]
@@ -410,12 +464,55 @@ enum Outcome {
     Link(String),
     /// The person asked for something they can't have: say why.
     Refused(&'static str),
+    /// Someone new was invited: their email, and the link to pass on when no email went out.
+    Invited(String, Option<String>),
     NotFound,
+}
+
+/// Give `email`, who has no account, `role` on the item: an account waiting for them, and an
+/// invitation by email (or a link to pass on). Within the portal's invitation limits.
+fn invite(app: &Shared, user: i64, admin: bool, lang: Lang, v: &View, email: &str, role: Option<Role>) -> Result<Outcome, String> {
+    let email = email.trim().to_lowercase();
+    if !super::admin::plausible_email(&email) {
+        return Ok(Outcome::Refused("That doesn't look like an email address."));
+    }
+    let Some(role) = role else { return Ok(Outcome::NotFound) };
+    let domain = email.rsplit('@').next().unwrap_or_default();
+    if !admin && !app.cfg.invite_domains.is_empty() && !app.cfg.invite_domains.iter().any(|d| d == domain) {
+        return Ok(Outcome::Refused("People with that email can't be invited here. An administrator can add them."));
+    }
+    let (key, nowhere, now) = (format!("invites:{user}"), std::net::IpAddr::from([0, 0, 0, 0]), crate::secret::now());
+    if !app.invites.allowed(&key, nowhere, now) {
+        return Ok(Outcome::Refused("You sent many invitations in the last hour. Try again later."));
+    }
+    app.invites.failed(&key, nowhere, now);
+    let db = &app.db;
+    let name = crate::db::clean_name(email.split('@').next().unwrap_or(&email)).unwrap_or_else(|_| email.clone());
+    let id = db.create_user(&email, &name, false)?;
+    let token = db.create_invite(id, super::admin::INVITE_SECS)?;
+    db.set_grant(Subject::User(id), &v.item.object(), Some(role))?;
+    db.audit(Some(user), "invited", &email, role.id())?;
+    let link = super::admin::invite_url(app, &token);
+    let sent = app.mail.as_ref().is_some_and(|out| {
+        let inviter = db.user(user).ok().flatten().map(|u| u.name).unwrap_or_default();
+        let mail = crate::mail::invitation(
+            lang,
+            &crate::mail::Invitation {
+                to: &email,
+                from_name: &inviter,
+                item: Some((v.item.name(), pages::role_name(lang, role))),
+                link: &link,
+                days: super::admin::INVITE_SECS / 86_400,
+            },
+        );
+        out.send(&mail).inspect_err(|e| log::warn!("the invitation to {email} wasn't sent: {e}")).is_ok()
+    });
+    Ok(Outcome::Invited(email, (!sent).then_some(link)))
 }
 
 /// The change one form asks for, on an item `user` owns (`v`). Changes who may do what, so the
 /// caller reconciles the open files afterwards.
-fn change(app: &Shared, user: i64, admin: bool, v: &View, f: &ActForm) -> Result<Outcome, String> {
+fn change(app: &Shared, user: i64, admin: bool, lang: Lang, v: &View, f: &ActForm) -> Result<Outcome, String> {
     let db = &app.db;
     let object = v.item.object();
     let target = match &object {
@@ -423,13 +520,13 @@ fn change(app: &Shared, user: i64, admin: bool, v: &View, f: &ActForm) -> Result
         Object::Folder(id) => format!("folder {id}"),
     };
     let role = f.role.as_deref().and_then(Role::parse);
-    let here = Outcome::Go(v.item.here());
+    let here = Outcome::Go(v.here.clone());
     match f.action.as_str() {
         "grant" | "grant_team" | "setrole" | "ungrant" => {
             let subject = match f.action.as_str() {
                 "grant" => match db.user_by_email(f.email.as_deref().unwrap_or(""))? {
                     Some(u) => Subject::User(u.id),
-                    None => return Ok(Outcome::Refused("No account has that email. An administrator can add it.")),
+                    None => return invite(app, user, admin, lang, v, f.email.as_deref().unwrap_or(""), role),
                 },
                 "grant_team" => match f.team.as_deref().and_then(|t| t.trim().parse().ok()).map(|t| db.team(t)).transpose()?.flatten() {
                     Some(t) => Subject::Team(t.id),
@@ -520,16 +617,17 @@ fn move_item(db: &Db, user: i64, admin: bool, v: &View, to: Option<&str>, target
         db.set_grant(Subject::User(user), &v.item.object(), Some(Role::Owner))?;
     }
     db.audit(Some(user), "moved", target, &to.map_or_else(|| "top level".to_string(), |t| format!("folder {t}")))?;
-    Ok(Outcome::Go(v.item.here()))
+    Ok(Outcome::Go(v.here.clone()))
 }
 
-async fn act(app: Shared, me: Signed, headers: HeaderMap, which: Which, f: ActForm) -> Result<Response, Problem> {
+async fn act(app: Shared, me: Signed, headers: HeaderMap, which: Which, embed: bool, f: ActForm) -> Result<Response, Problem> {
     me.check(&f.csrf, &headers, &app)?;
     let lang = me.lang;
     let (a, user, admin, w) = (app.clone(), me.user.id, me.user.admin, which.clone());
     let outcome = blocking(move || -> Result<Outcome, String> {
-        let Some(v) = load(&a.db, user, &w)? else { return Ok(Outcome::NotFound) };
-        let out = change(&a, user, admin, &v, &f)?;
+        let Some(mut v) = load(&a.db, user, &w)? else { return Ok(Outcome::NotFound) };
+        embedded(&mut v, embed);
+        let out = change(&a, user, admin, lang, &v, &f)?;
         if matches!(out, Outcome::Go(_)) {
             reconcile(&a.db, &a.hub)?;
         }
@@ -539,8 +637,11 @@ async fn act(app: Shared, me: Signed, headers: HeaderMap, which: Which, f: ActFo
     .map_err(internal)?;
     match outcome {
         Outcome::Go(to) => Ok(see_other(&to)),
-        Outcome::Link(link) => render(&app, &me, which, StatusCode::OK, None, Some(&link)).await,
-        Outcome::Refused(why) => render(&app, &me, which, StatusCode::BAD_REQUEST, Some(lang.t(why)), None).await,
+        Outcome::Link(link) => render(&app, &me, which, embed, StatusCode::OK, None, &Said { new_link: Some(&link), ..Said::default() }).await,
+        Outcome::Invited(email, link) => {
+            render(&app, &me, which, embed, StatusCode::OK, None, &Said { invited: Some((&email, link.as_deref())), ..Said::default() }).await
+        }
+        Outcome::Refused(why) => render(&app, &me, which, embed, StatusCode::BAD_REQUEST, Some(lang.t(why)), &Said::default()).await,
         Outcome::NotFound => Err(Problem::not_found(lang)),
     }
 }
@@ -549,20 +650,22 @@ pub async fn file_act(
     State(app): State<Shared>,
     me: Signed,
     Path(id): Path<String>,
+    Query(q): Query<EmbedQuery>,
     headers: HeaderMap,
     Form(f): Form<ActForm>,
 ) -> Result<Response, Problem> {
-    act(app, me, headers, Which::File(id), f).await
+    act(app, me, headers, Which::File(id), q.on(), f).await
 }
 
 pub async fn folder_act(
     State(app): State<Shared>,
     me: Signed,
     Path(id): Path<i64>,
+    Query(q): Query<EmbedQuery>,
     headers: HeaderMap,
     Form(f): Form<ActForm>,
 ) -> Result<Response, Problem> {
-    act(app, me, headers, Which::Folder(id), f).await
+    act(app, me, headers, Which::Folder(id), q.on(), f).await
 }
 
 /// `/s/<token>`: a share link. The signed-in person keeps the link's access to its file (it shows

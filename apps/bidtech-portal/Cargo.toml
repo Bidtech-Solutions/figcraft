@@ -50,6 +50,8 @@ url = "2"
 # Remote MCP: the MCP server and an engine session per agent, joined to the hub like an editor.
 figcraft-mcp = { workspace = true }
 figcraft-engine = { workspace = true }
+# Invitation emails over SMTP (MIT; TLS through rustls and ring, already in the tree).
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "rustls", "ring", "webpki-roots", "hostname"] }
 # The typefaces of FigCraft's interface for the pages, from the fonts built in (craft-fonts).
 figcraft-text = { workspace = true }
 

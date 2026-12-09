@@ -85,7 +85,7 @@ pub async fn people(State(app): State<Shared>, me: Signed) -> Result<Response, P
 }
 
 /// An email address, roughly: one `@` with something on both sides, no spaces.
-fn plausible_email(e: &str) -> bool {
+pub(crate) fn plausible_email(e: &str) -> bool {
     let e = e.trim();
     e.len() <= 254 && !e.contains(char::is_whitespace) && e.split_once('@').is_some_and(|(a, b)| !a.is_empty() && b.contains('.') && !b.contains('@'))
 }
@@ -98,7 +98,7 @@ pub struct AddForm {
     admin: Option<String>,
 }
 
-fn invite_url(app: &Shared, token: &str) -> String {
+pub(crate) fn invite_url(app: &Shared, token: &str) -> String {
     format!("{}/invite/{token}", app.cfg.public_url)
 }
 

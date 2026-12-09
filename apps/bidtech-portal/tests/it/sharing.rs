@@ -220,3 +220,44 @@ async fn search_finds_only_what_you_may_open() {
     assert!(!bo_sees.contains("Secret plan"), "Bo has no access to it");
     assert!(text(w.get("/search?q=post", Some(&bo)).await).await.contains("Poster"), "Bo may view Poster");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sharing_with_someone_new_invites_them_by_email() {
+    let outbox = std::sync::Arc::new(bidtech_portal::mail::Kept::default());
+    let w = crate::web::web_with(&[], Some(outbox.clone()));
+    let (ada, csrf) = w.sign_in("ada@example.com").await;
+    let page = format!("/file/{}/share?embed=1", w.f.file);
+    let r = w.post(&page, Some(&ada), &[("csrf", &csrf), ("action", "grant"), ("email", "Dee@Example.com"), ("role", "editor")]).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let shown = text(r).await;
+    // Still the dialog's page, its forms posting back to it.
+    assert!(!shown.contains("class=\"side\"") && shown.contains("?embed=1"));
+    // An account waits for them with the access given, and one email went out with the way in.
+    let dee = w.f.db.user_by_email("dee@example.com").unwrap().expect("an account for them");
+    assert_eq!(w.f.db.file_role(dee.id, &w.f.file).unwrap(), Some(Role::Editor));
+    let sent = outbox.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].to, "dee@example.com");
+    assert!(sent[0].html.contains("Poster") && sent[0].text.contains("/invite/"));
+    let link = sent[0].text.split_whitespace().find(|t| t.contains("/invite/")).unwrap();
+    let invite = link.trim_start_matches(SITE);
+    assert_eq!(w.get(invite, None).await.status(), StatusCode::OK, "the link in the email works");
+    // Someone with an account is just given access: no email.
+    let r = w.post(&page, Some(&ada), &[("csrf", &csrf), ("action", "grant"), ("email", "cy@example.com"), ("role", "viewer")]).await;
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert_eq!(outbox.sent().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn invitations_without_a_mail_server_show_the_link_and_keep_to_the_allowed_domains() {
+    let w = crate::web::web_with(&[("PORTAL_INVITE_DOMAINS", "bidtech.co.id")], None);
+    let (ada, csrf) = w.sign_in("ada@example.com").await;
+    let page = format!("/file/{}/share", w.f.file);
+    let r = w.post(&page, Some(&ada), &[("csrf", &csrf), ("action", "grant"), ("email", "eve@elsewhere.example"), ("role", "viewer")]).await;
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST, "another domain");
+    assert!(w.f.db.user_by_email("eve@elsewhere.example").unwrap().is_none());
+    let r = w.post(&page, Some(&ada), &[("csrf", &csrf), ("action", "grant"), ("email", "fay@bidtech.co.id"), ("role", "viewer")]).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(text(r).await.contains("/invite/"), "no mail server: the link to pass on");
+    assert!(w.f.db.user_by_email("fay@bidtech.co.id").unwrap().is_some());
+}

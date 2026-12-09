@@ -45,6 +45,10 @@ pub struct App {
     pub mcp: crate::mcp::Sessions,
     /// Pictures of files for the home page.
     pub thumbs: crate::thumbs::Thumbs,
+    /// Where invitation emails go; none without a mail server (the link is shown instead).
+    pub mail: Option<Arc<dyn crate::mail::Outbox>>,
+    /// Invitations each person sends, an hour.
+    pub invites: Limiter,
 }
 
 pub type Shared = Arc<App>;
@@ -56,6 +60,7 @@ impl App {
             None => None,
         };
         let thumbs = crate::thumbs::Thumbs::new(&cfg.data);
+        let mail = crate::mail::outbox(cfg.smtp.as_ref())?;
         // Ten wrong passwords per email, fifty per address, in 15 minutes.
         Ok(App {
             cfg,
@@ -68,6 +73,9 @@ impl App {
             registrations: Limiter::new(3600, 30, 30),
             mcp: crate::mcp::Sessions::default(),
             thumbs,
+            mail,
+            // Twenty invitations a person an hour: enough for a team, too few for spam.
+            invites: Limiter::new(3600, 20, u32::MAX),
         })
     }
 
