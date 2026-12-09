@@ -21,12 +21,16 @@ Fase 0 sampai 3 selesai secara lokal (2026-12-09). Semua commit hanya di `main` 
 
 **Fase 3c: home lanjutan** (permintaan operator 2026-12-09):
 - [x] Sinkron dengan storytold/figcraft: remote `upstream` ditambah (fetch saja), merge 61 commit (`9311531c8`); konflik di `apps/figcraft-web/src/{main,web}.rs` (pintasan tersimpan dan tekanan pena dari upstream di samping mode portal), keduanya dipertahankan. Test portal dan figcraft-web lulus setelah merge. Peringatan wasm `host_file` tidak terpakai di `host_saves.rs` berasal dari upstream.
-- [ ] Kartu aksi cepat sama tinggi; form folder/impor terbuka di atas isi lain
-- [ ] Share jadi ikon, ikon buang (trash) dengan dialog konfirmasi (Popover API, tanpa skrip); juga di tempat sampah untuk hapus permanen
-- [ ] Thumbnail file: dibuat server (bergabung sebentar ke hub, render CPU `file::thumbnail`), disimpan per `seq`, hanya dibuat ulang saat tidak ada orang di file
-- [ ] Kartu folder (jumlah isi, pratinjau file di dalamnya) dan kartu file (proyek, thumbnail) berbeda; folder dan file di bagian terpisah
-- [ ] Recents: file yang terakhir dibuka (tabel baru, migrasi 3)
-- [ ] Connected apps: lencana per aplikasi. Logo resmi Claude/Gemini/Codex tidak dimasukkan: clean-room.md 3.3 (MUST NOT aset dari produk/situs berpemilik) dan naming.md 2; diganti lencana inisial buatan sendiri, menunggu keputusan operator
+- [x] Kartu aksi cepat sama tinggi; form folder/impor terbuka di atas isi lain (`c32d505ce`)
+- [x] Share jadi ikon, ikon buang (trash) dengan dialog konfirmasi (Popover API, tanpa skrip); juga di tempat sampah untuk hapus permanen
+- [x] Thumbnail file: dibuat server (bergabung sebentar ke hub, render CPU `file::thumbnail`), disimpan per `seq`, hanya dibuat ulang saat tidak ada orang di file
+- [x] Kartu folder (jumlah isi, pratinjau file di dalamnya) dan kartu file (proyek, thumbnail) berbeda; folder dan file di bagian terpisah
+- [x] Recents: file yang terakhir dibuka (tabel baru, migrasi 3, waktu dalam milidetik)
+- [x] Connected apps: logo Claude/Codex/Gemini menurut nama aplikasi (default Claude). **Penyimpangan atas keputusan operator** (2026-12-09): clean-room.md 3.2/3.3 (MUST) dan naming.md 2 (SHOULD NOT) melarang aset milik perusahaan lain; operator memutuskan tetap memasukkannya. Dicatat di `ATTRIBUTION.md`; khusus fork Bidtech, jangan dibawa ke upstream
+- [ ] Autosave yang jelas (permintaan 2026-12-09): titik "belum disimpan" di tab hilang begitu server mengonfirmasi; status Menyimpan/Tersimpan/Offline di header kiri editor; Ctrl+S tidak pernah men-download; peringatan saat keluar dengan perubahan yang belum sampai server (offline); Home tidak meninggalkan halaman selama perubahan belum terkirim
+- [ ] Dialog Export dari Share lebih tinggi dari layar (bug)
+- [ ] Saat membuka proyek, home bawaan editor sempat terlihat beberapa frame sebelum file tampil
+- [ ] Playwright untuk semua di atas, build, cek di stack lokal
 
 **Fase 3b: satu home** (permintaan operator 2026-12-09, setelah mencoba stack lokal). Masalah yang dilaporkan:
 1. Ada dua home: portal (`/`, tampilan seadanya) dan home bawaan FigCraft di dalam editor (`/app/?file=`).
