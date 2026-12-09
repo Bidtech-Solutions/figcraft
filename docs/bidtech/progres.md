@@ -120,6 +120,7 @@ Fase 3
 
 | Tanggal | Apa | Hasil |
 |---|---|---|
+| 2026-12-09 | Sinkron upstream kedua: 4 commit (`357560d7e`, tanpa konflik, tanpa dependency baru) | lulus: clippy native dan wasm32; portal 22 unit dan 35 integration, figcraft-web 78, ui-egui 2098; Playwright `p3h` 11/11 |
 | 2026-12-09 | Fase 3c–3e: `bidtech-portal` fmt, clippy `-D warnings`, test; `figcraft-web` (native dan wasm32) dan `figcraft-ui-egui` clippy dan test | lulus: portal 22 unit dan 35 integration (Recents, thumbnail, undangan email, embed Share, lupa password: kode benar masuk, sesi lain berakhir, 5 salah membuat kode hangus); figcraft-web 78; ui-egui 2087. Uji urutan Recents gagal dua kali karena waktu seri, lalu diperbaiki (urutan selalu naik), lulus 5 kali berturut-turut |
 | 2026-12-09 | Playwright `p3g` (11 tes) | lulus 11/11: tambahan home (Recents, gambar file, buang dengan konfirmasi), undangan email sampai di Mailpit dengan link yang berfungsi, lupa password lewat kode dari Mailpit langsung ke home, autosave (Ctrl+S tanpa download, layar loading hilang setelah file masuk) |
 | 2026-12-09 | Sinkron upstream 61 commit | merge bersih setelah konflik di `apps/figcraft-web` diselesaikan; semua test di atas memakai hasil merge |
