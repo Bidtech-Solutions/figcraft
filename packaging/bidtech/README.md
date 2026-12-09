@@ -165,9 +165,17 @@ Alamat connector: `https://<domain>/mcp`. Claude bekerja **atas nama orang yang 
 - Memutus: menu **Aplikasi terhubung** (`/account/apps`) mencabut aplikasi dan menghentikan agennya seketika. Menonaktifkan orang juga menghentikan agennya; mencabut aksesnya ke sebuah file mengeluarkan agennya dari file itu.
 - Batas: 4 sesi MCP per orang dan 32 total; sesi berhenti setelah 30 menit diam. Token akses berlaku 1 jam dan diperbarui otomatis; tanpa dipakai 30 hari aplikasi harus dihubungkan lagi.
 
-## Workflow upstream
+## Workflow upstream dan sinkron dengan FigCraft asli
 
-Fork ini membawa workflow upstream (`ci.yml`, `release.yml`, `nightly*.yml`, `sonarcloud.yml`, dan lainnya). Sebagian butuh secret milik storytold dan akan gagal. Nonaktifkan yang tidak dipakai di tab Actions (pilih workflow › `...` › Disable workflow), tanpa menghapus filenya, supaya merge dari upstream tetap mudah.
+Fork ini hanya menjalankan workflow miliknya sendiri, `deploy-bidtech.yml`. Workflow upstream dihapus: sebagian butuh secret milik storytold (penandatanganan rilis Apple dan Azure, notifikasi layanan) sehingga pasti gagal, dan sisanya membangun FigCraft untuk Windows, macOS, FreeBSD dan Nix di setiap push, yang di repo privat memakan menit GitHub Actions berbayar (macOS dihitung 10 kali lipat). Kode upstream sudah dites di repo storytold.
+
+Untuk menarik commit terbaru dari storytold/figcraft:
+
+```sh
+packaging/bidtech/dev/sync-upstream.sh
+```
+
+Skrip ini menambah remote `upstream` bila belum ada, lalu menggabungkan `upstream/main` dengan commit merge (tidak ada rebase, tidak ada push). Workflow yang diubah atau ditambah upstream otomatis dibuang lagi. Konflik lain menghentikan skrip: selesaikan, lalu `git commit`. Setelah itu jalankan pengecekan biasa dan stack lokal sebelum push, karena push ke `main` langsung men-deploy.
 
 ## Batasan saat ini
 
