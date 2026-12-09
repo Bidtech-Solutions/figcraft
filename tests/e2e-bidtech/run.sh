@@ -22,7 +22,7 @@ e2e_run="$(date +%s)"
 playwright() {
   # The lock file is made by the first run (npm install) and used as is afterwards (npm ci).
   MSYS_NO_PATHCONV=1 docker run --rm --init --ipc=host \
-    --network "$network" \
+    --network "$network" --add-host "figcraft.localhost:$traefik_ip" \
     -e TRAEFIK_IP="$traefik_ip" -e E2E_RUN="$e2e_run" -e E2E_ADMIN_PASSWORD="${LOCAL_ADMIN_PASSWORD:-local-test-password}" \
     -v "$here_host:/e2e" -v figcraft-e2e-node:/e2e/node_modules -w /e2e \
     "$image" bash -c 'if [[ -f package-lock.json ]]; then npm ci --no-audit --no-fund --silent; else npm install --no-audit --no-fund --silent; fi && npx playwright test "$@"' _ "$@"

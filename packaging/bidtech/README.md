@@ -2,15 +2,16 @@
 
 Berkas di folder ini memasang FigCraft di server kantor dengan Docker, di belakang Traefik, dan memperbaruinya otomatis setiap ada push ke `main`. Rencana lengkapnya ada di [docs/bidtech/rencana-hosting.md](../../docs/bidtech/rencana-hosting.md).
 
-Isi saat ini adalah **Fase 1**: portal dengan akun dan izin per orang, di depan editor browser dan server kolaborasi. Semuanya berjalan dalam **satu container**, `figcraft-portal`.
+Isi saat ini adalah **Fase 3**: portal dengan akun dan izin per orang, folder, tim dan share, di depan editor browser dan server kolaborasi, plus MCP untuk Claude. Semuanya berjalan dalam **satu container**, `figcraft-portal`.
 
 | Alamat | Isi |
 |---|---|
 | `https://<domain>/` | Masuk, daftar file dan folder, file baru, impor `.figcraft`, administrasi orang |
 | `https://<domain>/app/?file=<id>` | Editor untuk satu file. Halaman ini membawa tiket sekali pakai milik orang yang membukanya. |
 | `wss://<domain>/ws/` | Kolaborasi. Hanya menerima tiket dari portal. |
+| `https://<domain>/mcp` | MCP untuk claude.ai dan Claude Code, dengan login OAuth ke portal. |
 
-`IP_ALLOWLIST` tetap membatasi siapa yang bisa menjangkau situs. Dengan login, daftar ini boleh dilonggarkan (`0.0.0.0/0` untuk semua orang). Fase 3 (claude.ai) membutuhkannya terbuka.
+`IP_ALLOWLIST` tetap membatasi siapa yang bisa menjangkau situs. Dengan login, daftar ini boleh dilonggarkan (`0.0.0.0/0` untuk semua orang). claude.ai menghubungi `/mcp` dan `/oauth/token` dari cloud Anthropic, bukan dari komputer pemakai, jadi daftar ini harus mengizinkan alamat itu (atau `0.0.0.0/0`).
 
 ## Cara kerja deploy
 
@@ -143,6 +144,16 @@ Volume `figcraft-data` berisi semua data:
   ```
   Uji langkah ini sekali sebelum pekerjaan asli masuk.
 
+## Claude (MCP)
+
+Alamat connector: `https://<domain>/mcp`. Claude bekerja **atas nama orang yang menghubungkannya**: hanya file yang bisa dibuka orang itu, dengan peran yang sama, dan editnya tampil langsung di editor orang lain sebagai "Nama aplikasi (Nama orang)".
+
+- **claude.ai**: Settings › Connectors › Add custom connector, isi alamat di atas. Claude membuka halaman masuk portal, lalu halaman persetujuan; pilih Hubungkan.
+- **Claude Code**: `claude mcp add --transport http figcraft https://<domain>/mcp`, lalu `/mcp` di Claude Code untuk masuk.
+- Alat yang tersedia: `list_files`, `open_file` (wajib sebelum alat desain), `create_file`, lalu alat desain bawaan FigCraft (`run_command`, `batch`, `create_node`, `set_properties`, `inspect_document`, `get_node`, `screenshot`, `export`, `undo`, `redo`, dan lainnya). Perintah dibatasi ke perintah desain, juga di dalam `batch`. Agen tidak bisa menulis atau membaca file di server: `export` mengembalikan hasilnya di balasan.
+- Memutus: menu **Aplikasi terhubung** (`/account/apps`) mencabut aplikasi dan menghentikan agennya seketika. Menonaktifkan orang juga menghentikan agennya; mencabut aksesnya ke sebuah file mengeluarkan agennya dari file itu.
+- Batas: 4 sesi MCP per orang dan 32 total; sesi berhenti setelah 30 menit diam. Token akses berlaku 1 jam dan diperbarui otomatis; tanpa dipakai 30 hari aplikasi harus dihubungkan lagi.
+
 ## Workflow upstream
 
 Fork ini membawa workflow upstream (`ci.yml`, `release.yml`, `nightly*.yml`, `sonarcloud.yml`, dan lainnya). Sebagian butuh secret milik storytold dan akan gagal. Nonaktifkan yang tidak dipakai di tab Actions (pilih workflow › `...` › Disable workflow), tanpa menghapus filenya, supaya merge dari upstream tetap mudah.
@@ -153,4 +164,5 @@ Fork ini membawa workflow upstream (`ci.yml`, `release.yml`, `nightly*.yml`, `so
 - Tombol Share di dalam editor masih tombol bawaan FigCraft: tidak membagikan apa pun dan tidak menampilkan link berisi tiket. Kembali ke portal lewat tab atau tombol Back browser.
 - Akses yang naik (misalnya dari Pelihat ke Editor) memutus editor yang sedang terbuka; muat ulang halaman untuk mendapat akses baru.
 - Isi tempat sampah tidak terhapus otomatis.
+- MCP hanya mendukung registrasi client dinamis (cara yang dipakai claude.ai dan Claude Code), bukan Client ID Metadata Document. Agen belum bisa mengunggah gambar atau memakai library aset (Fase 4).
 - Kalau Traefik berada di belakang proxy lain (misalnya Cloudflare), `IP_ALLOWLIST` dan batas percobaan login melihat IP proxy itu. Pengaturannya perlu disesuaikan.
