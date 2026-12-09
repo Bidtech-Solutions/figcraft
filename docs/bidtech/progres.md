@@ -148,6 +148,11 @@ Fase 3
 - `local.sh host` dulu menjalankan perintah lewat entrypoint image `docker:cli`, yang mengubah `rm ...` menjadi `docker rm ...` (diam-diam tidak menghapus apa pun). Diperbaiki dengan `--entrypoint ""`.
 - Docker Desktop sempat mati sendiri (kemungkinan tertutup semalam) dan sekali macet; dijalankan ulang dengan `docker desktop start/restart`. Container proyek lain di komputer ini tidak disentuh (semuanya sudah berhenti sebelumnya).
 
+## Pembersihan Docker (2026-12-09)
+
+Dihapus: stack lokal lewat `local.sh clean` (container portal, Traefik dan registry lokal, network, volume `figcraft-data` dan `figcraft-local-registry`, image `localhost:5000/bidtech/*` dan `figcraft-local-host`, isi `/opt/figcraft-local`), volume `figcraft-dev-*` dan `figcraft-e2e-node`, image `figcraft-dev-rust`, Playwright `v1.62.0-noble`, `rhysd/actionlint`, `koalaman/shellcheck-alpine:latest`, `registry:2`, `traefik:v3`, `alpine:3`.
+Dibiarkan karena tidak pasti dibuat oleh pekerjaan ini: `rust:1-bookworm`, `koalaman/shellcheck-alpine:stable`, `koalaman/shellcheck:stable`, `nginxinc/nginx-unprivileged:stable-alpine`, dan volume anonim. Container, volume dan image proyek lain tidak disentuh. Stack bisa dibuat ulang dengan perintah di bagian terakhir (build pertama memakan waktu lama karena cache ikut terhapus).
+
 ## Langkah berikutnya (untuk operator)
 
 1. Review commit `999604533..HEAD` di `main` lokal, lalu push bila disetujui.
