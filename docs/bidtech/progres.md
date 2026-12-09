@@ -207,7 +207,7 @@ Dibiarkan karena tidak pasti dibuat oleh pekerjaan ini: `rust:1-bookworm`, `koal
 ## Langkah berikutnya (untuk operator)
 
 1. Review commit `999604533..HEAD` di `main` lokal, lalu push bila disetujui.
-2. Siapkan GitHub Variables dan Secrets sesuai `packaging/bidtech/README.md`, dan server (folder `/opt/figcraft`, user deploy, network Traefik). Nonaktifkan workflow upstream yang tidak dipakai.
+2. Siapkan GitHub Variables dan Secrets sesuai `packaging/bidtech/README.md`, dan server (folder `/opt/figcraft`, user deploy, network Traefik). (Workflow upstream sudah dihapus dari fork; tidak perlu dinonaktifkan.)
 3. Deploy pertama ke `figcraft.bidtech.co.id`, buat administrator pertama, lalu cek di server asli: login, dua browser, WebSocket lama lewat Traefik kantor, backup malam dan uji restore.
 4. Longgarkan `IP_ALLOWLIST` agar claude.ai bisa menjangkau `/mcp` dan `/oauth/*`, lalu tambahkan connector di claude.ai dan Claude Code (`/mcp` untuk login).
 5. Uji dengan file asli tim media (Fase 0 butir 5).
