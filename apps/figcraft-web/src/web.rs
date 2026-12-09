@@ -126,10 +126,18 @@ pub fn start() {
                     // Portal mode: the page keeps to its one file (`crate::portal_shell`).
                     let portal_shell = portal.clone().map(|p| crate::portal_shell::PortalShell::new(p, cc.egui_ctx.clone()));
                     let portal_save = portal_shell.as_ref().map(|p| p.save.clone());
+                    let portal_share = portal.as_ref().map(|p| p.share.clone()).filter(|s| !s.is_empty());
                     let shortcuts = crate::kept::KeptShortcuts::new(&session.prefs);
                     let mut fig = FigApp::new(
                         session,
-                        Box::new(WebServices { reduce_motion, ctx: cc.egui_ctx.clone(), host: app_bridge.clone(), shortcuts, portal_save }),
+                        Box::new(WebServices {
+                            reduce_motion,
+                            ctx: cc.egui_ctx.clone(),
+                            host: app_bridge.clone(),
+                            shortcuts,
+                            portal_save,
+                            portal_share,
+                        }),
                     );
                     fig.note_recovered(recovered);
                     fig.note_shortcuts_left_out(&shortcuts_left_out);
@@ -388,6 +396,8 @@ struct WebServices {
     shortcuts: crate::kept::KeptShortcuts,
     /// Portal mode: a Save waits for the server instead of downloading ([`crate::portal_shell`]).
     portal_save: Option<crate::portal_shell::SaveSlot>,
+    /// Portal mode, the file's owner: Share opens the portal's Share dialog on this page.
+    portal_share: Option<String>,
 }
 
 impl Services for WebServices {
@@ -437,6 +447,14 @@ impl Services for WebServices {
             return Delivery::Pending;
         }
         if self.download(name, bytes) { Delivery::Saved } else { Delivery::Refused }
+    }
+    fn shares_people(&self) -> bool {
+        self.portal_share.is_some()
+    }
+    fn share_people(&mut self) {
+        if let Some(url) = &self.portal_share {
+            crate::portal_shell::open_share(url, figcraft_ui_egui::i18n::tr("Share"), figcraft_ui_egui::i18n::tr("Close"));
+        }
     }
     fn host_file(&self, doc: u64) -> Option<String> {
         self.host.as_ref()?.host_file(doc)

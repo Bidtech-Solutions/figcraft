@@ -32,6 +32,9 @@ pub struct Portal {
     pub csrf: String,
     /// The folder a new document goes to (empty: the person's top level).
     pub folder: String,
+    /// The file's share page for its Share dialog, a path on this site; empty when this person
+    /// doesn't own the file.
+    pub share: String,
 }
 
 impl Portal {
@@ -47,11 +50,11 @@ impl Portal {
         }
         let user: String = meta("bidtech-user").unwrap_or_default().trim().chars().filter(|c| !c.is_control()).take(100).collect();
         // A path on this site only (`//elsewhere` is another site).
-        let home =
-            meta("bidtech-home").map(|h| h.trim().to_string()).filter(|h| h.starts_with('/') && !h.starts_with("//")).unwrap_or_else(|| "/".into());
+        let home = meta("bidtech-home").map(|h| h.trim().to_string()).filter(|h| on_this_site(h)).unwrap_or_else(|| "/".into());
         let csrf = meta("bidtech-csrf").unwrap_or_default().trim().to_string();
         let folder = meta("bidtech-folder").unwrap_or_default().trim().to_string();
-        Some(Portal { join, user, home, csrf, folder })
+        let share = meta("bidtech-share").map(|h| h.trim().to_string()).filter(|h| on_this_site(h)).unwrap_or_default();
+        Some(Portal { join, user, home, csrf, folder, share })
     }
 
     /// Where a document named `name` is sent to become a portal file.
@@ -62,6 +65,11 @@ impl Portal {
         }
         url
     }
+}
+
+/// A path on this site (`//elsewhere` is another site).
+fn on_this_site(path: &str) -> bool {
+    path.starts_with('/') && !path.starts_with("//")
 }
 
 /// `s` for a query string (RFC 3986 unreserved characters kept, the rest percent-encoded).
@@ -214,6 +222,7 @@ mod tests {
                 "bidtech-join" => Some(link(SERVER)),
                 "bidtech-home" => Some(home.to_string()),
                 "bidtech-folder" => Some("12".to_string()),
+                "bidtech-share" => Some(home.to_string()),
                 _ => None,
             }
         };
@@ -221,6 +230,9 @@ mod tests {
         assert_eq!(p.upload_url("Poster v2"), "/api/files?name=Poster%20v2&folder=12");
         assert_eq!(Portal::read(meta("//elsewhere.example/"), SERVER).unwrap().home, "/");
         assert_eq!(Portal::read(meta("https://elsewhere.example/"), SERVER).unwrap().home, "/");
+        // The Share dialog's page too.
+        assert_eq!(Portal::read(meta("//elsewhere.example/"), SERVER).unwrap().share, "");
+        assert_eq!(Portal::read(meta("/file/a/share?embed=1"), SERVER).unwrap().share, "/file/a/share?embed=1");
     }
 
     #[test]

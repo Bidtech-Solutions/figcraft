@@ -28,8 +28,10 @@ use crate::portal::{Guard, Portal, SaveState, Step, save_state};
 const LEAVE_WAIT_MS: u64 = 5_000;
 /// How long a Save waits for the server to confirm the changes.
 const SAVE_WAIT_MS: u64 = 30_000;
-/// The loading screen goes after this long even if the file isn't in (the app says why).
-const COVER_MS: u64 = 30_000;
+/// How long the file may take to open before the page says it didn't.
+const COVER_MS: u64 = 45_000;
+/// Joins tried again after one failed (a moment's hiccup of the server), each a little later.
+const JOIN_TRIES: u32 = 3;
 /// The page's loading screen (`index.html`).
 const LOADING_ID: &str = "figcraft_loading";
 
@@ -49,9 +51,90 @@ pub fn cover(name: &str) {
     }
 }
 
+/// The file didn't open: the loading screen says why, with Try again (this page afresh) and the
+/// way back to the portal's files. The app's own home screen never shows.
+fn cover_failed(why: &str, home: &str) {
+    let Some(document) = web_sys::window().and_then(|w| w.document()) else { return };
+    let Some(el) = document.get_element_by_id(LOADING_ID) else { return };
+    el.set_text_content(None);
+    let _ = el.set_attribute("role", "alert");
+    let here = web_sys::window().and_then(|w| w.location().href().ok()).unwrap_or_default();
+    let (Ok(p), Ok(row), Ok(again), Ok(back)) =
+        (document.create_element("p"), document.create_element("p"), document.create_element("a"), document.create_element("a"))
+    else {
+        return;
+    };
+    p.set_text_content(Some(&trf("This file couldn't be opened: {why}", &[("why", &why)])));
+    let link = "margin: 0 8px; padding: 8px 14px; border-radius: 6px; border: 1px solid currentColor; color: inherit; text-decoration: none;";
+    let _ = again.set_attribute("href", &here);
+    let _ = again.set_attribute("style", link);
+    again.set_text_content(Some(tr("Try again")));
+    let _ = back.set_attribute("href", home);
+    let _ = back.set_attribute("style", link);
+    back.set_text_content(Some(tr("Back to files")));
+    let _ = row.append_child(&again);
+    let _ = row.append_child(&back);
+    let _ = el.append_child(&p);
+    let _ = el.append_child(&row);
+}
+
 fn uncover() {
     if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(LOADING_ID)) {
         el.remove();
+    }
+}
+
+/// The style of the Share dialog: the browser's modal `<dialog>` (it keeps the keyboard inside and
+/// closes on Esc), in the page's colours.
+const SHARE_STYLE: &str = "#portal_share { padding: 0; border: 1px solid #d9d9d9; border-radius: 12px; width: min(680px, 94vw); height: min(760px, 88vh); overflow: hidden; background: #ffffff; color: #1e1e1e; box-shadow: 0 16px 48px rgb(0 0 0 / .35); }
+#portal_share::backdrop { background: rgb(0 0 0 / .45); }
+#portal_share form { position: absolute; top: 10px; right: 12px; margin: 0; }
+#portal_share button { width: 32px; height: 32px; border-radius: 6px; border: 1px solid #848484; background: transparent; color: inherit; font: 18px/1 system-ui, sans-serif; cursor: pointer; }
+#portal_share button:focus-visible { outline: 2px solid #007a56; outline-offset: 2px; }
+#portal_share iframe { width: 100%; height: 100%; border: 0; display: block; }
+@media (prefers-color-scheme: dark) { #portal_share { background: #2c2c2c; color: #ffffff; border-color: #444444; } #portal_share button { border-color: #888888; } #portal_share button:focus-visible { outline-color: #02da96; } }";
+
+/// Open the file's Share dialog: its share page (`url`, on this site) in a modal dialog over the
+/// app, loaded afresh each time. Close (or Esc) returns to the file.
+pub fn open_share(url: &str, title: &str, close: &str) {
+    let Some(document) = web_sys::window().and_then(|w| w.document()) else { return };
+    let dialog = match document.get_element_by_id("portal_share") {
+        Some(d) => d,
+        None => {
+            let (Ok(style), Ok(dialog), Ok(form), Ok(button), Ok(frame), Some(body)) = (
+                document.create_element("style"),
+                document.create_element("dialog"),
+                document.create_element("form"),
+                document.create_element("button"),
+                document.create_element("iframe"),
+                document.body(),
+            ) else {
+                return;
+            };
+            style.set_text_content(Some(SHARE_STYLE));
+            let _ = body.append_child(&style);
+            let _ = dialog.set_attribute("id", "portal_share");
+            let _ = dialog.set_attribute("aria-label", title);
+            // `method="dialog"`: the button closes the dialog, with no script.
+            let _ = form.set_attribute("method", "dialog");
+            let _ = button.set_attribute("aria-label", close);
+            let _ = button.set_attribute("title", close);
+            button.set_text_content(Some("\u{00d7}"));
+            let _ = form.append_child(&button);
+            let _ = frame.set_attribute("title", title);
+            let _ = dialog.append_child(&frame);
+            let _ = dialog.append_child(&form);
+            let _ = body.append_child(&dialog);
+            dialog
+        }
+    };
+    if let Ok(Some(frame)) = dialog.query_selector("iframe") {
+        let _ = frame.set_attribute("src", url);
+    }
+    if let Ok(d) = dialog.dyn_into::<web_sys::HtmlDialogElement>()
+        && let Err(e) = d.show_modal()
+    {
+        log::error!("couldn't open the Share dialog: {e:?}");
     }
 }
 
@@ -87,6 +170,12 @@ pub struct PortalShell {
     /// When the page started (ms), and whether the loading screen went.
     started: u64,
     uncovered: bool,
+    /// Joins tried again so far, the next one's time, the failed sessions already counted, and
+    /// whether the page gave up.
+    tries: u32,
+    retry_at: Option<u64>,
+    failed_seen: std::collections::BTreeSet<String>,
+    gave_up: bool,
 }
 
 impl PortalShell {
@@ -103,19 +192,24 @@ impl PortalShell {
             gone: false,
             started,
             uncovered: false,
+            tries: 0,
+            retry_at: None,
+            failed_seen: std::collections::BTreeSet::new(),
+            gave_up: false,
         }
     }
 
     /// Where the file stands now, shown in the tab bar; the unsaved dot goes once it is saved.
     fn track(&mut self, fig: &mut FigApp, now: u64) -> SaveState {
-        let live = fig.session.live();
-        let (connected, failed) = (live.status == Status::Live, matches!(live.status, Status::Failed { .. }));
+        let connected = fig.session.live().status == Status::Live;
         let upload = fig.session.live_summary().get("upload").cloned().unwrap_or_default();
         let state = save_state(connected, self.guard.file().is_some(), &upload);
         UNSAVED.with(|u| u.set(state.unsaved()));
-        if !self.uncovered && (self.guard.file().is_some() || failed || now.saturating_sub(self.started) > COVER_MS) {
+        if !self.uncovered && self.guard.file().is_some() {
             self.uncovered = true;
             uncover();
+        } else if !self.uncovered && !self.gave_up {
+            self.opening(fig, now);
         }
         let (text, tone) = match state {
             SaveState::Connecting => (tr("Connecting…").to_string(), StatusTone::Busy),
@@ -179,6 +273,41 @@ impl PortalShell {
             Step::Keep(uid) => self.keep(fig, uid),
             Step::Stay => {}
         }
+    }
+
+    /// While the file opens: a join that failed is tried again, a little later each time; past
+    /// that, or past [`COVER_MS`], the loading screen says it didn't open. (Before the file is in
+    /// there is no tab, so the joining session is looked for among all of them.)
+    fn opening(&mut self, fig: &mut FigApp, now: u64) {
+        let failure = fig.session.live.iter().find_map(|l| match &l.status {
+            Status::Failed { reason } if !self.failed_seen.contains(&format!("{:?}", l.id)) => Some((format!("{:?}", l.id), reason.clone())),
+            _ => None,
+        });
+        let timed_out = now.saturating_sub(self.started) > COVER_MS;
+        match (failure, self.retry_at) {
+            (Some((id, reason)), None) => {
+                self.failed_seen.insert(id);
+                if self.tries < JOIN_TRIES {
+                    self.tries += 1;
+                    self.retry_at = Some(now + 1500 * u64::from(self.tries));
+                } else {
+                    self.give_up(&reason);
+                }
+            }
+            (_, Some(at)) if now >= at => {
+                self.retry_at = None;
+                log::info!("joining the file again (try {})", self.tries + 1);
+                fig.run("collab.join", json!({ "link": self.portal.join }));
+            }
+            _ if timed_out => self.give_up(tr("the server didn't answer in time")),
+            _ => {}
+        }
+        self.ctx.request_repaint_after(std::time::Duration::from_millis(300));
+    }
+
+    fn give_up(&mut self, why: &str) {
+        self.gave_up = true;
+        cover_failed(why, &self.portal.home);
     }
 
     /// Send document `uid` to the portal as a new file.
