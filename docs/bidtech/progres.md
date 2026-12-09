@@ -32,6 +32,12 @@ Fase 0 sampai 3 selesai secara lokal (2026-12-09). Semua commit hanya di `main` 
 - [ ] Saat membuka proyek, home bawaan editor sempat terlihat beberapa frame sebelum file tampil
 - [ ] Playwright untuk semua di atas, build, cek di stack lokal
 
+**Fase 3d: berbagi dari dalam editor dan undangan email** (permintaan operator 2026-12-09):
+- [ ] Tombol Share di editor (mode portal) membuka dialog di atas kanvas berisi halaman akses file portal versi ringkas (`?embed=1`), lewat kait `Services::share` di ui-egui
+- [ ] Tambah orang lewat email dengan peran Viewer/Commenter/Editor; email terdaftar langsung diberi akses; email belum terdaftar dibuatkan akun undangan, diberi akses, dan dikirimi email undangan HTML (CSS inline, ada versi teks)
+- [ ] SMTP lewat `PORTAL_SMTP_*` (host `mx.bidtech.co.id:587` STARTTLS, pengirim `noreply@bidtech.co.id`); tanpa konfigurasi SMTP, link undangan ditampilkan untuk disalin seperti sekarang. Kata sandi SMTP **tidak pernah** masuk repo: GitHub Secret di produksi, variabel shell saat `local.sh install` di stack lokal
+- [ ] Tes: integration test dengan transport tiruan; stack lokal dengan Mailpit (server email tiruan); email sungguhan hanya setelah operator mengizinkan
+
 **Fase 3b: satu home** (permintaan operator 2026-12-09, setelah mencoba stack lokal). Masalah yang dilaporkan:
 1. Ada dua home: portal (`/`, tampilan seadanya) dan home bawaan FigCraft di dalam editor (`/app/?file=`).
 2. New design file di home editor membuat dokumen hanya di tab browser; Ctrl+S men-download; daftar file editor tidak ada di portal; file "muncul lalu hilang" (fitur pemulihan browser membuka salinan dari halaman sebelumnya).

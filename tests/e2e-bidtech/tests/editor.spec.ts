@@ -1,8 +1,8 @@
-// The editor keeps to the portal: Save downloads nothing (the file is on the server), a document
+// The editor keeps to the portal: edits save themselves and Save downloads nothing, a document
 // made in the editor becomes a portal file and opens from there, and closing the file (as Home
 // does) goes back to the portal's home page.
 import { test, expect, type Page } from "@playwright/test";
-import { ADMIN, run, signIn, openEditor, newDesign } from "./helpers";
+import { ADMIN, run, signIn, openEditor, newDesign, run_, peers } from "./helpers";
 
 /** Run `id` in the editor; the page may leave while it runs. */
 async function runLeaving(page: Page, id: string) {
@@ -13,10 +13,14 @@ test("the editor keeps every file on the portal", async ({ page }) => {
   await signIn(page, ADMIN.email, ADMIN.password);
   const fileUrl = await newDesign(page, `Plan ${run}`);
   await openEditor(page, fileUrl);
+  // The loading screen covered the app until the file was in, and is gone now.
+  await expect(page.locator("#figcraft_loading")).toHaveCount(0);
   const downloads: string[] = [];
   page.on("download", (d) => downloads.push(d.suggestedFilename()));
 
-  // Save: nothing is downloaded.
+  // An edit saves itself; Save downloads nothing.
+  await run_(page, "shape.rectangle", { x: 40, y: 40, width: 120, height: 80 });
+  await expect.poll(async () => (await peers(page)).upload?.stage).toBe("saved");
   await page.locator("canvas").click({ position: { x: 700, y: 450 } });
   await page.keyboard.press("Control+S");
   await page.waitForTimeout(3000);

@@ -660,7 +660,10 @@ impl Db {
     pub fn opened(&self, user: i64, file: &str) -> Result<()> {
         self.c()
             .execute(
-                "INSERT INTO recents (user_id, file_id, opened) VALUES (?1, ?2, ?3) ON CONFLICT (user_id, file_id) DO UPDATE SET opened = excluded.opened",
+                // Later than anything they opened before, even within the same millisecond.
+                "INSERT INTO recents (user_id, file_id, opened)
+                 VALUES (?1, ?2, MAX(?3, COALESCE((SELECT MAX(opened) + 1 FROM recents WHERE user_id = ?1), 0)))
+                 ON CONFLICT (user_id, file_id) DO UPDATE SET opened = excluded.opened",
                 rusqlite::params![user, file, chrono::Utc::now().timestamp_millis()],
             )
             .map_err(sql)

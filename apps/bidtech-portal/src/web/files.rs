@@ -178,7 +178,8 @@ pub async fn thumb(State(app): State<Shared>, me: Signed, Path(file): Path<Strin
             log::warn!("thumbnail: {e}");
             (NO_PICTURE.to_vec(), "no-store")
         }
-        _ => (NO_PICTURE.to_vec(), "private, max-age=30"),
+        // Not kept: the picture may be ready on the next visit.
+        _ => (NO_PICTURE.to_vec(), "no-store"),
     };
     let mut r = bytes.into_response();
     r.headers_mut().insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("image/png"));
