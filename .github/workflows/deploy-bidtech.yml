@@ -221,6 +221,11 @@ jobs:
        (needs.check.result == 'success' && needs.build-portal.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # packages: read lets this job's own token pull the private image, on the server, while the job
+    # runs (deploy.sh logs out again); a long-lived GHCR_PULL_TOKEN is only needed to pull by hand.
+    permissions:
+      contents: read
+      packages: read
     environment:
       name: production
       url: https://${{ vars.FIGCRAFT_DOMAIN }}/
@@ -238,7 +243,7 @@ jobs:
           DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
           DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/figcraft' }}
           FIGCRAFT_IMAGE_PREFIX: ${{ needs.config.outputs.prefix }}
-          GHCR_PULL_USER: ${{ vars.GHCR_PULL_USER }}
+          GHCR_PULL_USER: ${{ vars.GHCR_PULL_USER || github.actor }}
           FIGCRAFT_DOMAIN: ${{ vars.FIGCRAFT_DOMAIN }}
           TRAEFIK_NETWORK: ${{ vars.TRAEFIK_NETWORK }}
           TRAEFIK_ENTRYPOINT: ${{ vars.TRAEFIK_ENTRYPOINT || 'websecure' }}
@@ -310,7 +315,8 @@ jobs:
       - name: Deploy
         env:
           TAG: ${{ needs.config.outputs.tag }}
-          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+          # GHCR_PULL_TOKEN when it is set, else this job's token (valid only while the job runs).
+          GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN || secrets.GITHUB_TOKEN }}
         run: printf '%s' "$GHCR_PULL_TOKEN" | ssh figcraft-server "'$DEPLOY_PATH/deploy.sh' '$TAG'"
       - name: Remove the key
         if: always()

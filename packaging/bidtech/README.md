@@ -95,7 +95,7 @@ Diisi di Settings › Secrets and variables › Actions › **Variables**.
 | `BACKUP_KEEP` | tidak | `14` |
 | `PORTAL_SESSION_DAYS` | tidak | `14`: berapa hari orang tetap masuk |
 | `PORTAL_BOOTSTRAP_ADMIN_EMAIL` | tidak | Lihat "Administrator pertama" |
-| `GHCR_PULL_USER` | jika image privat | Akun GitHub pemilik `GHCR_PULL_TOKEN` |
+| `GHCR_PULL_USER` | tidak | Akun GitHub pemilik `GHCR_PULL_TOKEN`, bila secret itu diisi (bawaan: akun yang menjalankan workflow) |
 | `SMTP_HOST` | untuk email undangan | `mx.bidtech.co.id` (kosong: link undangan ditampilkan untuk disalin, lupa password tidak tersedia) |
 | `SMTP_PORT` | tidak | `587` |
 | `SMTP_SECURITY` | tidak | `starttls` |
@@ -119,11 +119,11 @@ Diisi di Settings › Secrets and variables › Actions › **Secrets**, atau se
 | `DEPLOY_USER` | ya | `deploy` |
 | `DEPLOY_SSH_KEY` | ya | Kunci privat dari langkah 2, termasuk baris `BEGIN` dan `END` |
 | `DEPLOY_KNOWN_HOSTS` | ya | Keluaran `ssh-keyscan` dari langkah 3 |
-| `GHCR_PULL_TOKEN` | jika image privat | Personal access token (classic) dengan izin `read:packages` |
+| `GHCR_PULL_TOKEN` | tidak | Personal access token (classic) dengan izin `read:packages`. Tidak perlu untuk deploy: workflow memakai token job-nya sendiri, yang hanya berlaku selama job berjalan. Isi hanya bila ingin menarik image dari server secara manual |
 | `PORTAL_BOOTSTRAP_ADMIN_PASSWORD` | tidak | Lihat "Administrator pertama" |
 | `SMTP_PASSWORD` | untuk email undangan | Kata sandi akun email pengirim (lihat "Email undangan") |
 
-Image yang dibangun dari repo privat bersifat privat di GHCR. Server butuh `GHCR_PULL_TOKEN` dan `GHCR_PULL_USER` untuk menariknya. Push image memakai `GITHUB_TOKEN` bawaan, jadi tidak perlu secret tambahan.
+Image yang dibangun dari repo privat bersifat privat di GHCR. Saat deploy, server menariknya dengan token job workflow (`GITHUB_TOKEN`, izin `packages: read`), yang kedaluwarsa begitu job selesai, lalu `deploy.sh` logout lagi; tidak ada token permanen di server. Push image memakai `GITHUB_TOKEN` bawaan, jadi tidak perlu secret tambahan.
 
 Portal tidak butuh kunci rahasia sendiri: sesi, undangan, dan tiket disimpan sebagai hash di database. Kredensial backup di luar server belum dipakai. Daftarnya ada di [.env.example](.env.example).
 
