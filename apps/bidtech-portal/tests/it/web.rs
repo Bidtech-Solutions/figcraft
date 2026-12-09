@@ -15,16 +15,16 @@ use tower::ServiceExt as _;
 
 use crate::util::{Fixture, join, live, pump};
 
-const SITE: &str = "https://figcraft.test";
-const PASSWORD: &str = "a long enough password";
+pub const SITE: &str = "https://figcraft.test";
+pub const PASSWORD: &str = "a long enough password";
 
-struct Web {
-    f: Fixture,
+pub struct Web {
+    pub f: Fixture,
     app: Arc<App>,
     _site: tempfile::TempDir,
 }
 
-fn web() -> Web {
+pub fn web() -> Web {
     let f = Fixture::new();
     let site = tempfile::tempdir().unwrap();
     std::fs::write(site.path().join("index.html"), "<html><head><title>FigCraft</title></head><body></body></html>").unwrap();
@@ -45,11 +45,11 @@ fn web() -> Web {
 }
 
 impl Web {
-    async fn send(&self, r: Request<Body>) -> Response {
+    pub async fn send(&self, r: Request<Body>) -> Response {
         web::router(self.app.clone()).oneshot(r).await.unwrap()
     }
 
-    async fn get(&self, uri: &str, cookie: Option<&str>) -> Response {
+    pub async fn get(&self, uri: &str, cookie: Option<&str>) -> Response {
         let mut r = Request::get(uri);
         if let Some(c) = cookie {
             r = r.header(header::COOKIE, c);
@@ -58,7 +58,7 @@ impl Web {
     }
 
     /// A form post from this site (`origin`: the Origin header it carries).
-    async fn post_from(&self, uri: &str, cookie: Option<&str>, origin: &str, form: &[(&str, &str)]) -> Response {
+    pub async fn post_from(&self, uri: &str, cookie: Option<&str>, origin: &str, form: &[(&str, &str)]) -> Response {
         let body: String = form.iter().map(|(k, v)| format!("{}={}", web::encode(k), web::encode(v))).collect::<Vec<_>>().join("&");
         let mut r = Request::builder()
             .method(Method::POST)
@@ -71,12 +71,12 @@ impl Web {
         self.send(r.body(Body::from(body)).unwrap()).await
     }
 
-    async fn post(&self, uri: &str, cookie: Option<&str>, form: &[(&str, &str)]) -> Response {
+    pub async fn post(&self, uri: &str, cookie: Option<&str>, form: &[(&str, &str)]) -> Response {
         self.post_from(uri, cookie, SITE, form).await
     }
 
     /// Sign in as `email`: the cookie to send and the page's CSRF token.
-    async fn sign_in(&self, email: &str) -> (String, String) {
+    pub async fn sign_in(&self, email: &str) -> (String, String) {
         let r = self.post("/login", None, &[("email", email), ("password", PASSWORD)]).await;
         assert_eq!(r.status(), StatusCode::SEE_OTHER, "signing in {email}");
         let cookie = cookie_of(&r).expect("a session cookie");
@@ -85,33 +85,33 @@ impl Web {
     }
 }
 
-fn cookie_of(r: &Response) -> Option<String> {
+pub fn cookie_of(r: &Response) -> Option<String> {
     let set = r.headers().get(header::SET_COOKIE)?.to_str().ok()?;
     let pair = set.split(';').next()?.to_string();
     pair.split_once('=').is_some_and(|(_, v)| !v.is_empty()).then_some(pair)
 }
 
-async fn text(r: Response) -> String {
+pub async fn text(r: Response) -> String {
     String::from_utf8(axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap()
 }
 
-fn csrf_in(page: &str) -> String {
+pub fn csrf_in(page: &str) -> String {
     let at = page.find("name=\"csrf\" value=\"").expect("a CSRF field") + "name=\"csrf\" value=\"".len();
     page[at..].split('"').next().unwrap().to_string()
 }
 
-fn location(r: &Response) -> String {
+pub fn location(r: &Response) -> String {
     r.headers().get(header::LOCATION).map(|v| v.to_str().unwrap().to_string()).unwrap_or_default()
 }
 
 /// The `content` of `<meta name="name">` in `page`, unescaped.
-fn meta(page: &str, name: &str) -> Option<String> {
+pub fn meta(page: &str, name: &str) -> Option<String> {
     let at = page.find(&format!("<meta name=\"{name}\" content=\""))? + name.len() + "<meta name=\"\" content=\"".len();
     Some(page[at..].split('"').next()?.replace("&amp;", "&").replace("&quot;", "\""))
 }
 
 /// The page's join link, pointed at the test hub on loopback instead of the public address.
-fn link_here(w: &Web, link: &str) -> String {
+pub fn link_here(w: &Web, link: &str) -> String {
     let invite = figcraft_collab_net::Invite::parse(link).unwrap();
     w.f.link(&invite.file, &invite.token)
 }
@@ -184,7 +184,7 @@ async fn the_editor_page_holds_a_ticket_for_whoever_may_open_the_file() {
     // Bo has no role on the new file: no page, no ticket.
     let (bo, _) = w.sign_in("bo@example.com").await;
     assert_eq!(w.get(&page_url, Some(&bo)).await.status(), StatusCode::NOT_FOUND);
-    // Given view access, he gets a page that lets him only look.
+    // Given view access, Bo gets a page that only lets them look.
     w.f.db.set_grant(Subject::User(w.f.viewer), &Object::File(file.clone()), Some(Role::Viewer)).unwrap();
     let html = text(w.get(&page_url, Some(&bo)).await).await;
     assert_eq!(meta(&html, "bidtech-access").as_deref(), Some("view"));

@@ -153,10 +153,10 @@ mod tests {
                 vec![g(Subject::User(ANA), file(), Owner), g(Subject::User(ANA), Object::Folder(SUB), Viewer)],
                 Some(Owner),
             ),
-            ("through a team she is in", ana(&[DESIGN]), vec![g(Subject::Team(DESIGN), Object::Folder(ROOT), Editor)], Some(Editor)),
-            ("through a team she isn't in", ana(&[]), vec![g(Subject::Team(DESIGN), Object::Folder(ROOT), Editor)], None),
+            ("through a team Ana is in", ana(&[DESIGN]), vec![g(Subject::Team(DESIGN), Object::Folder(ROOT), Editor)], Some(Editor)),
+            ("through a team Ana isn't in", ana(&[]), vec![g(Subject::Team(DESIGN), Object::Folder(ROOT), Editor)], None),
             (
-                "her own grant and her team's: the higher",
+                "Ana's own grant and the team's: the higher",
                 ana(&[DESIGN]),
                 vec![g(Subject::User(ANA), file(), Commenter), g(Subject::Team(DESIGN), Object::Folder(SUB), Editor)],
                 Some(Editor),

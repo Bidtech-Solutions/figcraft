@@ -56,7 +56,7 @@ fn owners_edit_viewers_only_look_even_when_they_skip_the_app() {
     let rect = id_of(&a.execute("shape.rectangle", &json!({"x": 0, "y": 0, "width": 40, "height": 40})).unwrap());
     pump(&mut [&mut a, &mut b], "Ada's rectangle at Bo", |s| s[1].doc().unwrap().contains(rect));
 
-    // Bo's app refuses his edits.
+    // Bo's app refuses Bo's edits.
     assert!(b.execute("node.set", &json!({"ids": [rect.0], "props": {"name": "Bo's"}})).is_err());
 
     // A client that skips the app's check, with Bo's ticket, is refused by the server.

@@ -126,6 +126,79 @@ fn indonesian(en: &str) -> Option<&'static str> {
         "Only administrators can do that." => "Hanya administrator yang bisa melakukannya.",
         "Status" => "Status",
         "Actions" => "Tindakan",
+        // Sharing, moving and the trash
+        "Share" => "Bagikan",
+        "Share {}" => "Bagikan {}",
+        "Share, rename, move or trash this folder" => "Bagikan, ganti nama, pindahkan, atau buang folder ini",
+        "Who has access" => "Siapa yang punya akses",
+        "Nobody has access granted here." => "Belum ada akses yang diberikan di sini.",
+        "Access" => "Akses",
+        "Access for {}" => "Akses untuk {}",
+        "Person" => "Orang",
+        "Team" => "Tim",
+        "Your own access" => "Akses Anda sendiri",
+        "Save" => "Simpan",
+        "Remove" => "Hapus",
+        "From folders above" => "Dari folder di atasnya",
+        "Add a person by email" => "Tambah orang lewat email",
+        "Add a team" => "Tambah tim",
+        "No account has that email. An administrator can add it." => "Tidak ada akun dengan email itu. Administrator bisa menambahkannya.",
+        "You can't change your own access here." => "Anda tidak bisa mengubah akses Anda sendiri di sini.",
+        "Share links" => "Link share",
+        "Anyone signed in to this portal who opens a share link gets its access to this file, until the link is revoked." => {
+            "Siapa pun yang sudah masuk ke portal ini dan membuka link share mendapat akses link itu ke file ini, sampai link dicabut."
+        }
+        "The new share link (copy it now: it is shown only once):" => "Link share baru (salin sekarang: hanya ditampilkan sekali):",
+        "Create a share link" => "Buat link share",
+        "Revoke" => "Cabut",
+        "This share link doesn't work any more. Ask for a new one." => "Link share ini sudah tidak berlaku. Minta link baru.",
+        "Rename" => "Ganti nama",
+        "Move" => "Pindahkan",
+        "Move to" => "Pindahkan ke",
+        "My files (top level)" => "File saya (tingkat teratas)",
+        "Moving changes who has access: the access of the folders it leaves no longer applies." => {
+            "Memindahkan mengubah siapa yang punya akses: akses dari folder yang ditinggalkan tidak berlaku lagi."
+        }
+        "You can't move it there." => "Anda tidak bisa memindahkannya ke sana.",
+        "Trash" => "Tempat sampah",
+        "Move to trash" => "Pindahkan ke tempat sampah",
+        "In the trash nobody can open it; its owners can restore it from the trash page." => {
+            "Di tempat sampah tidak ada yang bisa membukanya; pemiliknya bisa memulihkannya dari halaman tempat sampah."
+        }
+        "What you own and moved to the trash. Deleting forever can't be undone; a folder goes with everything inside it." => {
+            "Milik Anda yang dipindahkan ke tempat sampah. Hapus permanen tidak bisa dibatalkan; folder terhapus bersama seluruh isinya."
+        }
+        "The trash is empty." => "Tempat sampah kosong.",
+        "Moved to trash" => "Dibuang",
+        "Restore" => "Pulihkan",
+        "Delete forever" => "Hapus permanen",
+        "Inside a folder that is in the trash: restore that folder too." => {
+            "Ada di dalam folder yang juga di tempat sampah: pulihkan folder itu juga."
+        }
+        // Search
+        "Search" => "Cari",
+        "Search files and folders" => "Cari file dan folder",
+        "Results for \"{}\"" => "Hasil untuk \"{}\"",
+        // Teams and the audit log
+        "Give a team access to a folder or file from its share page: everyone in the team gets that access." => {
+            "Beri tim akses ke folder atau file dari halaman bagikannya: semua anggota tim mendapat akses itu."
+        }
+        "New team" => "Tim baru",
+        "No teams yet." => "Belum ada tim.",
+        "Nobody in this team yet." => "Tim ini belum punya anggota.",
+        "Add someone to {} by email" => "Tambah anggota ke {} lewat email",
+        "Remove {} from the team" => "Keluarkan {} dari tim",
+        "Delete team" => "Hapus tim",
+        "Delete the team {}" => "Hapus tim {}",
+        "A team has that name already." => "Nama tim itu sudah dipakai.",
+        "No account has that email. Add the person first." => "Tidak ada akun dengan email itu. Tambahkan orangnya dulu.",
+        "Audit log" => "Log audit",
+        "The latest 500 changes to people, teams, access and files." => "500 perubahan terakhir pada orang, tim, akses, dan file.",
+        "When" => "Kapan",
+        "Who" => "Siapa",
+        "What" => "Apa",
+        "On" => "Pada",
+        "Details" => "Rincian",
         // Errors
         "Something went wrong. Try again, or tell an administrator." => "Terjadi kesalahan. Coba lagi, atau beri tahu administrator.",
         "Page not found." => "Halaman tidak ditemukan.",

@@ -153,7 +153,7 @@ mod tests {
     fn each_person_s_top_holds_what_they_may_open_whose_folder_they_may_not() {
         let (w, _, _, _, _) = world();
         assert_eq!(names(&top(&w.db, w.ada).unwrap()), (vec!["Brand"], vec!["Loose"]));
-        // Bo sees Logos at his top: he may not open Brand.
+        // Bo sees Logos at the top: Bo may not open Brand.
         assert_eq!(names(&top(&w.db, w.bo).unwrap()), (vec!["Logos"], vec![]));
     }
 
@@ -186,7 +186,7 @@ mod tests {
         w.db.visit_share_link(w.bo, link.id).unwrap();
         assert_eq!(open_role(&w.db, w.bo, &loose).unwrap(), Some((Role::Editor, Some(link.id))));
         assert_eq!(shared_by_link(&w.db, w.bo).unwrap().len(), 1);
-        // A viewer link to a file Ada owns leaves her an owner.
+        // A viewer link to a file Ada owns leaves Ada an owner.
         let view = w.db.create_share_link(&loose, Role::Viewer, w.ada).unwrap();
         w.db.visit_share_link(w.ada, w.db.share_link(&view).unwrap().unwrap().id).unwrap();
         assert_eq!(open_role(&w.db, w.ada, &loose).unwrap(), Some((Role::Owner, None)));

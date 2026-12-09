@@ -1,4 +1,5 @@
-//! The portal's web pages: sign-in, the file list, the editor's page and administration. Pages are
+//! The portal's web pages: sign-in, the file list, sharing, the trash, the editor's page and
+//! administration. Pages are
 //! HTML made on the server ([`maud`]), with no scripts; forms post back with a CSRF token.
 
 use std::net::{IpAddr, SocketAddr};
@@ -22,7 +23,9 @@ mod account;
 mod admin;
 mod editor;
 mod files;
+mod manage;
 pub mod pages;
+mod trash;
 
 /// Everything a request may need.
 pub struct App {
@@ -73,12 +76,20 @@ pub fn router(app: Shared) -> Router {
         .route("/folders", post(files::new_folder))
         .route("/files", post(files::new_file))
         .route("/files/import", post(files::import).layer(DefaultBodyLimit::max(max_upload)))
+        .route("/search", get(files::search))
+        .route("/file/{id}/share", get(manage::file_page).post(manage::file_act))
+        .route("/folder/{id}/share", get(manage::folder_page).post(manage::folder_act))
+        .route("/s/{token}", get(manage::open_link))
+        .route("/trash", get(trash::trash_page).post(trash::act))
         .route("/app/", get(editor::page))
         .route("/app/index.html", get(|| async { Redirect::to("/") }))
         .route("/app/{*path}", get(editor::asset))
         .route("/app", get(|| async { Redirect::to("/app/") }))
         .route("/admin/people", get(admin::people).post(admin::add_person))
         .route("/admin/people/{id}", post(admin::change_person))
+        .route("/admin/teams", get(admin::teams).post(admin::add_team))
+        .route("/admin/teams/{id}", post(admin::change_team))
+        .route("/admin/audit", get(admin::audit))
         .fallback(|lang: Lang| async move { Problem::new(StatusCode::NOT_FOUND, lang.t("Page not found.")) })
         .with_state(app)
 }

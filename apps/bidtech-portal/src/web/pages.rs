@@ -56,7 +56,13 @@ pub fn page(lang: Lang, title: &str, who: Option<(&str, &str, bool)>, body: Mark
                     @if let Some((name, csrf, admin)) = who {
                         nav aria-label="Portal" {
                             a href="/" { (lang.t("Files")) } " · "
-                            @if admin { a href="/admin/people" { (lang.t("People")) } " · " }
+                            a href="/search" { (lang.t("Search")) } " · "
+                            a href="/trash" { (lang.t("Trash")) } " · "
+                            @if admin {
+                                a href="/admin/people" { (lang.t("People")) } " · "
+                                a href="/admin/teams" { (lang.t("Teams")) } " · "
+                                a href="/admin/audit" { (lang.t("Audit log")) } " · "
+                            }
                             a href="/account" { (lang.t("Account")) }
                         }
                         span.muted { (lang.f("Signed in as {}", name)) }

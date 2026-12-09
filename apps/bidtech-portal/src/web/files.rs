@@ -1,7 +1,7 @@
 //! The file list: your top level, folders, new files and folders, and importing `.figcraft` files.
 
 use axum::Form;
-use axum::extract::{Multipart, Path, State};
+use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use figcraft_collab::{Document, Replica};
@@ -21,7 +21,7 @@ fn listing_table(lang: Lang, l: &Listing) -> Markup {
             p.muted { (lang.t("Nothing here yet.")) }
         } @else {
             table {
-                thead { tr { th scope="col" { (lang.t("Name")) } th scope="col" { (lang.t("Your access")) } th scope="col" { (lang.t("Created")) } } }
+                thead { tr { th scope="col" { (lang.t("Name")) } th scope="col" { (lang.t("Your access")) } th scope="col" { (lang.t("Created")) } th scope="col" { (lang.t("Actions")) } } }
                 tbody {
                     @for (f, role) in &l.folders { (folder_row(lang, f, *role)) }
                     @for (f, role) in &l.files { (file_row(lang, f, *role)) }
@@ -37,6 +37,7 @@ fn folder_row(lang: Lang, f: &Folder, role: Role) -> Markup {
             td { span aria-hidden="true" { "▸ " } a href={ "/folder/" (f.id) } { (f.name) } span.muted { " · " (lang.t("Folder")) } }
             td { (pages::role_name(lang, role)) }
             td {}
+            td { @if role.can_manage() { a href={ "/folder/" (f.id) "/share" } aria-label=(lang.f("Share {}", &f.name)) { (lang.t("Share")) } } }
         }
     }
 }
@@ -47,6 +48,7 @@ fn file_row(lang: Lang, f: &FileRow, role: Role) -> Markup {
             td { a href={ "/app/?file=" (f.id) } { (f.name) } }
             td { (pages::role_name(lang, role)) }
             td.muted { (pages::date(f.created)) }
+            td { @if role.can_manage() { a href={ "/file/" (f.id) "/share" } aria-label=(lang.f("Share {}", &f.name)) { (lang.t("Share")) } } }
         }
     }
 }
@@ -91,6 +93,7 @@ pub async fn home(State(app): State<Shared>, me: Signed) -> Result<Response, Pro
     let lang = me.lang;
     let body = html! {
         h1 { (lang.t("My files")) }
+        (search_form(lang, ""))
         (add_forms(lang, &me.csrf, None))
         (listing_table(lang, &mine))
         @if !shared.is_empty() {
@@ -115,10 +118,73 @@ pub async fn folder(State(app): State<Shared>, me: Signed, Path(id): Path<i64>) 
             " › "
         }
         h1 { (folder.name) }
+        @if role.can_manage() { p { a href={ "/folder/" (folder.id) "/share" } { (lang.t("Share, rename, move or trash this folder")) } } }
         @if role.can_edit() { (add_forms(lang, &me.csrf, Some(folder.id))) }
         (listing_table(lang, &l))
     };
     let mut r = page(lang, &folder.name, Some((&me.user.name, &me.csrf, me.user.admin)), body).into_response();
+    no_store(r.headers_mut());
+    Ok(r)
+}
+
+fn search_form(lang: Lang, q: &str) -> Markup {
+    html! {
+        form role="search" method="get" action="/search" {
+            div.row {
+                div { label for="q" { (lang.t("Search files and folders")) } input #q type="search" name="q" value=(q) maxlength="200"; }
+                button type="submit" { (lang.t("Search")) }
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SearchQuery {
+    q: Option<String>,
+}
+
+/// What `user` may open whose name holds `q` (any case), at most `limit` of each kind.
+fn find_named(db: &crate::db::Db, user: i64, q: &str, limit: usize) -> Result<Listing, String> {
+    let q = q.to_lowercase();
+    let mut out = Listing::default();
+    for f in db.all_folders()? {
+        if out.folders.len() < limit
+            && f.name.to_lowercase().contains(&q)
+            && !db.folder_trashed(f.id)?
+            && let Some(r) = db.folder_role(user, f.id)?
+        {
+            out.folders.push((f, r));
+        }
+    }
+    for f in db.all_files()? {
+        if out.files.len() < limit
+            && f.name.to_lowercase().contains(&q)
+            && let Some((r, _)) = browse::open_role(db, user, &f.id)?
+        {
+            out.files.push((f, r));
+        }
+    }
+    Ok(out)
+}
+
+pub async fn search(State(app): State<Shared>, me: Signed, Query(sq): Query<SearchQuery>) -> Result<Response, Problem> {
+    let q = sq.q.unwrap_or_default().trim().chars().take(200).collect::<String>();
+    let lang = me.lang;
+    let found = if q.is_empty() {
+        None
+    } else {
+        let (db, user, q) = (app.db.clone(), me.user.id, q.clone());
+        Some(blocking(move || find_named(&db, user, &q, 200)).await?.map_err(internal)?)
+    };
+    let body = html! {
+        h1 { (lang.t("Search")) }
+        (search_form(lang, &q))
+        @if let Some(l) = &found {
+            p role="status" { (lang.f("Results for \"{}\"", &q)) }
+            (listing_table(lang, l))
+        }
+    };
+    let mut r = page(lang, lang.t("Search"), Some((&me.user.name, &me.csrf, me.user.admin)), body).into_response();
     no_store(r.headers_mut());
     Ok(r)
 }

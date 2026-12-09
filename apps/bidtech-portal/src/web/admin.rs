@@ -1,4 +1,4 @@
-//! Administration: people, their invite links, and who is an administrator.
+//! Administration: people, their invite links and who is an administrator; teams; the audit log.
 
 use axum::Form;
 use axum::extract::{Path, State};
@@ -7,9 +7,9 @@ use axum::response::{IntoResponse, Response};
 use maud::{Markup, html};
 use serde::Deserialize;
 
-use super::pages::{csrf, message, page};
-use super::{Problem, Shared, Signed, blocking, internal, no_store};
-use crate::db::User;
+use super::pages::{self, csrf, message, page};
+use super::{Problem, Shared, Signed, blocking, internal, no_store, see_other};
+use crate::db::{Team, User};
 use crate::hub::reconcile;
 
 /// How long an invite link works: a week.
@@ -179,6 +179,185 @@ pub async fn change_person(
         Some((_, None)) => render(&app, &me, StatusCode::OK, None, None).await,
         None => Err(Problem::not_found(lang)),
     }
+}
+
+// ---- teams ------------------------------------------------------------------------------------
+
+async fn render_teams(app: &Shared, me: &Signed, status: StatusCode, error: Option<&str>) -> Result<Response, Problem> {
+    let db = app.db.clone();
+    let teams = blocking(move || -> Result<Vec<(Team, Vec<User>)>, String> {
+        db.teams()?.into_iter().map(|t| Ok((t.clone(), db.team_members(t.id)?))).collect()
+    })
+    .await?
+    .map_err(internal)?;
+    let lang = me.lang;
+    let body = html! {
+        h1 { (lang.t("Teams")) }
+        p.muted { (lang.t("Give a team access to a folder or file from its share page: everyone in the team gets that access.")) }
+        (message(error, None))
+        form.panel method="post" action="/admin/teams" {
+            (csrf(&me.csrf))
+            div.row {
+                div { label for="team-name" { (lang.t("New team")) } input #team-name type="text" name="name" required maxlength="200"; }
+                button type="submit" { (lang.t("Create")) }
+            }
+        }
+        @if teams.is_empty() { p.muted { (lang.t("No teams yet.")) } }
+        @for (t, members) in &teams {
+            h2 { (t.name) }
+            @if members.is_empty() { p.muted { (lang.t("Nobody in this team yet.")) } }
+            @else {
+                table {
+                    thead { tr { th scope="col" { (lang.t("Name")) } th scope="col" { (lang.t("Email")) } th scope="col" { (lang.t("Actions")) } } }
+                    tbody {
+                        @for m in members {
+                            tr {
+                                td { (m.name) } td { (m.email) }
+                                td {
+                                    form method="post" action={ "/admin/teams/" (t.id) } {
+                                        (csrf(&me.csrf))
+                                        input type="hidden" name="user" value=(m.id);
+                                        button.quiet type="submit" name="action" value="remove" aria-label=(lang.f("Remove {} from the team", &m.name)) { (lang.t("Remove")) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            form.panel method="post" action={ "/admin/teams/" (t.id) } {
+                (csrf(&me.csrf))
+                div.row {
+                    div { label for={ "member-" (t.id) } { (lang.f("Add someone to {} by email", &t.name)) } input id={ "member-" (t.id) } type="email" name="email" required maxlength="254"; }
+                    button type="submit" name="action" value="add" { (lang.t("Add")) }
+                }
+            }
+            form method="post" action={ "/admin/teams/" (t.id) } {
+                (csrf(&me.csrf))
+                button.quiet type="submit" name="action" value="delete" aria-label=(lang.f("Delete the team {}", &t.name)) { (lang.t("Delete team")) }
+            }
+        }
+    };
+    let mut r = (status, page(lang, lang.t("Teams"), Some((&me.user.name, &me.csrf, me.user.admin)), body)).into_response();
+    no_store(r.headers_mut());
+    Ok(r)
+}
+
+pub async fn teams(State(app): State<Shared>, me: Signed) -> Result<Response, Problem> {
+    me.admin_only()?;
+    render_teams(&app, &me, StatusCode::OK, None).await
+}
+
+#[derive(Deserialize)]
+pub struct TeamForm {
+    csrf: String,
+    name: String,
+}
+
+pub async fn add_team(State(app): State<Shared>, me: Signed, headers: HeaderMap, Form(f): Form<TeamForm>) -> Result<Response, Problem> {
+    me.admin_only()?;
+    me.check(&f.csrf, &headers, &app)?;
+    let lang = me.lang;
+    let Ok(name) = crate::db::clean_name(&f.name) else {
+        return render_teams(&app, &me, StatusCode::BAD_REQUEST, Some(lang.t("Write a name (at most 200 characters)."))).await;
+    };
+    let (db, by) = (app.db.clone(), me.user.id);
+    let made = blocking(move || -> Result<bool, String> {
+        if db.teams()?.iter().any(|t| t.name.to_lowercase() == name.to_lowercase()) {
+            return Ok(false);
+        }
+        db.create_team(&name)?;
+        db.audit(Some(by), "team created", &name, "")?;
+        Ok(true)
+    })
+    .await?
+    .map_err(internal)?;
+    if made {
+        Ok(see_other("/admin/teams"))
+    } else {
+        render_teams(&app, &me, StatusCode::CONFLICT, Some(lang.t("A team has that name already."))).await
+    }
+}
+
+#[derive(Deserialize)]
+pub struct MemberForm {
+    csrf: String,
+    action: String,
+    email: Option<String>,
+    user: Option<String>,
+}
+
+pub async fn change_team(
+    State(app): State<Shared>,
+    me: Signed,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    Form(f): Form<MemberForm>,
+) -> Result<Response, Problem> {
+    me.admin_only()?;
+    me.check(&f.csrf, &headers, &app)?;
+    let lang = me.lang;
+    let (a, by) = (app.clone(), me.user.id);
+    // Ok(None): done; Ok(Some(why)): refused; Err: not found.
+    let done = blocking(move || -> Result<Result<Option<&'static str>, ()>, String> {
+        let db = &a.db;
+        let Some(team) = db.team(id)? else { return Ok(Err(())) };
+        match f.action.as_str() {
+            "add" => match db.user_by_email(f.email.as_deref().unwrap_or(""))? {
+                Some(u) => {
+                    db.set_member(id, u.id, true)?;
+                    db.audit(Some(by), "team member added", &team.name, &u.email)?;
+                }
+                None => return Ok(Ok(Some("No account has that email. Add the person first."))),
+            },
+            "remove" => {
+                let Some(u) = f.user.as_deref().and_then(|u| u.parse::<i64>().ok()).map(|u| db.user(u)).transpose()?.flatten() else {
+                    return Ok(Err(()));
+                };
+                db.set_member(id, u.id, false)?;
+                db.audit(Some(by), "team member removed", &team.name, &u.email)?;
+            }
+            "delete" => {
+                db.delete_team(id)?;
+                db.audit(Some(by), "team deleted", &team.name, "")?;
+            }
+            _ => return Ok(Err(())),
+        }
+        // Team access changed: open files follow now.
+        reconcile(db, &a.hub)?;
+        Ok(Ok(None))
+    })
+    .await?
+    .map_err(internal)?;
+    match done {
+        Ok(None) => Ok(see_other("/admin/teams")),
+        Ok(Some(why)) => render_teams(&app, &me, StatusCode::BAD_REQUEST, Some(lang.t(why))).await,
+        Err(()) => Err(Problem::not_found(lang)),
+    }
+}
+
+// ---- audit log --------------------------------------------------------------------------------
+
+pub async fn audit(State(app): State<Shared>, me: Signed) -> Result<Response, Problem> {
+    me.admin_only()?;
+    let db = app.db.clone();
+    let entries = blocking(move || db.audit_log(500)).await?.map_err(internal)?;
+    let lang = me.lang;
+    let body = html! {
+        h1 { (lang.t("Audit log")) }
+        p.muted { (lang.t("The latest 500 changes to people, teams, access and files.")) }
+        table {
+            thead { tr { th scope="col" { (lang.t("When")) } th scope="col" { (lang.t("Who")) } th scope="col" { (lang.t("What")) } th scope="col" { (lang.t("On")) } th scope="col" { (lang.t("Details")) } } }
+            tbody {
+                @for e in &entries {
+                    tr { td.muted { (pages::date(e.at)) } td { (e.email) } td { (e.action) } td { (e.target) } td { (e.detail) } }
+                }
+            }
+        }
+    };
+    let mut r = page(lang, lang.t("Audit log"), Some((&me.user.name, &me.csrf, me.user.admin)), body).into_response();
+    no_store(r.headers_mut());
+    Ok(r)
 }
 
 #[cfg(test)]
