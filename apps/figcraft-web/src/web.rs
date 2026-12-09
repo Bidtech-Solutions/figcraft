@@ -62,6 +62,10 @@ pub fn start() {
         let portal = page_server.as_deref().filter(|_| bridge.is_none()).and_then(|s| crate::portal::Portal::read(page_meta, s));
         let workspace = workspace.filter(|_| portal.is_none());
         PORTAL_MODE.with(|p| p.set(portal.is_some()));
+        // The portal's page shows its loading screen until the file is in, not the app's own home.
+        if portal.is_some() {
+            crate::portal_shell::cover(&page_meta("bidtech-file-name").unwrap_or_default());
+        }
         let app_bridge = bridge.clone();
         HOST_MODE.with(|h| h.set(bridge.is_some()));
         let mut options = eframe::WebOptions::default();
@@ -182,6 +186,8 @@ pub fn start() {
         }
         if let Some(el) = document.get_element_by_id(LOADING_ID) {
             match result {
+                // The portal's page takes it away once its file is in (`crate::portal_shell`).
+                Ok(()) if PORTAL_MODE.with(std::cell::Cell::get) => {}
                 Ok(()) => el.remove(),
                 Err(e) => el.set_inner_html(&format!("<p>FigCraft failed to start: {e:?}</p><p>A browser with WebGPU or WebGL2 is required.</p>")),
             }

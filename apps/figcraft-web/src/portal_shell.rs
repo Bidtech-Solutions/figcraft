@@ -3,24 +3,72 @@
 //! (`/api/files`, with the page's CSRF token) and opened from there; Home waits for the server to
 //! have the last changes, then goes to the portal's home page. A Save (Ctrl+S) downloads nothing:
 //! the file is on the server, so it is done once the server confirmed every change, and says why
-//! not otherwise.
+//! not otherwise. The file saves itself: the tab bar says where it stands (connecting, saving,
+//! saved, offline), the tab's unsaved dot goes once the server has every change, and leaving the
+//! page (Home, closing the tab, reloading) while changes aren't on the server asks first. Until the
+//! file is in, the page's loading screen covers the app.
+
+use std::cell::Cell;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use figcraft_ui_egui::tabs::{StatusTone, StripStatus};
+
 use figcraft_engine::cmd::file::FileSnapshot;
 use figcraft_engine::live::Status;
 use figcraft_ui_egui::FigApp;
-use figcraft_ui_egui::i18n::{tr, trf};
+use figcraft_ui_egui::i18n::{tr, trf, trn};
 use serde_json::json;
 use wasm_bindgen::JsCast as _;
 
-use crate::portal::{Guard, Portal, Step};
+use crate::portal::{Guard, Portal, SaveState, Step, save_state};
 
 /// How long Home waits for the server to confirm the last changes before it leaves anyway.
 const LEAVE_WAIT_MS: u64 = 5_000;
 /// How long a Save waits for the server to confirm the changes.
 const SAVE_WAIT_MS: u64 = 30_000;
+/// The loading screen goes after this long even if the file isn't in (the app says why).
+const COVER_MS: u64 = 30_000;
+/// The page's loading screen (`index.html`).
+const LOADING_ID: &str = "figcraft_loading";
+
+thread_local! {
+    /// Changes the server doesn't have: leaving the page asks first.
+    static UNSAVED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Cover the app with the page's loading screen until the file is in: the app would show its own
+/// home screen meanwhile. `name`: the file's name.
+pub fn cover(name: &str) {
+    let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(LOADING_ID)) else { return };
+    let _ = el.set_attribute("style", "background: inherit; pointer-events: auto;");
+    let _ = el.set_attribute("role", "status");
+    if !name.is_empty() {
+        el.set_text_content(Some(&trf("Opening {name}…", &[("name", &name)])));
+    }
+}
+
+fn uncover() {
+    if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(LOADING_ID)) {
+        el.remove();
+    }
+}
+
+/// Leaving the page while [`UNSAVED`] asks first (the browser's own question).
+fn ask_before_leaving() {
+    let Some(window) = web_sys::window() else { return };
+    let ask = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(|e: web_sys::Event| {
+        if UNSAVED.with(Cell::get) {
+            e.prevent_default();
+            let _ = js_sys::Reflect::set(&e, &"returnValue".into(), &"".into());
+        }
+    });
+    if window.add_event_listener_with_callback("beforeunload", ask.as_ref().unchecked_ref()).is_ok() {
+        // Listens as long as the page lives.
+        ask.forget();
+    }
+}
 
 /// A Save handed over and not settled yet: the name, the file as it was, when (ms).
 pub type SaveSlot = Rc<RefCell<Option<(String, FileSnapshot, u64)>>>;
@@ -36,11 +84,60 @@ pub struct PortalShell {
     /// Home asked, since (ms); the page goes once the server has everything.
     leaving: Option<u64>,
     gone: bool,
+    /// When the page started (ms), and whether the loading screen went.
+    started: u64,
+    uncovered: bool,
 }
 
 impl PortalShell {
     pub fn new(portal: Portal, ctx: egui::Context) -> Self {
-        PortalShell { portal, guard: Guard::default(), ctx, save: SaveSlot::default(), sent: Rc::default(), leaving: None, gone: false }
+        ask_before_leaving();
+        let started = js_sys::Date::now().max(0.0) as u64;
+        PortalShell {
+            portal,
+            guard: Guard::default(),
+            ctx,
+            save: SaveSlot::default(),
+            sent: Rc::default(),
+            leaving: None,
+            gone: false,
+            started,
+            uncovered: false,
+        }
+    }
+
+    /// Where the file stands now, shown in the tab bar; the unsaved dot goes once it is saved.
+    fn track(&mut self, fig: &mut FigApp, now: u64) -> SaveState {
+        let live = fig.session.live();
+        let (connected, failed) = (live.status == Status::Live, matches!(live.status, Status::Failed { .. }));
+        let upload = fig.session.live_summary().get("upload").cloned().unwrap_or_default();
+        let state = save_state(connected, self.guard.file().is_some(), &upload);
+        UNSAVED.with(|u| u.set(state.unsaved()));
+        if !self.uncovered && (self.guard.file().is_some() || failed || now.saturating_sub(self.started) > COVER_MS) {
+            self.uncovered = true;
+            uncover();
+        }
+        let (text, tone) = match state {
+            SaveState::Connecting => (tr("Connecting…").to_string(), StatusTone::Busy),
+            SaveState::Saving => (tr("Saving…").to_string(), StatusTone::Busy),
+            SaveState::Saved => (tr("All changes saved").to_string(), StatusTone::Done),
+            SaveState::Offline { unsent: 0 } => (tr("Offline").to_string(), StatusTone::Problem),
+            SaveState::Offline { unsent } => (trn("Offline · {n} changes not saved yet", unsent, &[]), StatusTone::Problem),
+        };
+        let status = Some(StripStatus { text, tone });
+        if fig.ui.strip_status != status {
+            fig.ui.strip_status = status;
+        }
+        // Saved on the server is saved: the tab's dot goes.
+        let front = fig.session.docs.get(fig.session.active);
+        if state == SaveState::Saved && front.is_some_and(|d| Some(d.uid) == self.guard.file() && d.is_dirty()) {
+            fig.run("file.markSaved", json!({}));
+        }
+        if state != SaveState::Saved {
+            // Keep the header current while changes travel or the connection is down.
+            self.ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        state
     }
 
     pub fn frame(&mut self, fig: &mut FigApp, now: u64) {
@@ -52,15 +149,24 @@ impl PortalShell {
             Some(Ok(url)) => return self.go(&url),
             Some(Err(why)) => {
                 fig.show_error(trf("This document couldn't be kept on the portal: {why}", &[("why", &why)]));
-                self.guard.failed();
+                self.guard.resume();
             }
             None => {}
         }
+        let state = self.track(fig, now);
         self.settle_save(fig, now);
         if let Some(since) = self.leaving {
-            if settled(fig) || now.saturating_sub(since) > LEAVE_WAIT_MS {
+            if !state.unsaved() {
                 let home = self.portal.home.clone();
                 self.go(&home);
+            } else if now.saturating_sub(since) > LEAVE_WAIT_MS {
+                // Not on the server yet: stay, with the file in front, and say why.
+                self.leaving = None;
+                self.guard.resume();
+                if fig.session.docs.iter().any(|d| Some(d.uid) == self.guard.file()) {
+                    fig.ui.home = false;
+                }
+                fig.show_error(tr("Your changes aren't on the server yet. Stay on this page until the tab bar says All changes saved.").to_string());
             }
             return;
         }
@@ -77,7 +183,7 @@ impl PortalShell {
 
     /// Send document `uid` to the portal as a new file.
     fn keep(&mut self, fig: &mut FigApp, uid: u64) {
-        let Some(index) = fig.session.docs.iter().position(|d| d.uid == uid) else { return self.guard.failed() };
+        let Some(index) = fig.session.docs.iter().position(|d| d.uid == uid) else { return self.guard.resume() };
         let front = fig.session.active;
         fig.run("doc.switch", json!({ "index": index }));
         let written = fig.run("file.saveAs", json!({ "data": true }));
@@ -89,7 +195,7 @@ impl PortalShell {
         });
         let Some((name, bytes)) = file else {
             fig.show_error(tr("This document couldn't be written for the portal.").to_string());
-            return self.guard.failed();
+            return self.guard.resume();
         };
         fig.toast(trf("Adding {name} to the portal…", &[("name", &name)]));
         let (url, csrf, sent, ctx) = (self.portal.upload_url(&name), self.portal.csrf.clone(), self.sent.clone(), self.ctx.clone());

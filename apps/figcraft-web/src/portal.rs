@@ -77,6 +77,52 @@ fn query_encode(s: &str) -> String {
     out
 }
 
+/// Where the page's file stands on the server, as the header says it ([`save_state`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveState {
+    /// Not in the file yet.
+    Connecting,
+    /// Changes are on their way, or waiting for the server to confirm them.
+    Saving,
+    /// The server has every change.
+    Saved,
+    /// Not connected; `unsent` changes the server hasn't confirmed (they stay in the page and go
+    /// when the connection is back, if the page stays open).
+    Offline { unsent: usize },
+}
+
+impl SaveState {
+    /// Leaving now would lose changes the server doesn't have.
+    pub fn unsaved(self) -> bool {
+        match self {
+            SaveState::Saving => true,
+            SaveState::Offline { unsent } => unsent > 0,
+            SaveState::Connecting | SaveState::Saved => false,
+        }
+    }
+}
+
+/// The save state from the file's live session: `live` (connected and in it), `joined` (it was
+/// in the file at some point) and its `upload` as `collab.peers` gives it (`stage`, and `changes`
+/// for the stages that count them).
+pub fn save_state(live: bool, joined: bool, upload: &serde_json::Value) -> SaveState {
+    let changes = upload.get("changes").and_then(serde_json::Value::as_u64).map_or(0, |c| usize::try_from(c).unwrap_or(usize::MAX));
+    match upload.get("stage").and_then(serde_json::Value::as_str) {
+        Some("retrying") => SaveState::Offline { unsent: changes },
+        // Stopped: what wasn't confirmed isn't on the server. At least one change is at stake.
+        Some("failed") => SaveState::Offline { unsent: changes.max(1) },
+        _ if !live => {
+            if joined {
+                SaveState::Offline { unsent: changes }
+            } else {
+                SaveState::Connecting
+            }
+        }
+        Some("preparing" | "uploading" | "waiting") => SaveState::Saving,
+        _ => SaveState::Saved,
+    }
+}
+
 /// What the page does next ([`Guard::step`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -124,8 +170,9 @@ impl Guard {
         Step::Stay
     }
 
-    /// Sending a document failed: the page carries on (that document isn't sent again).
-    pub fn failed(&mut self) {
+    /// Sending a document failed, or leaving was called off: the page carries on (a document
+    /// tried isn't sent again).
+    pub fn resume(&mut self) {
         self.busy = false;
     }
 
@@ -191,9 +238,9 @@ mod tests {
         g.step(false, &[1], &[1]);
         assert_eq!(g.step(false, &[1, 2, 3], &[1]), Step::Keep(2));
         assert_eq!(g.step(false, &[1, 2, 3], &[1]), Step::Stay, "one on its way");
-        g.failed();
+        g.resume();
         assert_eq!(g.step(false, &[1, 2, 3], &[1]), Step::Keep(3), "the failed one isn't sent again");
-        g.failed();
+        g.resume();
         // A tab another live session syncs (a branch) is a portal file already.
         assert_eq!(g.step(false, &[1, 2, 3, 4], &[1, 4]), Step::Stay);
     }
@@ -205,6 +252,23 @@ mod tests {
         g.step(false, &[1], &[1]);
         assert_eq!(g.step(true, &[1], &[1]), Step::Home);
         assert_eq!(g.step(true, &[1], &[1]), Step::Stay, "leaving");
+    }
+
+    #[test]
+    fn the_header_says_saved_only_once_the_server_has_every_change() {
+        use serde_json::json;
+        assert_eq!(save_state(false, false, &json!(null)), SaveState::Connecting);
+        assert_eq!(save_state(true, true, &json!({ "stage": "saved" })), SaveState::Saved);
+        assert_eq!(save_state(true, true, &json!(null)), SaveState::Saved, "nothing sent yet");
+        assert_eq!(save_state(true, true, &json!({ "stage": "waiting", "changes": 3 })), SaveState::Saving);
+        let dropped = save_state(false, true, &json!({ "stage": "retrying", "attempt": 2, "changes": 3 }));
+        assert_eq!(dropped, SaveState::Offline { unsent: 3 });
+        assert!(dropped.unsaved());
+        // Offline with nothing to send: leaving loses nothing.
+        assert!(!save_state(false, true, &json!({ "stage": "retrying", "attempt": 1, "changes": 0 })).unsaved());
+        assert!(save_state(false, true, &json!({ "stage": "failed", "reason": "gone" })).unsaved());
+        assert!(save_state(true, true, &json!({ "stage": "waiting", "changes": 1 })).unsaved());
+        assert!(!save_state(true, true, &json!({ "stage": "saved" })).unsaved());
     }
 
     #[test]
