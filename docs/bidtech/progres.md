@@ -17,7 +17,7 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 
 ## Sedang dikerjakan
 
-Fase 0 selesai secara lokal. Fase 1: `apps/figcraft-web/src/portal.rs` (ditulis, belum dites), lalu image portal (`Dockerfile.portal` ditulis), compose Fase 1, deploy lokal, Playwright.
+Fase 0 dan Fase 1 selesai secara lokal (kecuali hook Share/Home di editor, dipindah ke Fase 2). Fase 2: halaman akses (share) untuk file dan folder, link share `/s/<token>`, rename, pindah, trash dan restore, cari, tim, audit log; hook Share/Home di editor; Playwright viewer dan pencabutan.
 
 ## Selesai
 
@@ -27,7 +27,13 @@ Fase 0 selesai secara lokal. Fase 1: `apps/figcraft-web/src/portal.rs` (ditulis,
 | Stack lokal pengganti server kantor | `efd42748f` |
 | Portal: peran, database, backend hub | `ceb85aa86` |
 | Test hub portal + tes tabel peran, `share_visits`, perbaikan build image di Windows | `80bada013` |
-| Portal web: login, sesi, CSRF, undangan, admin, daftar file/folder, file baru, impor, halaman editor dengan tiket | (commit ini) |
+| Portal web: login, sesi, CSRF, undangan, admin, daftar file/folder, file baru, impor, halaman editor dengan tiket | `2a9d9dfbe` |
+| Fase 0 terverifikasi di stack lokal (build wasm ringan untuk lokal) | `503985f8a` |
+| figcraft-web mode portal: halaman langsung join ke file-nya dengan nama akun | `e62602345` |
+| Paket Fase 1: satu container portal, deploy dan rollback sadar compose per rilis, backup per label project | `c625367df` |
+| Workflow deploy: job `build-portal` | `b8e396eeb` |
+| Bit executable skrip packaging | `5ebccb14d` |
+| Tes Playwright `tests/e2e-bidtech/` (bukan kode aplikasi) | `8c3d578a9` |
 
 ## Tersisa (urutan kerja)
 
@@ -46,11 +52,13 @@ Fase 1 (portal `apps/bidtech-portal`)
 - [x] Integration test hub: tanpa tiket ditolak, viewer tidak bisa edit, revoke memutus, publish/team/manage ditolak
 - [x] Login, sesi, CSRF, undangan, admin pertama (`PORTAL_BOOTSTRAP_ADMIN_*` atau `bidtech-portal invite-admin`)
 - [x] Daftar file (dan folder dasar), file baru, import `.figcraft`, halaman `/app/?file=` dengan meta tag
-- [ ] `apps/figcraft-web/src/portal.rs` dan hook kecil di `ui-egui` (Share, Home)
-- [ ] Image portal, compose, deploy lokal, Playwright dasar
+- [x] `apps/figcraft-web/src/portal.rs` (hook Share/Home di `ui-egui` dipindah ke Fase 2)
+- [x] Image portal, compose, deploy lokal, Playwright dasar
 
 Fase 2
-- [ ] Folder bertingkat, tim, grant, `role()` dengan tes tabel
+- [x] `role()` dengan tes tabel (sudah di Fase 1: `roles.rs`)
+- [ ] Hook Share dan Home di editor (popover Share bawaan menampilkan link berisi tiket)
+- [ ] Folder bertingkat, tim, grant
 - [ ] Share link, rename, pindah, trash, cari, audit log, pencabutan live
 - [ ] Playwright lengkap
 
@@ -62,6 +70,14 @@ Fase 3
 
 | Tanggal | Apa | Hasil |
 |---|---|---|
+| 2026-12-09 | figcraft-web: fmt, clippy `--all-targets -D warnings`, test; `cargo xtask layers`; `cargo xtask wasm` | lulus; 53 test (2 baru: `portal.rs`) |
+| 2026-12-09 | Upgrade lokal `p0a` ke `p1a` lewat `deploy.sh` | lulus setelah perbaikan: percobaan pertama gagal sebelum ada yang berhenti (`backup.sh` membaca compose baru). Kini backup menghentikan container per label project, dan install menyimpan compose rilis lama |
+| 2026-12-09 | Portal lewat Traefik lokal | lulus: `/` 303 ke `/login`; `/login` dan `/healthz` 200; `/ws/healthz` 200; `/app/` tanpa login 303 ke `/login?next=/app/`; halaman tak dikenal 404; HSTS dan `nosniff`; HTTP 301 ke HTTPS |
+| 2026-12-09 | Playwright (`tests/e2e-bidtech/run.sh`, Chromium SwiftShader) | lulus 5/5: login (password salah ditolak), folder dan file baru, editor live sebagai akun dengan hak edit, dua orang melihat edit satu sama lain (persegi dan rename), data tetap ada setelah restart portal |
+| 2026-12-09 | Rollback `p1bad` (healthcheck selalu gagal) di atas `p1a` | lulus: kode 1, `p1a` sehat lagi, `.deployed-tag` tetap `p1a` |
+| 2026-12-09 | Rollback lintas fase: `p1bad` di atas `p0a` | lulus: kode 1, dua container `p0a` sehat lagi dari compose Fase 0 yang disimpan; `run.sh check` sesudah upgrade lagi ke `p1a`: data utuh |
+| 2026-12-09 | Backup malam, hapus isi volume, pulihkan dengan perintah README | lulus dengan file desain asli: `run.sh check` gagal pada data kosong (kontrol negatif), lalu lulus setelah restore |
+| 2026-12-09 | shellcheck (semua skrip Bidtech + `run.sh`), actionlint workflow deploy | lulus; actionlint hanya catatan SC2029 lama |
 | 2026-12-08 | shellcheck (7 skrip), `nginx -t` | lulus |
 | 2026-12-09 | Fase 0 lokal lewat Traefik (`figcraft.localhost`, image `p0a`, wasm profil ringan) | lulus: `/` 302 ke `/app/`; `/app/` 200 dengan meta `figcraft-server` dan `figcraft-workspace`; wasm 200 `application/wasm`, gzip, `immutable`; HSTS dan `nosniff`; HTTP 301 ke HTTPS; `/ws/healthz` 200; upgrade WebSocket `/ws/` 101 |
 | 2026-12-09 | IP allowlist | lulus: alamat di luar daftar mendapat 403 di `/app/` dan `/ws/`; di dalam daftar 200 |
@@ -85,8 +101,13 @@ Fase 3
 - **Admin pertama**: `PORTAL_BOOTSTRAP_ADMIN_EMAIL/PASSWORD` hanya dipakai saat belum ada akun; alternatif tanpa secret: `docker compose exec figcraft-portal bidtech-portal invite-admin EMAIL`.
 - **`PORTAL_SECRET_KEY` tidak dipakai**: sesi dan tiket disimpan sebagai hash SHA-256 di database, jadi tidak ada kunci tanda tangan. Docs dan `.env.example` disesuaikan di Fase 1.
 
+- **Deploy sadar compose per rilis**: `deploy.sh` menyimpan `.deployed-compose.yml` saat sukses dan rollback memakainya; sebelum file baru disalin, workflow (dan `local.sh install`) menyimpan `compose.yml` rilis lama bila rilis itu belum punya `.deployed-compose.yml`. Alasan: Fase 0 punya dua service, portal satu; rollback lintas fase butuh compose lama.
+- **Backup menghentikan container per label** `com.docker.compose.project=figcraft`, bukan per compose file. Alasan: compose yang ada di folder bisa sudah milik rilis berikutnya.
+- **Tes Playwright di `tests/e2e-bidtech/` (TypeScript)**: bukan kode aplikasi, jadi aturan 11 (Rust saja) tidak dilanggar untuk aplikasi; dijalankan di image Playwright, tanpa Node di komputer ini. Lisensi paket: Apache-2.0 dan MIT.
+
 ## Masalah
 
 - Checkout Windows memakai CRLF (`core.autocrlf=true`), sehingga `packaging/env.sh` tidak bisa membaca versi dari `Cargo.toml` di container Linux. Diatasi di `dev/build-images.sh`: versi dibaca di sini dan dikirim sebagai `FIGCRAFT_VERSION`. CI (checkout Linux) tidak terdampak.
 - Build wasm release (LTO fat) dengan 6 job membuat VM Docker Desktop (sekitar 6 GB) kehabisan memori; daemon berhenti menjawab (HTTP 500). `dev/build-images.sh` kini membatasi build web ke 3 job (`WEB_CPUS`). Dengan 3 job pun link akhir (LTO fat) dimatikan karena kehabisan memori. Keputusan: image **lokal** membangun wasm dengan LTO thin dan 8 codegen unit (batas ukuran dinaikkan ke 60 MiB khusus lokal); CI dan produksi tetap memakai profil `web-release` asli. `WEB_FULL=1` memakai profil asli bila memori cukup. Alternatif (menaikkan memori VM lewat `.wslconfig`) tidak diambil karena mengubah pengaturan komputer operator.
+- `local.sh host` dulu menjalankan perintah lewat entrypoint image `docker:cli`, yang mengubah `rm ...` menjadi `docker rm ...` (diam-diam tidak menghapus apa pun). Diperbaiki dengan `--entrypoint ""`.
 - Docker Desktop sempat mati sendiri (kemungkinan tertutup semalam) dan sekali macet; dijalankan ulang dengan `docker desktop start/restart`. Container proyek lain di komputer ini tidak disentuh (semuanya sudah berhenti sebelumnya).
