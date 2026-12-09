@@ -147,3 +147,36 @@ pub fn invitation(lang: Lang, inv: &Invitation<'_>) -> Mail {
             .join("\n");
     Mail { to: inv.to.to_string(), subject, html: html.into_string(), text }
 }
+
+/// The email with a one-time code for a new password, in `lang`: `code` works for `minutes`.
+pub fn reset_code(lang: Lang, to: &str, name: &str, code: &str, minutes: i64) -> Mail {
+    let subject = lang.f("Your FigCraft code: {}", code);
+    let hello = lang.f("Hello {},", name);
+    let what = lang.t("Use this code to choose a new password for FigCraft:");
+    let expires =
+        lang.f("It works for {} minutes, once. If you didn't ask for it, ignore this email: your password stays as it is.", &minutes.to_string());
+    let html = html! {
+        (DOCTYPE)
+        html lang=(lang.code()) {
+            head { meta charset="utf-8"; meta name="viewport" content="width=device-width, initial-scale=1"; title { (subject) } }
+            body style="margin:0;padding:0;background:#f5f5f5;font-family:Inter,'Segoe UI',Arial,sans-serif;color:#1e1e1e;" {
+                table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f5f5f5;padding:32px 12px;" {
+                    tr { td align="center" {
+                        table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border:1px solid #e6e6e6;border-radius:12px;" {
+                            tr { td style="padding:28px 32px 8px;font-size:22px;font-weight:600;letter-spacing:-0.01em;" {
+                                "Fig" span style="color:#007a56;" { "Craft" } span style="color:#6e6e6e;font-weight:400;font-size:14px;" { " Bidtech" }
+                            } }
+                            tr { td style="padding:12px 32px 0;font-size:15px;line-height:1.5;" { (hello) br; (what) } }
+                            tr { td align="center" style="padding:24px 32px;" {
+                                span style="display:inline-block;font-size:32px;font-weight:600;letter-spacing:8px;padding:14px 24px;border-radius:10px;background:#e0fbf1;color:#07352a;font-family:Consolas,'Courier New',monospace;" { (code) }
+                            } }
+                            tr { td style="padding:0 32px 28px;font-size:12px;color:#6e6e6e;line-height:1.5;" { (expires) } }
+                        }
+                    } }
+                }
+            }
+        }
+    };
+    let text = format!("{hello}\n{what}\n\n    {code}\n\n{expires}\n");
+    Mail { to: to.to_string(), subject, html: html.into_string(), text }
+}

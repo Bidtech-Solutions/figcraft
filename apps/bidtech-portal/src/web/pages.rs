@@ -126,7 +126,15 @@ button.danger:hover { background: var(--danger); border-color: var(--danger); fi
 
 .center { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--canvas); }
 .authbox { width: min(420px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 28px 32px; }
-.authbox .brandmark { padding: 0 0 18px; }
+.authbox .brandmark { padding: 0 0 18px; justify-content: center; }
+.authbox .cobrand { display: flex; align-items: center; justify-content: center; gap: 14px; margin: 0 0 22px; }
+.authbox .cobrand .brandmark { padding: 0; }
+.authbox .cobrand .times { color: var(--muted); font-size: 18px; }
+.authbox .cobrand img.partner { height: 26px; width: auto; }
+.authbox h1 { text-align: center; }
+.authbox .center { text-align: center; }
+.authbox .forgot { margin: 6px 0 0; text-align: right; }
+button.wide { width: 100%; padding: 10px 14px; }
 .authbox input[type=text], .authbox input[type=email], .authbox input[type=password] { width: 100%; min-width: 0; }
 .authbox.wide { width: min(640px, 100%); }
 body.embed { background: var(--panel); }
@@ -194,6 +202,17 @@ pub fn confirm(lang: Lang, ask: &Ask<'_>, opener: Markup, fields: Markup) -> Mar
                     button.danger type="submit" { (ask.yes) }
                 }
             }
+        }
+    }
+}
+
+/// FigCraft × Bidtech, on the pages before signing in.
+fn cobrand() -> Markup {
+    html! {
+        div.cobrand {
+            (brand())
+            span.times aria-hidden="true" { "\u{00d7}" }
+            img.partner src="/static/bidtech.webp" alt="Bidtech" width="116" height="26";
         }
     }
 }
@@ -273,7 +292,7 @@ pub fn page(lang: Lang, title: &str, who: Option<(&str, &str, bool)>, body: Mark
                     }
                 } @else {
                     div.center {
-                        main.authbox id="main" { (brand()) (body) }
+                        main.authbox id="main" { (cobrand()) (body) }
                     }
                 }
             }

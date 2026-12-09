@@ -8,6 +8,8 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
 const LOGO: &[u8] = include_bytes!("../../../../assets/app-icon/figcraft-64.png");
+/// Bidtech's logo (Bidtech's own mark; see ATTRIBUTION.md).
+const BIDTECH: &[u8] = include_bytes!("../../assets/bidtech-logo.webp");
 /// The marks of the AI apps people connect (their owners' trademarks; see ATTRIBUTION.md).
 const CLAUDE: &[u8] = include_bytes!("../../assets/apps/claude.svg");
 const CODEX: &[u8] = include_bytes!("../../assets/apps/codex.svg");
@@ -25,6 +27,10 @@ fn file(bytes: &'static [u8], kind: &'static str) -> Response {
 
 pub async fn logo() -> Response {
     file(LOGO, "image/png")
+}
+
+pub async fn bidtech() -> Response {
+    file(BIDTECH, "image/webp")
 }
 
 /// The mark for an app named `client_name`: which AI app it is, by its name (Claude when unknown).

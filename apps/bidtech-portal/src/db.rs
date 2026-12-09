@@ -148,6 +148,15 @@ CREATE TABLE recents (
 );
 CREATE INDEX recents_user ON recents (user_id, opened DESC);
 ",
+    // 4: one-time codes for a forgotten password (hashed).
+    r"
+CREATE TABLE reset_codes (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    hash TEXT NOT NULL,
+    expires INTEGER NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0
+);
+",
 ];
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -656,6 +665,41 @@ impl Db {
         c.execute("DELETE FROM files WHERE id = ?1", [id]).map_err(sql).map(|_| ())
     }
 
+    /// `user`'s one-time code for a new password is `code` (kept hashed) for `ttl` seconds; any
+    /// earlier one stops working.
+    pub fn set_reset_code(&self, user: i64, code: &str, ttl: i64) -> Result<()> {
+        self.c()
+            .execute(
+                "INSERT INTO reset_codes (user_id, hash, expires, tries) VALUES (?1, ?2, ?3, 0)
+                 ON CONFLICT (user_id) DO UPDATE SET hash = excluded.hash, expires = excluded.expires, tries = 0",
+                params![user, secret::hash(code), now() + ttl],
+            )
+            .map_err(sql)
+            .map(|_| ())
+    }
+
+    /// Whether `code` is `user`'s one-time code now. Every try counts: after `max` wrong ones, or
+    /// once it expired, the code is gone. A right one is used up.
+    pub fn try_reset_code(&self, user: i64, code: &str, max: i64) -> Result<bool> {
+        let c = self.c();
+        let row: Option<(String, i64, i64)> = c
+            .query_row("SELECT hash, expires, tries FROM reset_codes WHERE user_id = ?1", [user], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()
+            .map_err(sql)?;
+        let Some((hash, expires, tries)) = row else { return Ok(false) };
+        if expires <= now() || tries >= max {
+            c.execute("DELETE FROM reset_codes WHERE user_id = ?1", [user]).map_err(sql)?;
+            return Ok(false);
+        }
+        let right = secret::same(&secret::hash(code), &hash);
+        if right || tries + 1 >= max {
+            c.execute("DELETE FROM reset_codes WHERE user_id = ?1", [user]).map_err(sql)?;
+        } else {
+            c.execute("UPDATE reset_codes SET tries = tries + 1 WHERE user_id = ?1", [user]).map_err(sql)?;
+        }
+        Ok(right)
+    }
+
     /// `user` opened `file` now (the home page's Recents).
     pub fn opened(&self, user: i64, file: &str) -> Result<()> {
         self.c()
@@ -975,6 +1019,7 @@ impl Db {
         c.execute("DELETE FROM tickets WHERE expires < ?1", [old]).map_err(sql)?;
         c.execute("DELETE FROM sessions WHERE expires < ?1", [old]).map_err(sql)?;
         c.execute("DELETE FROM invites WHERE expires < ?1", [old]).map_err(sql)?;
+        c.execute("DELETE FROM reset_codes WHERE expires < ?1", [now()]).map_err(sql)?;
         Ok(())
     }
 

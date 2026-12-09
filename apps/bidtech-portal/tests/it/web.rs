@@ -313,3 +313,56 @@ async fn the_editor_s_files_are_served_and_kept_by_browsers() {
     assert_eq!(w.get("/app/../portal.db", None).await.status(), StatusCode::NOT_FOUND);
     assert_eq!(w.get("/app/nothing.js", None).await.status(), StatusCode::NOT_FOUND);
 }
+
+/// The six-digit code in a password email.
+fn code_in(mail: &bidtech_portal::mail::Mail) -> String {
+    mail.text.split_whitespace().find(|w| w.len() == 6 && w.bytes().all(|b| b.is_ascii_digit())).expect("a code").to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forgotten_password_is_reset_with_an_emailed_code_and_signs_in() {
+    let outbox = Arc::new(bidtech_portal::mail::Kept::default());
+    let w = web_with(&[], Some(outbox.clone()));
+    let (old_cookie, _) = w.sign_in("ada@example.com").await;
+
+    // Unknown and known emails get the same answer; only the account gets mail.
+    let unknown = w.post("/forgot", None, &[("email", "nobody@example.com")]).await;
+    let known = w.post("/forgot", None, &[("email", "Ada@Example.com")]).await;
+    assert_eq!((unknown.status(), known.status()), (StatusCode::SEE_OTHER, StatusCode::SEE_OTHER));
+    assert!(location(&known).starts_with("/forgot/code?email="));
+    let sent = outbox.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].to, "ada@example.com");
+    let code = code_in(&sent[0]);
+
+    // A wrong code doesn't; the right one sets the password and signs this browser in.
+    let new = "a brand new long password";
+    let wrong = if code == "000000" { "111111" } else { "000000" };
+    let r = w.post("/forgot/code", None, &[("email", "ada@example.com"), ("code", wrong), ("password", new), ("repeat", new)]).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = w.post("/forgot/code", None, &[("email", "ada@example.com"), ("code", &code), ("password", new), ("repeat", new)]).await;
+    assert_eq!((r.status(), location(&r).as_str()), (StatusCode::SEE_OTHER, "/"));
+    let cookie = cookie_of(&r).expect("signed in");
+    assert_eq!(w.get("/", Some(&cookie)).await.status(), StatusCode::OK);
+    // Other sign-ins ended; the new password works, the old doesn't, and the code is used up.
+    assert_ne!(w.get("/", Some(&old_cookie)).await.status(), StatusCode::OK);
+    assert_eq!(w.post("/login", None, &[("email", "ada@example.com"), ("password", new)]).await.status(), StatusCode::SEE_OTHER);
+    assert_eq!(w.post("/login", None, &[("email", "ada@example.com"), ("password", PASSWORD)]).await.status(), StatusCode::UNAUTHORIZED);
+    let again = w.post("/forgot/code", None, &[("email", "ada@example.com"), ("code", &code), ("password", PASSWORD), ("repeat", PASSWORD)]).await;
+    assert_eq!(again.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_code_stops_working_after_five_wrong_tries() {
+    let outbox = Arc::new(bidtech_portal::mail::Kept::default());
+    let w = web_with(&[], Some(outbox.clone()));
+    w.post("/forgot", None, &[("email", "bo@example.com")]).await;
+    let code = code_in(&outbox.sent()[0]);
+    let wrong = if code == "000000" { "111111" } else { "000000" };
+    let pw = "another long password";
+    for _ in 0..5 {
+        w.post("/forgot/code", None, &[("email", "bo@example.com"), ("code", wrong), ("password", pw), ("repeat", pw)]).await;
+    }
+    let r = w.post("/forgot/code", None, &[("email", "bo@example.com"), ("code", &code), ("password", pw), ("repeat", pw)]).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "the right code, too late");
+}

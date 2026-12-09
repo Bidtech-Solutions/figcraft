@@ -49,6 +49,8 @@ pub struct App {
     pub mail: Option<Arc<dyn crate::mail::Outbox>>,
     /// Invitations each person sends, an hour.
     pub invites: Limiter,
+    /// Password codes asked for and wrong codes typed, per email and per address, an hour.
+    pub resets: Limiter,
 }
 
 pub type Shared = Arc<App>;
@@ -76,6 +78,7 @@ impl App {
             mail,
             // Twenty invitations a person an hour: enough for a team, too few for spam.
             invites: Limiter::new(3600, 20, u32::MAX),
+            resets: Limiter::new(3600, 10, 60),
         })
     }
 
@@ -98,6 +101,8 @@ pub fn router(app: Shared) -> Router {
         .route("/login", get(account::login_page).post(account::login))
         .route("/logout", post(account::logout))
         .route("/invite/{token}", get(account::invite_page).post(account::invite))
+        .route("/forgot", get(account::forgot_page).post(account::forgot))
+        .route("/forgot/code", get(account::code_page).post(account::reset))
         .route("/account", get(account::account_page))
         .route("/account/password", post(account::change_password))
         .route("/", get(files::home))
@@ -108,6 +113,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/files", post(files::upload).layer(DefaultBodyLimit::max(max_upload)))
         .route("/thumb/{file}", get(files::thumb))
         .route("/static/logo.png", get(assets::logo))
+        .route("/static/bidtech.webp", get(assets::bidtech))
         .route("/static/apps/{name}", get(assets::app_logo))
         .route("/static/fonts/{name}", get(assets::font))
         .route("/search", get(files::search))

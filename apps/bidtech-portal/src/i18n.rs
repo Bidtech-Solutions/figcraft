@@ -111,6 +111,45 @@ fn indonesian(en: &str) -> Option<&'static str> {
         "Choose a .figcraft file" => "Pilih file .figcraft",
         "Folders and files" => "Folder dan file",
         "Recents" => "Terakhir dibuka",
+        "Forgot your password?" => "Lupa password?",
+        "Back to sign in" => "Kembali ke halaman masuk",
+        "Send the code" => "Kirim kode",
+        "Send a new code" => "Kirim kode baru",
+        "Choose a new password" => "Buat password baru",
+        "Code from the email" => "Kode dari email",
+        "If {} has an account, a code is on its way there." => "Jika {} punya akun, kode sedang dikirim ke sana.",
+        "Write your account's email: we send a code to it, valid for {} minutes." => {
+            "Tulis email akun Anda: kami kirim kode ke sana, berlaku {} menit."
+        }
+        "This portal can't send email. Ask an administrator for a new invite link." => {
+            "Portal ini tidak bisa mengirim email. Minta link undangan baru ke administrator."
+        }
+        "This portal can't send email." => "Portal ini tidak bisa mengirim email.",
+        "The code is wrong or has expired. Ask for a new one." => "Kodenya salah atau sudah kedaluwarsa. Minta kode baru.",
+        "Your FigCraft code: {}" => "Kode FigCraft Anda: {}",
+        "Hello {}," => "Halo {},",
+        "Use this code to choose a new password for FigCraft:" => "Pakai kode ini untuk membuat password baru FigCraft:",
+        "It works for {} minutes, once. If you didn't ask for it, ignore this email: your password stays as it is." => {
+            "Kode ini berlaku {} menit, satu kali. Jika Anda tidak memintanya, abaikan email ini: password Anda tetap."
+        }
+        "{} invited you to FigCraft" => "{} mengundang Anda ke FigCraft",
+        "{name} shared “{item}” with you on FigCraft" => "{name} membagikan “{item}” kepada Anda di FigCraft",
+        "You can open it as: {}" => "Anda bisa membukanya sebagai: {}",
+        "Accept the invitation" => "Terima undangan",
+        "Or open this address:" => "Atau buka alamat ini:",
+        "The invitation works for {} days. If you didn't expect it, ignore this email." => {
+            "Undangan ini berlaku {} hari. Jika Anda tidak mengharapkannya, abaikan email ini."
+        }
+        "Invited {}. They got an email to join and open it." => "{} diundang. Mereka menerima email untuk bergabung dan membukanya.",
+        "Invited {}. No email could be sent: pass them this link to join (it works once):" => {
+            "{} diundang. Email tidak bisa dikirim: berikan link ini untuk bergabung (hanya sekali pakai):"
+        }
+        "People with that email can't be invited here. An administrator can add them." => {
+            "Pemilik email itu tidak bisa diundang di sini. Administrator bisa menambahkannya."
+        }
+        "You sent many invitations in the last hour. Try again later." => {
+            "Anda sudah mengirim banyak undangan dalam satu jam terakhir. Coba lagi nanti."
+        }
         "Folders" => "Folder",
         "Empty folder" => "Folder kosong",
         "1 file" => "1 file",
