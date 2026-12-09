@@ -3,6 +3,11 @@
 #
 # Run it by hand (Actions > Deploy Bidtech > Run workflow) with a tag to put an earlier build live
 # again without building: the tag is the commit SHA of that build.
+#
+# A push that leaves the image's inputs as they were (only this workflow, docs/bidtech, the
+# browser tests or the server's deploy scripts changed) builds nothing: the image built from the
+# same inputs (tagged src-<hash>) is tagged with this commit and deployed. Run it by hand with
+# "rebuild" to build anyway, after changing how the image is built.
 name: Deploy Bidtech
 
 on:
@@ -14,6 +19,11 @@ on:
         description: "Image tag (commit SHA) to deploy again without building; empty builds this commit"
         required: false
         default: ""
+      rebuild:
+        description: "Build the image even if its inputs are unchanged"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -26,6 +36,14 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # What the image is built with besides the repository: part of its inputs' hash.
+  # The same craft-fonts commit as the upstream release: the browser has no system fonts.
+  FONTS_REF: 37827adc41fd165f9a9234ac40f94dbad353aa69
+  TRUNK_VERSION: "0.21.14"
+  # Upstream caps the wasm at Cloudflare's 25 MiB per file; the portal serves it itself (a gzip
+  # copy, about a third of the size, cached by browsers), so the cap here is 40 MiB: still a guard
+  # against a build that balloons.
+  WASM_MAX_BYTES: "41943040"
 
 jobs:
   config:
@@ -33,11 +51,21 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: write
     outputs:
       prefix: ${{ steps.out.outputs.prefix }}
       tag: ${{ steps.out.outputs.tag }}
-      build: ${{ steps.out.outputs.build }}
+      src: ${{ steps.out.outputs.src }}
+      build: ${{ steps.reuse.outputs.build }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Checked on every run: they reach the server even when nothing is built.
+      - name: Lint deploy scripts
+        run: shellcheck packaging/bidtech/*.sh
       - id: out
         env:
           OWNER: ${{ github.repository_owner }}
@@ -56,9 +84,38 @@ jobs:
               exit 1
             fi
             echo "tag=$INPUT_TAG" >>"$GITHUB_OUTPUT"
-            echo "build=false" >>"$GITHUB_OUTPUT"
+            echo "wanted=false" >>"$GITHUB_OUTPUT"
           else
             echo "tag=$GITHUB_SHA" >>"$GITHUB_OUTPUT"
+            echo "wanted=true" >>"$GITHUB_OUTPUT"
+          fi
+          # The image's inputs: every tracked file but those that don't go into it, and the build
+          # settings above. Same hash, same image.
+          skip=$'\t''(\.github/|docs/bidtech/|tests/e2e-bidtech/|packaging/bidtech/(compose\.yml|compose\.local\.yml|deploy\.sh|backup\.sh|common\.sh|README\.md|\.env\.example|dev/))'
+          src="$({ git ls-files -s | grep -vE "$skip"; printf '%s\n' "$DOMAIN" "$FONTS_REF" "$TRUNK_VERSION" "$WASM_MAX_BYTES"; } | sha256sum | cut -c1-32)"
+          echo "src=$src" >>"$GITHUB_OUTPUT"
+      # An image from the same inputs is tagged with this commit instead of building it again.
+      - id: reuse
+        env:
+          WANTED: ${{ steps.out.outputs.wanted }}
+          REBUILD: ${{ inputs.rebuild }}
+          IMAGE: ${{ steps.out.outputs.prefix }}/figcraft-portal
+          TAG: ${{ steps.out.outputs.tag }}
+          SRC: ${{ steps.out.outputs.src }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          if [[ "$WANTED" != true ]]; then
+            echo "build=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          if [[ "$REBUILD" != true ]] && docker manifest inspect "$IMAGE:src-$SRC" >/dev/null 2>&1; then
+            docker buildx imagetools create -t "$IMAGE:$TAG" -t "$IMAGE:main" "$IMAGE:src-$SRC"
+            echo "::notice::The image's inputs are unchanged: $IMAGE:src-$SRC is deployed as $TAG, nothing is built"
+            echo "build=false" >>"$GITHUB_OUTPUT"
+          else
             echo "build=true" >>"$GITHUB_OUTPUT"
           fi
 
@@ -90,8 +147,6 @@ jobs:
         run: cargo clippy -p figcraft-server -p bidtech-portal --all-targets --locked -- -D warnings
       - name: Test the server and the portal
         run: cargo test -p figcraft-server -p bidtech-portal --locked
-      - name: Lint deploy scripts
-        run: shellcheck packaging/bidtech/*.sh
 
   build-portal:
     name: Build the figcraft-portal image
@@ -121,12 +176,11 @@ jobs:
           key: bidtech-portal
       - uses: storytold/craft-common-actions/actions/install-trunk@main
         with:
-          trunk-version: "0.21.14"
-      # The same craft-fonts commit as the upstream release: the browser has no system fonts.
+          trunk-version: ${{ env.TRUNK_VERSION }}
       - name: Check out craft-fonts
         uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
         with:
-          ref: 37827adc41fd165f9a9234ac40f94dbad353aa69
+          ref: ${{ env.FONTS_REF }}
       - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
       - name: Build the editor's site
         env:
@@ -134,10 +188,7 @@ jobs:
           CRAFT_FONTS_REQUIRED: "1"
           # Desktop-style sharing defaults to our server, never the public one upstream ships.
           FIGCRAFT_DEFAULT_SERVER: wss://${{ vars.FIGCRAFT_DOMAIN }}/ws/
-          # Upstream caps the wasm at Cloudflare's 25 MiB per file; the portal serves it itself (a
-          # gzip copy, about a third of the size, cached by browsers), so the cap here is 40 MiB:
-          # still a guard against a build that balloons.
-          FIGCRAFT_WASM_MAX_BYTES: "41943040"
+          FIGCRAFT_WASM_MAX_BYTES: ${{ env.WASM_MAX_BYTES }}
         run: packaging/web/package.sh
       - name: Build the portal
         run: cargo build --release --locked -p bidtech-portal
@@ -145,6 +196,7 @@ jobs:
         env:
           IMAGE: ${{ needs.config.outputs.prefix }}/figcraft-portal
           TAG: ${{ needs.config.outputs.tag }}
+          SRC: ${{ needs.config.outputs.src }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
         run: |
@@ -152,14 +204,17 @@ jobs:
           ctx="$RUNNER_TEMP/portal-image"
           packaging/bidtech/portal-context.sh target/release/bidtech-portal dist/web "$ctx"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
-          docker build -f packaging/bidtech/Dockerfile.portal             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"             --label "org.opencontainers.image.revision=$GITHUB_SHA"             -t "$IMAGE:$TAG" -t "$IMAGE:main" "$ctx"
+          docker build -f packaging/bidtech/Dockerfile.portal             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"             --label "org.opencontainers.image.revision=$GITHUB_SHA"             -t "$IMAGE:$TAG" -t "$IMAGE:main" -t "$IMAGE:src-$SRC" "$ctx"
           docker push "$IMAGE:$TAG"
           docker push "$IMAGE:main"
+          # By its inputs too: a later commit with the same inputs deploys this image.
+          docker push "$IMAGE:src-$SRC"
 
   deploy:
     name: Deploy to the office server
     needs: [config, check, build-portal]
-    # A rebuild must pass every job; a redeploy of an earlier tag skips them.
+    # A build must pass every job; a redeploy of an earlier tag, or of the image built from the same
+    # inputs, skips them.
     if: >-
       !cancelled() && needs.config.result == 'success' &&
       (needs.config.outputs.build == 'false' ||
@@ -217,7 +272,7 @@ jobs:
           [[ "$DEPLOY_PORT" =~ ^[0-9]+$ ]] || { echo "::error::DEPLOY_PORT must be a number"; exit 1; }
           # A value must stay on one line of .env.
           for v in FIGCRAFT_IMAGE_PREFIX GHCR_PULL_USER FIGCRAFT_DOMAIN TRAEFIK_NETWORK TRAEFIK_ENTRYPOINT TRAEFIK_CERTRESOLVER TRUSTED_PROXY IP_ALLOWLIST MAX_FILE_MB BACKUP_DIR BACKUP_KEEP PORTAL_SESSION_DAYS PORTAL_BOOTSTRAP_ADMIN_EMAIL PORTAL_BOOTSTRAP_ADMIN_PASSWORD SMTP_HOST SMTP_PORT SMTP_SECURITY SMTP_USER SMTP_PASSWORD MAIL_FROM INVITE_DOMAINS; do
-            [ "${!v}" != *$'\n'* ]] || { echo "::error::$v must be one line"; exit 1; }
+            [[ "${!v}" != *$'\n'* ]] || { echo "::error::$v must be one line"; exit 1; }
           done
 
           install -d -m 700 ~/.ssh

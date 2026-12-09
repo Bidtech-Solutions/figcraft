@@ -27,6 +27,8 @@ Setiap push ke `main` menjalankan [deploy-bidtech.yml](../../.github/workflows/d
    3. Menjalankan versi baru dan menunggu sampai sehat.
    4. Kalau gagal, menjalankan lagi versi sebelumnya dengan file compose miliknya sendiri (`.deployed-compose.yml`) dan menandai workflow gagal.
 
+**Tanpa build ulang bila kode tidak berubah:** workflow menghitung sidik jari (hash) dari semua yang masuk ke image (kode, `Cargo.lock`, skrip pembuat image, domain, versi craft-fonts dan trunk, batas ukuran wasm). Push yang hanya mengubah workflow, `docs/bidtech`, tes Playwright atau skrip deploy di server tidak membangun apa pun: image dari hash yang sama (tag `src-<hash>` di GHCR) diberi tag commit ini lalu di-deploy, dan job Checks serta Build dilewati. Skrip deploy tetap dicek shellcheck di setiap run. Untuk memaksa build (misalnya setelah mengubah langkah build di workflow): Actions › Deploy Bidtech › Run workflow, centang **rebuild**.
+
 Setiap deploy membuat editor yang sedang terbuka terputus beberapa detik, lalu tersambung lagi sendiri.
 
 **Rollback manual:** Actions › Deploy Bidtech › Run workflow, isi `tag` dengan SHA commit build sebelumnya. Langkah ini tidak membangun ulang. Image versi berjalan dan versi sebelumnya disimpan di server. Versi yang lebih lama ditarik lagi dari GHCR.
