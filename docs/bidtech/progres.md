@@ -27,16 +27,20 @@ Fase 0 sampai 3 selesai secara lokal (2026-12-09). Semua commit hanya di `main` 
 - [x] Kartu folder (jumlah isi, pratinjau file di dalamnya) dan kartu file (proyek, thumbnail) berbeda; folder dan file di bagian terpisah
 - [x] Recents: file yang terakhir dibuka (tabel baru, migrasi 3, waktu dalam milidetik)
 - [x] Connected apps: logo Claude/Codex/Gemini menurut nama aplikasi (default Claude). **Penyimpangan atas keputusan operator** (2026-12-09): clean-room.md 3.2/3.3 (MUST) dan naming.md 2 (SHOULD NOT) melarang aset milik perusahaan lain; operator memutuskan tetap memasukkannya. Dicatat di `ATTRIBUTION.md`; khusus fork Bidtech, jangan dibawa ke upstream
-- [ ] Autosave yang jelas (permintaan 2026-12-09): titik "belum disimpan" di tab hilang begitu server mengonfirmasi; status Menyimpan/Tersimpan/Offline di header kiri editor; Ctrl+S tidak pernah men-download; peringatan saat keluar dengan perubahan yang belum sampai server (offline); Home tidak meninggalkan halaman selama perubahan belum terkirim
-- [ ] Dialog Export dari Share lebih tinggi dari layar (bug)
-- [ ] Saat membuka proyek, home bawaan editor sempat terlihat beberapa frame sebelum file tampil
-- [ ] Playwright untuk semua di atas, build, cek di stack lokal
+- [x] Autosave yang jelas (permintaan 2026-12-09): titik "belum disimpan" di tab hilang begitu server mengonfirmasi; status Menyimpan/Tersimpan/Offline di header kiri editor; Ctrl+S tidak pernah men-download; peringatan saat keluar dengan perubahan yang belum sampai server (offline); Home tidak meninggalkan halaman selama perubahan belum terkirim
+- [x] Dialog Export dari Share lebih tinggi dari layar (bug): isinya kini bisa digulir (`fd71925b9`)
+- [x] Saat membuka proyek, home bawaan editor sempat terlihat: layar loading menutupinya sampai file masuk. Gagal bergabung dicoba ulang 3 kali, lalu layar loading menampilkan alasannya dengan Coba lagi dan Kembali ke file (`002fe0d80`). Penyebab gagal bergabung yang dilaporkan operator ("no answer" dari hub) belum bisa direproduksi: tiga kali buka langsung dari home bergabung dalam 2–4 detik
+- [x] Playwright untuk semua di atas, build, cek di stack lokal (`p3d`–`p3g`)
 
 **Fase 3d: berbagi dari dalam editor dan undangan email** (permintaan operator 2026-12-09):
-- [ ] Tombol Share di editor (mode portal) membuka dialog di atas kanvas berisi halaman akses file portal versi ringkas (`?embed=1`), lewat kait `Services::share` di ui-egui
-- [ ] Tambah orang lewat email dengan peran Viewer/Commenter/Editor; email terdaftar langsung diberi akses; email belum terdaftar dibuatkan akun undangan, diberi akses, dan dikirimi email undangan HTML (CSS inline, ada versi teks)
-- [ ] SMTP lewat `PORTAL_SMTP_*` (host `mx.bidtech.co.id:587` STARTTLS, pengirim `noreply@bidtech.co.id`); tanpa konfigurasi SMTP, link undangan ditampilkan untuk disalin seperti sekarang. Kata sandi SMTP **tidak pernah** masuk repo: GitHub Secret di produksi, variabel shell saat `local.sh install` di stack lokal
-- [ ] Tes: integration test dengan transport tiruan; stack lokal dengan Mailpit (server email tiruan); email sungguhan hanya setelah operator mengizinkan
+- [x] Tombol Share di editor (mode portal) membuka dialog di atas kanvas berisi halaman akses file portal versi ringkas (`?embed=1`), lewat kait `Services::share` di ui-egui
+- [x] Tambah orang lewat email dengan peran Viewer/Commenter/Editor; email terdaftar langsung diberi akses; email belum terdaftar dibuatkan akun undangan, diberi akses, dan dikirimi email undangan HTML (CSS inline, ada versi teks)
+- [x] SMTP lewat `PORTAL_SMTP_*` (host `mx.bidtech.co.id:587` STARTTLS, pengirim `noreply@bidtech.co.id`); tanpa konfigurasi SMTP, link undangan ditampilkan untuk disalin seperti sekarang. Kata sandi SMTP **tidak pernah** masuk repo: GitHub Secret di produksi, variabel shell saat `local.sh install` di stack lokal
+- [x] Tes: integration test dengan transport tiruan; stack lokal dengan Mailpit (server email tiruan). Email sungguhan lewat `mx.bidtech.co.id` **belum** dicoba: menunggu izin operator
+
+**Fase 3e: halaman masuk dan lupa password** (permintaan operator 2026-12-09):
+- [x] FigCraft × Bidtech di halaman sebelum masuk (logo Bidtech dari operator, `ATTRIBUTION.md`), judul dan tombol Sign in di tengah
+- [x] Lupa password: kode 6 digit lewat email (hash, 10 menit, 5 percobaan), password baru langsung masuk ke home; sesi lain akun itu diakhiri; jawaban sama untuk email terdaftar atau tidak; dibatasi per email dan alamat
 
 **Fase 3b: satu home** (permintaan operator 2026-12-09, setelah mencoba stack lokal). Masalah yang dilaporkan:
 1. Ada dua home: portal (`/`, tampilan seadanya) dan home bawaan FigCraft di dalam editor (`/app/?file=`).
@@ -116,6 +120,9 @@ Fase 3
 
 | Tanggal | Apa | Hasil |
 |---|---|---|
+| 2026-12-09 | Fase 3c–3e: `bidtech-portal` fmt, clippy `-D warnings`, test; `figcraft-web` (native dan wasm32) dan `figcraft-ui-egui` clippy dan test | lulus: portal 22 unit dan 35 integration (Recents, thumbnail, undangan email, embed Share, lupa password: kode benar masuk, sesi lain berakhir, 5 salah membuat kode hangus); figcraft-web 78; ui-egui 2087. Uji urutan Recents gagal dua kali karena waktu seri, lalu diperbaiki (urutan selalu naik), lulus 5 kali berturut-turut |
+| 2026-12-09 | Playwright `p3g` (11 tes) | lulus 11/11: tambahan home (Recents, gambar file, buang dengan konfirmasi), undangan email sampai di Mailpit dengan link yang berfungsi, lupa password lewat kode dari Mailpit langsung ke home, autosave (Ctrl+S tanpa download, layar loading hilang setelah file masuk) |
+| 2026-12-09 | Sinkron upstream 61 commit | merge bersih setelah konflik di `apps/figcraft-web` diselesaikan; semua test di atas memakai hasil merge |
 | 2026-12-09 | Fase 3b, `bidtech-portal`: fmt, clippy `--all-targets -D warnings`, test; `cargo xtask layers` | lulus; 22 unit, 29 integration (2 baru di `home.rs`: dokumen dari editor menjadi file di folder yang benar, ditolak tanpa token CSRF, ditolak di folder yang hanya boleh dilihat, isi bukan FigCraft ditolak; New board membuat board) |
 | 2026-12-09 | Fase 3b, `figcraft-web`: fmt, clippy native `--all-targets -D warnings`, clippy target wasm32 (tanpa temuan di crate ini), test | lulus; 57 test (4 baru untuk `Guard`: file portal tidak pernah dikirim sebagai file baru walau sesinya berakhir, dokumen baru dikirim satu per satu dan sekali, Home baru setelah file bergabung, alamat home hanya di situs ini) |
 | 2026-12-09 | Playwright dengan `p3b` lalu `p3c` | lulus 8/8 dua kali, termasuk `editor.spec.ts` baru: Ctrl+S tidak men-download, `file.new` di editor menjadi file portal lalu halaman membukanya, menutup file kembali ke home portal. Tes lama disesuaikan dengan kartu home baru (nama file diberikan lewat halaman Bagikan) |
