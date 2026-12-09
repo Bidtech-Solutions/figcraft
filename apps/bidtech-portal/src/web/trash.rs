@@ -8,10 +8,10 @@ use axum::response::{IntoResponse, Response};
 use maud::html;
 use serde::Deserialize;
 
-use super::pages::{self, csrf, page};
+use super::pages::{self, Ask, confirm, csrf, page};
 use super::{Problem, Shared, Signed, blocking, internal, no_store, see_other};
 use crate::db::{Db, FileRow, Folder};
-use crate::hub::{HubClient, reconcile};
+use crate::hub::reconcile;
 use crate::roles::{Object, Role};
 
 /// What someone owns in the trash; with each, whether it sits inside a folder in the trash too.
@@ -52,13 +52,25 @@ pub async fn trash_page(State(app): State<Shared>, me: Signed) -> Result<Respons
                 }
                 td.muted { (trashed.map(pages::date).unwrap_or_default()) }
                 td {
-                    form method="post" action="/trash" {
-                        (csrf(&me.csrf))
-                        input type="hidden" name="item" value=(id);
-                        div.row {
-                            button.quiet type="submit" name="action" value="restore" { (lang.t("Restore")) }
-                            button.quiet type="submit" name="action" value="delete" { (lang.t("Delete forever")) }
+                    div.row {
+                        form method="post" action="/trash" {
+                            (csrf(&me.csrf))
+                            input type="hidden" name="item" value=(id);
+                            button.quiet type="submit" name="action" value="restore" aria-label=(lang.f("Restore {}", name)) { (lang.t("Restore")) }
                         }
+                        @let ask_id = format!("delete-{}", id.replace(':', "-"));
+                        (confirm(
+                            lang,
+                            &Ask {
+                                id: &ask_id,
+                                question: &lang.f("Delete {} forever?", name),
+                                detail: lang.t("This can't be undone; a folder goes with everything inside it."),
+                                action: "/trash",
+                                yes: lang.t("Delete forever"),
+                            },
+                            html! { button.quiet type="button" popovertarget=(ask_id) aria-label=(lang.f("Delete {} forever", name)) { (lang.t("Delete forever")) } },
+                            html! { (csrf(&me.csrf)) input type="hidden" name="item" value=(id); input type="hidden" name="action" value="delete"; },
+                        ))
                     }
                 }
             }
@@ -91,24 +103,27 @@ pub struct TrashForm {
     item: String,
 }
 
-/// Delete file `id` for good: from the store (whoever is in it is disconnected), then the portal.
-fn delete_file(db: &Db, hub: &HubClient, id: &str) -> Result<(), String> {
-    hub.remove(id)?;
-    db.delete_file(id)
+/// Delete file `id` for good: from the store (whoever is in it is disconnected), then the portal
+/// and its pictures.
+fn delete_file(a: &super::App, id: &str) -> Result<(), String> {
+    a.hub.remove(id)?;
+    a.db.delete_file(id)?;
+    a.thumbs.forget(id);
+    Ok(())
 }
 
 /// Delete folder `id` and everything inside it for good.
-fn delete_folder(db: &Db, hub: &HubClient, id: i64, depth: usize) -> Result<(), String> {
+fn delete_folder(a: &super::App, id: i64, depth: usize) -> Result<(), String> {
     if depth > 1000 {
         return Err(format!("folder {id}: folders nested too deep to delete"));
     }
-    for f in db.folders_in(Some(id))? {
-        delete_folder(db, hub, f.id, depth + 1)?;
+    for f in a.db.folders_in(Some(id))? {
+        delete_folder(a, f.id, depth + 1)?;
     }
-    for f in db.files_in(Some(id))? {
-        delete_file(db, hub, &f.id)?;
+    for f in a.db.files_in(Some(id))? {
+        delete_file(a, &f.id)?;
     }
-    db.delete_folder(id)
+    a.db.delete_folder(id)
 }
 
 pub async fn act(State(app): State<Shared>, me: Signed, headers: HeaderMap, Form(f): Form<TrashForm>) -> Result<Response, Problem> {
@@ -137,8 +152,8 @@ pub async fn act(State(app): State<Shared>, me: Signed, headers: HeaderMap, Form
         match (action.as_str(), &object) {
             ("restore", Object::File(id)) => db.set_file_trashed(id, false)?,
             ("restore", Object::Folder(id)) => db.set_folder_trashed(*id, false)?,
-            ("delete", Object::File(id)) => delete_file(db, hub, id)?,
-            ("delete", Object::Folder(id)) => delete_folder(db, hub, *id, 0)?,
+            ("delete", Object::File(id)) => delete_file(&a, id)?,
+            ("delete", Object::Folder(id)) => delete_folder(&a, *id, 0)?,
             _ => return Ok(false),
         }
         let target = match &object {

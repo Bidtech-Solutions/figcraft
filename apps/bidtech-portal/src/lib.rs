@@ -17,4 +17,5 @@ pub mod mcp;
 pub mod oauth;
 pub mod roles;
 pub mod secret;
+pub mod thumbs;
 pub mod web;

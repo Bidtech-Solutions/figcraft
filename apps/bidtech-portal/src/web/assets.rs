@@ -8,6 +8,10 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
 const LOGO: &[u8] = include_bytes!("../../../../assets/app-icon/figcraft-64.png");
+/// The marks of the AI apps people connect (their owners' trademarks; see ATTRIBUTION.md).
+const CLAUDE: &[u8] = include_bytes!("../../assets/apps/claude.svg");
+const CODEX: &[u8] = include_bytes!("../../assets/apps/codex.svg");
+const GEMINI: &[u8] = include_bytes!("../../assets/apps/gemini.svg");
 
 /// A day: the files change only with a new release.
 const CACHE: &str = "public, max-age=86400";
@@ -21,6 +25,31 @@ fn file(bytes: &'static [u8], kind: &'static str) -> Response {
 
 pub async fn logo() -> Response {
     file(LOGO, "image/png")
+}
+
+/// The mark for an app named `client_name`: which AI app it is, by its name (Claude when unknown).
+pub fn app_mark(client_name: &str) -> &'static str {
+    let n = client_name.to_lowercase();
+    if n.contains("codex") || n.contains("openai") || n.contains("chatgpt") {
+        "codex"
+    } else if n.contains("gemini") || n.contains("google") {
+        "gemini"
+    } else {
+        "claude"
+    }
+}
+
+pub async fn app_logo(Path(name): Path<String>) -> Response {
+    let bytes = match name.as_str() {
+        "claude.svg" => CLAUDE,
+        "codex.svg" => CODEX,
+        "gemini.svg" => GEMINI,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let mut r = file(bytes, "image/svg+xml");
+    // Pictures only: an SVG opened on its own runs nothing.
+    r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'"));
+    r
 }
 
 /// The face a font name stands for, as (family, style).

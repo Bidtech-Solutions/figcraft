@@ -137,6 +137,17 @@ CREATE TABLE oauth_tokens (
 CREATE INDEX oauth_tokens_grant ON oauth_tokens (grant_id);
 ALTER TABLE tickets ADD COLUMN grant_id INTEGER REFERENCES oauth_grants(id) ON DELETE CASCADE;
 ",
+    // 3: the files each person opened last (the home page's Recents).
+    r"
+CREATE TABLE recents (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    -- Milliseconds since 1970: two files opened within a second still keep their order.
+    opened INTEGER NOT NULL,
+    PRIMARY KEY (user_id, file_id)
+);
+CREATE INDEX recents_user ON recents (user_id, opened DESC);
+",
 ];
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -641,7 +652,31 @@ impl Db {
         let c = self.c();
         c.execute("DELETE FROM grants WHERE object_kind = 'file' AND object_id = ?1", [id]).map_err(sql)?;
         c.execute("DELETE FROM tickets WHERE file_id = ?1", [id]).map_err(sql)?;
+        c.execute("DELETE FROM recents WHERE file_id = ?1", [id]).map_err(sql)?;
         c.execute("DELETE FROM files WHERE id = ?1", [id]).map_err(sql).map(|_| ())
+    }
+
+    /// `user` opened `file` now (the home page's Recents).
+    pub fn opened(&self, user: i64, file: &str) -> Result<()> {
+        self.c()
+            .execute(
+                "INSERT INTO recents (user_id, file_id, opened) VALUES (?1, ?2, ?3) ON CONFLICT (user_id, file_id) DO UPDATE SET opened = excluded.opened",
+                rusqlite::params![user, file, chrono::Utc::now().timestamp_millis()],
+            )
+            .map_err(sql)
+            .map(|_| ())
+    }
+
+    /// The files `user` opened, latest first, at most `limit` (whether they may still open them is
+    /// the caller's to check).
+    pub fn recents(&self, user: i64, limit: usize) -> Result<Vec<FileRow>> {
+        let c = self.c();
+        let cols = FILE_COLS.split(", ").map(|col| format!("f.{col}")).collect::<Vec<_>>().join(", ");
+        let mut st = c
+            .prepare(&format!("SELECT {cols} FROM recents r JOIN files f ON f.id = r.file_id WHERE r.user_id = ?1 ORDER BY r.opened DESC LIMIT ?2"))
+            .map_err(sql)?;
+        let rows = st.query_map(rusqlite::params![user, i64::try_from(limit).unwrap_or(i64::MAX)], file_row).map_err(sql)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(sql)
     }
 
     /// Folder `id` and the folders holding it, innermost first. Stops at a loop (which

@@ -334,6 +334,11 @@ pub async fn token(State(app): State<Shared>, Form(f): Form<TokenForm>) -> Respo
 
 // ---- connected apps ---------------------------------------------------------------------------
 
+/// An app's mark, by its name (Claude when unknown); decorative, the name is beside it.
+fn badge(name: &str) -> Markup {
+    html! { span.badge { img src={ "/static/apps/" (super::assets::app_mark(name)) ".svg" } alt="" width="22" height="22"; } }
+}
+
 pub async fn apps_page(State(app): State<Shared>, me: Signed) -> Result<Response, Problem> {
     let (db, user) = (app.db.clone(), me.user.id);
     let grants = blocking(move || db.grants_of(user)).await?.map_err(internal)?;
@@ -349,7 +354,7 @@ pub async fn apps_page(State(app): State<Shared>, me: Signed) -> Result<Response
                 tbody {
                     @for g in &grants {
                         tr {
-                            td { (g.client_name) }
+                            td { div.appname { (badge(&g.client_name)) span { (g.client_name) } } }
                             td.muted { (pages::date(g.created)) }
                             td.muted { (g.last_used.map(pages::date).unwrap_or_default()) }
                             td {

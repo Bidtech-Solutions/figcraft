@@ -43,6 +43,8 @@ pub struct App {
     pub registrations: Limiter,
     /// Agents' MCP sessions.
     pub mcp: crate::mcp::Sessions,
+    /// Pictures of files for the home page.
+    pub thumbs: crate::thumbs::Thumbs,
 }
 
 pub type Shared = Arc<App>;
@@ -53,6 +55,7 @@ impl App {
             Some(p) => Some(ProxyRange::parse(p).ok_or("PORTAL_TRUSTED_PROXY must be an address or a range like 172.16.0.0/12")?),
             None => None,
         };
+        let thumbs = crate::thumbs::Thumbs::new(&cfg.data);
         // Ten wrong passwords per email, fifty per address, in 15 minutes.
         Ok(App {
             cfg,
@@ -64,6 +67,7 @@ impl App {
             // Thirty registrations per address an hour (one per connection an app makes).
             registrations: Limiter::new(3600, 30, 30),
             mcp: crate::mcp::Sessions::default(),
+            thumbs,
         })
     }
 
@@ -94,7 +98,9 @@ pub fn router(app: Shared) -> Router {
         .route("/files", post(files::new_file))
         .route("/files/import", post(files::import).layer(DefaultBodyLimit::max(max_upload)))
         .route("/api/files", post(files::upload).layer(DefaultBodyLimit::max(max_upload)))
+        .route("/thumb/{file}", get(files::thumb))
         .route("/static/logo.png", get(assets::logo))
+        .route("/static/apps/{name}", get(assets::app_logo))
         .route("/static/fonts/{name}", get(assets::font))
         .route("/search", get(files::search))
         .route("/file/{id}/share", get(manage::file_page).post(manage::file_act))

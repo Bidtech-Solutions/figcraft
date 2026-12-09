@@ -59,6 +59,7 @@ pub async fn page(State(app): State<Shared>, me: Signed, Query(q): Query<FileQue
         let Some(row) = a.db.file(&f)? else { return Ok(None) };
         // A ticket for this tab only, valid while the sign-in lasts.
         let ticket = a.db.create_ticket(&f, user, link, Some(&session), TicketKind::Web, ttl)?;
+        a.db.opened(user, &f)?;
         // Where a document made in this page goes: beside this file when this person may add
         // there, else to their top level.
         let folder = match row.folder {

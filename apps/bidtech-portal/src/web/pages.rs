@@ -19,11 +19,11 @@ const STYLE: &str = r#"
 :root { color-scheme: light dark;
   --bg: #ffffff; --panel: #ffffff; --canvas: #f5f5f5; --line: #e6e6e6; --line-strong: #d9d9d9; --fg: #1e1e1e; --muted: #6e6e6e;
   --hover: #f5f5f5; --field: #f5f5f5; --field-line: #848484; --brand: #02da96; --brand-hover: #00ad78; --on-brand: #07352a;
-  --link: #007a56; --selected: #e0fbf1; --bad: #c5221f; --tabbar: #e8e8e8; --tab: #ffffff; --focus: #007a56; }
+  --link: #007a56; --selected: #e0fbf1; --bad: #c5221f; --tabbar: #e8e8e8; --tab: #ffffff; --focus: #007a56; --danger: #c5221f; --on-danger: #ffffff; }
 @media (prefers-color-scheme: dark) { :root {
   --bg: #2c2c2c; --panel: #2c2c2c; --canvas: #1e1e1e; --line: #444444; --line-strong: #555555; --fg: #ffffff; --muted: #d0d0d0;
   --hover: #383838; --field: #383838; --field-line: #888888; --brand: #02da96; --brand-hover: #52e9b7; --on-brand: #07352a;
-  --link: #52e9b7; --selected: #164236; --bad: #ff8a70; --tabbar: #1e1e1e; --tab: #2c2c2c; --focus: #02da96; } }
+  --link: #52e9b7; --selected: #164236; --bad: #ff8a70; --tabbar: #1e1e1e; --tab: #2c2c2c; --focus: #02da96; --danger: #ff8a70; --on-danger: #1e1e1e; } }
 * { box-sizing: border-box; }
 body { margin: 0; font: 13px/1.5 "FigCraft Inter", Inter, system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--fg); }
 a { color: var(--link); }
@@ -74,8 +74,9 @@ th { color: var(--muted); font-weight: 600; }
 .crumbs { margin: 0 0 6px; color: var(--muted); }
 code.link { word-break: break-all; user-select: all; }
 
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; margin: 0 0 32px; align-items: start; }
-.cards form { margin: 0; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; margin: 0 0 32px; align-items: stretch; }
+.cards form, .cards details { margin: 0; height: 100%; position: relative; }
+.card, .cards summary { height: 100%; }
 .card, .cards summary { width: 100%; display: flex; gap: 14px; align-items: center; padding: 18px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--panel); color: var(--fg); font: inherit; text-align: left; cursor: pointer; list-style: none; }
 .cards summary::-webkit-details-marker { display: none; }
@@ -84,14 +85,35 @@ code.link { word-break: break-all; user-select: all; }
 .card strong, .cards summary strong { display: block; font-size: 14px; font-weight: 600; }
 .card .sub, .cards summary .sub { display: block; color: var(--muted); font-weight: 400; }
 .cards details[open] summary { border-radius: 8px 8px 0 0; }
-.cards details .more { border: 1px solid var(--line); border-top: 0; border-radius: 0 0 8px 8px; padding: 4px 18px 16px; background: var(--panel); }
+.cards details .more { position: absolute; left: 0; right: 0; top: 100%; z-index: 5; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 8px 8px; padding: 4px 18px 16px; background: var(--panel); box-shadow: 0 12px 24px rgb(0 0 0 / .25); }
 .cards details .more input[type=text] { min-width: 0; width: 100%; }
 
 .items { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
 .item { position: relative; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); }
 .item:hover { border-color: var(--line-strong); }
-.item .thumb { aspect-ratio: 16 / 10; background: var(--canvas); display: grid; place-items: center; color: var(--muted); border-bottom: 1px solid var(--line); }
+.item .thumb { position: relative; aspect-ratio: 16 / 10; background: var(--canvas); display: grid; place-items: center; color: var(--muted); border-bottom: 1px solid var(--line); }
 .item .thumb svg.i { width: 36px; height: 36px; stroke-width: 1.2; }
+.item .thumb > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; padding: 10px; }
+.item.folder .thumb { display: block; padding: 16px 14px 12px; background: color-mix(in srgb, var(--brand) 12%, var(--canvas)); }
+.item.folder .thumb::before { content: ""; position: absolute; top: 0; left: 14px; width: 64px; height: 7px; border-radius: 0 0 6px 6px; background: var(--brand); }
+.item.folder .thumb.empty { display: grid; place-items: center; }
+.item.folder .stack { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 8px; height: 100%; }
+.item.folder .stack span { position: relative; overflow: hidden; display: grid; place-items: center; background: var(--canvas); border: 1px solid var(--line); border-radius: 6px; color: var(--muted); }
+.item.folder .stack svg.i { width: 20px; height: 20px; }
+.item.folder .stack img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; padding: 4px; }
+.item .meta .kind { color: var(--link); flex: none; margin-top: 1px; }
+.item .meta .kind svg.i { width: 16px; height: 16px; }
+.acts { display: flex; gap: 2px; position: relative; z-index: 1; flex: none; }
+.iconbtn { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; }
+.iconbtn:hover { background: var(--hover); border-color: transparent; color: var(--fg); }
+[popover].ask { margin: auto; width: min(420px, 90vw); padding: 20px 24px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--fg); box-shadow: 0 16px 48px rgb(0 0 0 / .35); }
+[popover].ask::backdrop { background: rgb(0 0 0 / .45); }
+[popover].ask h2 { margin: 0 0 6px; font-size: 16px; }
+[popover].ask .row { justify-content: flex-end; margin-top: 18px; }
+button.danger { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
+button.danger:hover { background: var(--danger); border-color: var(--danger); filter: brightness(1.08); }
+.badge { width: 32px; height: 32px; border-radius: 8px; display: inline-grid; place-items: center; background: #ffffff; border: 1px solid var(--line); flex: none; }
+.appname { display: flex; gap: 10px; align-items: center; }
 .item .meta { padding: 10px 12px; display: flex; gap: 8px; align-items: start; }
 .item .meta div { flex: 1; min-width: 0; }
 .item a.name { color: var(--fg); font-weight: 600; text-decoration: none; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -136,6 +158,40 @@ pub fn icon(name: &str) -> Markup {
         _ => "",
     };
     html! { (PreEscaped(format!(r#"<svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false">{paths}</svg>"#))) }
+}
+
+/// A question asked before something that can't be taken back ([`confirm`]).
+pub struct Ask<'a> {
+    /// The dialog's id (unique on the page).
+    pub id: &'a str,
+    pub question: &'a str,
+    pub detail: &'a str,
+    /// Where the confirm button posts.
+    pub action: &'a str,
+    /// The confirm button's text.
+    pub yes: &'a str,
+}
+
+/// A control that asks first: `opener` (a `button` with `popovertarget` = `ask.id`) opens a dialog
+/// with the question; its confirm button posts `fields` to `ask.action`. The dialog is the
+/// browser's popover (no scripts): Esc or a click outside closes it, and the keyboard starts on
+/// Cancel.
+pub fn confirm(lang: Lang, ask: &Ask<'_>, opener: Markup, fields: Markup) -> Markup {
+    let title = format!("{}-t", ask.id);
+    html! {
+        (opener)
+        div.ask popover="auto" id=(ask.id) role="dialog" aria-labelledby=(title) {
+            h2 id=(title) { (ask.question) }
+            p.muted { (ask.detail) }
+            form method="post" action=(ask.action) {
+                (fields)
+                div.row {
+                    button.quiet type="button" popovertarget=(ask.id) popovertargetaction="hide" autofocus { (lang.t("Cancel")) }
+                    button.danger type="submit" { (ask.yes) }
+                }
+            }
+        }
+    }
 }
 
 /// FigCraft's mark and wordmark, linking home.

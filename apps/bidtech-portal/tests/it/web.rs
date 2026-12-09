@@ -33,6 +33,7 @@ pub fn web() -> Web {
     let cfg = PortalConfig::from_env(|k| match k {
         "PORTAL_PUBLIC_URL" => Some(SITE.into()),
         "PORTAL_SITE" => Some(site_path.clone()),
+        "PORTAL_DATA" => Some(format!("{site_path}/data")),
         _ => None,
     })
     .unwrap();

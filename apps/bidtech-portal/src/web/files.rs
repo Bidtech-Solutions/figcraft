@@ -18,48 +18,172 @@ use crate::db::{FileRow, Folder};
 use crate::i18n::Lang;
 use crate::roles::{Object, Role, Subject};
 
-/// Folders and files as cards; the whole card opens it.
-fn listing_cards(lang: Lang, l: &Listing) -> Markup {
+/// What a folder's card shows of what is inside: how many folders and files someone may open, and
+/// the first few files.
+#[derive(Default)]
+struct Peek {
+    folders: usize,
+    files: usize,
+    first: Vec<String>,
+}
+
+fn peek(db: &crate::db::Db, user: i64, folder: i64) -> Result<Peek, String> {
+    Ok(match browse::inside(db, user, folder)? {
+        Some(i) => Peek {
+            folders: i.listing.folders.len(),
+            files: i.listing.files.len(),
+            first: i.listing.files.iter().take(4).map(|(f, _)| f.id.clone()).collect(),
+        },
+        None => Peek::default(),
+    })
+}
+
+/// `n` things: `one` for one, `many` (with `{}`) for any other number.
+fn count(lang: Lang, n: usize, one: &'static str, many: &'static str) -> String {
+    if n == 1 { lang.t(one).to_string() } else { lang.f(many, &n.to_string()) }
+}
+
+/// Share and Move to trash for something its owner sees; the trash asks first.
+fn owner_actions(lang: Lang, token: &str, kind: &str, id: &str, name: &str) -> Markup {
+    let ask_id = format!("trash-{kind}-{id}");
+    let action = format!("/{kind}/{id}/share");
+    let ask = pages::Ask {
+        id: &ask_id,
+        question: &lang.f("Move {} to the trash?", name),
+        detail: lang.t("You can restore it from the trash."),
+        action: &action,
+        yes: lang.t("Move to trash"),
+    };
     html! {
-        @if l.folders.is_empty() && l.files.is_empty() {
-            p.muted { (lang.t("Nothing here yet.")) }
-        } @else {
-            ul.items role="list" {
-                @for (f, role) in &l.folders { (folder_card(lang, f, *role)) }
-                @for (f, role) in &l.files { (file_card(lang, f, *role)) }
-            }
+        div.acts {
+            a.iconbtn href=(action) aria-label=(lang.f("Share {}", name)) title=(lang.t("Share")) { (icon("share")) }
+            (pages::confirm(
+                lang,
+                &ask,
+                html! { button.iconbtn type="button" popovertarget=(ask_id) aria-label=(lang.f("Move {} to trash", name)) title=(lang.t("Move to trash")) { (icon("trash")) } },
+                html! { (csrf(token)) input type="hidden" name="action" value="trash"; },
+            ))
         }
     }
 }
 
-fn folder_card(lang: Lang, f: &Folder, role: Role) -> Markup {
+fn folder_card(lang: Lang, token: &str, f: &Folder, role: Role, p: &Peek) -> Markup {
+    let contents = match (p.folders, p.files) {
+        (0, 0) => lang.t("Empty folder").to_string(),
+        (0, n) => count(lang, n, "1 file", "{} files"),
+        (d, 0) => count(lang, d, "1 folder", "{} folders"),
+        (d, n) => format!("{} · {}", count(lang, n, "1 file", "{} files"), count(lang, d, "1 folder", "{} folders")),
+    };
     html! {
-        li.item {
-            div.thumb { (icon("folder")) }
+        li.item.folder {
+            @if p.first.is_empty() {
+                div.thumb.empty { (icon("folder")) }
+            } @else {
+                div.thumb {
+                    div.stack {
+                        @for id in &p.first { span { (icon("file")) img src={ "/thumb/" (id) } alt="" loading="lazy"; } }
+                        @for _ in p.first.len()..4 { span {} }
+                    }
+                }
+            }
             div.meta {
+                span.kind { (icon("folder")) }
                 div {
                     a.name href={ "/folder/" (f.id) } { (f.name) }
-                    span.sub { (lang.t("Folder")) " · " (pages::role_name(lang, role)) }
+                    span.sub { (contents) " · " (pages::role_name(lang, role)) }
                 }
-                @if role.can_manage() { a.act href={ "/folder/" (f.id) "/share" } aria-label=(lang.f("Share {}", &f.name)) { (lang.t("Share")) } }
+                @if role.can_manage() { (owner_actions(lang, token, "folder", &f.id.to_string(), &f.name)) }
             }
         }
     }
 }
 
-fn file_card(lang: Lang, f: &FileRow, role: Role) -> Markup {
+fn file_card(lang: Lang, token: &str, f: &FileRow, role: Role) -> Markup {
     html! {
-        li.item {
-            div.thumb { (icon("file")) }
+        li.item.project {
+            div.thumb { (icon("file")) img src={ "/thumb/" (f.id) } alt="" loading="lazy"; }
             div.meta {
                 div {
                     a.name href={ "/app/?file=" (f.id) } { (f.name) }
                     span.sub { (pages::role_name(lang, role)) " · " (pages::date(f.created)) }
                 }
-                @if role.can_manage() { a.act href={ "/file/" (f.id) "/share" } aria-label=(lang.f("Share {}", &f.name)) { (lang.t("Share")) } }
+                @if role.can_manage() { (owner_actions(lang, token, "file", &f.id, &f.name)) }
             }
         }
     }
+}
+
+/// A listing as the pages show it: folders with what they hold, and files.
+struct Shown {
+    folders: Vec<(Folder, Role, Peek)>,
+    files: Vec<(FileRow, Role)>,
+}
+
+/// Folders, then files, each under its heading when there are any.
+fn sections(lang: Lang, token: &str, shown: &Shown) -> Markup {
+    let (folders, files) = (&shown.folders, &shown.files);
+    html! {
+        @if folders.is_empty() && files.is_empty() {
+            p.muted { (lang.t("Nothing here yet.")) }
+        }
+        @if !folders.is_empty() {
+            h2 { (lang.t("Folders")) }
+            ul.items role="list" { @for (f, role, p) in folders { (folder_card(lang, token, f, *role, p)) } }
+        }
+        @if !files.is_empty() {
+            h2 { (lang.t("Files")) }
+            ul.items role="list" { @for (f, role) in files { (file_card(lang, token, f, *role)) } }
+        }
+    }
+}
+
+/// `l`'s folders with what each holds, for [`sections`].
+fn with_peeks(db: &crate::db::Db, user: i64, l: Listing) -> Result<Shown, String> {
+    let mut folders = Vec::with_capacity(l.folders.len());
+    for (f, r) in l.folders {
+        let p = peek(db, user, f.id)?;
+        folders.push((f, r, p));
+    }
+    Ok(Shown { folders, files: l.files })
+}
+
+/// The files `user` opened last and may still open, at most `limit`.
+fn recent(db: &crate::db::Db, user: i64, limit: usize) -> Result<Vec<(FileRow, Role)>, String> {
+    let mut out = Vec::new();
+    for f in db.recents(user, limit * 3)? {
+        if out.len() >= limit {
+            break;
+        }
+        if let Some((r, _)) = browse::open_role(db, user, &f.id)? {
+            out.push((f, r));
+        }
+    }
+    Ok(out)
+}
+
+/// A transparent pixel: a file with no picture shows the icon under it.
+const NO_PICTURE: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65,
+    84, 120, 156, 99, 96, 96, 96, 96, 0, 0, 0, 5, 0, 1, 165, 246, 69, 64, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+/// `GET /thumb/{file}`: the file's picture for someone who may open it ([`crate::thumbs`]); a
+/// transparent pixel when there is none (yet), so the card's icon shows.
+pub async fn thumb(State(app): State<Shared>, me: Signed, Path(file): Path<String>) -> Response {
+    let (a, user) = (app.clone(), me.user.id);
+    let png = blocking(move || a.thumbs.png(&a, user, &file)).await;
+    let (bytes, cache) = match png {
+        Ok(Ok(Some(png))) => (png, "private, max-age=60"),
+        Ok(Err(e)) => {
+            log::warn!("thumbnail: {e}");
+            (NO_PICTURE.to_vec(), "no-store")
+        }
+        _ => (NO_PICTURE.to_vec(), "private, max-age=30"),
+    };
+    let mut r = bytes.into_response();
+    r.headers_mut().insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("image/png"));
+    r.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static(cache));
+    r
 }
 
 /// The cards that add to `folder` (None: your top level): a new design or board straight away, a
@@ -110,17 +234,24 @@ fn add_cards(lang: Lang, token: &str, folder: Option<i64>) -> Markup {
 
 pub async fn home(State(app): State<Shared>, me: Signed) -> Result<Response, Problem> {
     let (db, user) = (app.db.clone(), me.user.id);
-    let (mine, shared) =
-        blocking(move || -> Result<_, String> { Ok((browse::top(&db, user)?, browse::shared_by_link(&db, user)?)) }).await?.map_err(internal)?;
+    let (recents, mine, shared) = blocking(move || -> Result<_, String> {
+        Ok((recent(&db, user, 8)?, with_peeks(&db, user, browse::top(&db, user)?)?, browse::shared_by_link(&db, user)?))
+    })
+    .await?
+    .map_err(internal)?;
     let lang = me.lang;
+    let token = me.csrf.as_str();
     let body = html! {
         h1 { (lang.t("My files")) }
-        (add_cards(lang, &me.csrf, None))
-        h2 { (lang.t("Folders and files")) }
-        (listing_cards(lang, &mine))
+        (add_cards(lang, token, None))
+        @if !recents.is_empty() {
+            h2 { (lang.t("Recents")) }
+            ul.items role="list" { @for (f, role) in &recents { (file_card(lang, token, f, *role)) } }
+        }
+        (sections(lang, token, &mine))
         @if !shared.is_empty() {
             h2 { (lang.t("Shared with me")) }
-            (listing_cards(lang, &Listing { folders: Vec::new(), files: shared }))
+            ul.items role="list" { @for (f, role) in &shared { (file_card(lang, token, f, *role)) } }
         }
     };
     let mut r = page(lang, lang.t("My files"), Some((&me.user.name, &me.csrf, me.user.admin)), body).into_response();
@@ -130,9 +261,15 @@ pub async fn home(State(app): State<Shared>, me: Signed) -> Result<Response, Pro
 
 pub async fn folder(State(app): State<Shared>, me: Signed, Path(id): Path<i64>) -> Result<Response, Problem> {
     let (db, user) = (app.db.clone(), me.user.id);
-    let found = blocking(move || browse::inside(&db, user, id)).await?.map_err(internal)?;
+    let found = blocking(move || -> Result<_, String> {
+        let Some(i) = browse::inside(&db, user, id)? else { return Ok(None) };
+        let (folder, role, above) = (i.folder, i.role, i.above);
+        Ok(Some((folder, role, above, with_peeks(&db, user, i.listing)?)))
+    })
+    .await?
+    .map_err(internal)?;
     let lang = me.lang;
-    let Some(browse::Inside { folder, role, above, listing: l }) = found else { return Err(Problem::not_found(lang)) };
+    let Some((folder, role, above, shown)) = found else { return Err(Problem::not_found(lang)) };
     let body = html! {
         nav.crumbs aria-label=(lang.t("Folder")) {
             a href="/" { (lang.t("My files")) }
@@ -142,8 +279,7 @@ pub async fn folder(State(app): State<Shared>, me: Signed, Path(id): Path<i64>) 
         h1 { (folder.name) }
         @if role.can_manage() { p { a href={ "/folder/" (folder.id) "/share" } { (lang.t("Share, rename, move or trash this folder")) } } }
         @if role.can_edit() { (add_cards(lang, &me.csrf, Some(folder.id))) }
-        h2 { (lang.t("Folders and files")) }
-        (listing_cards(lang, &l))
+        (sections(lang, &me.csrf, &shown))
     };
     let mut r = page(lang, &folder.name, Some((&me.user.name, &me.csrf, me.user.admin)), body).into_response();
     no_store(r.headers_mut());
@@ -197,14 +333,14 @@ pub async fn search(State(app): State<Shared>, me: Signed, Query(sq): Query<Sear
         None
     } else {
         let (db, user, q) = (app.db.clone(), me.user.id, q.clone());
-        Some(blocking(move || find_named(&db, user, &q, 200)).await?.map_err(internal)?)
+        Some(blocking(move || find_named(&db, user, &q, 200).and_then(|l| with_peeks(&db, user, l))).await?.map_err(internal)?)
     };
     let body = html! {
         h1 { (lang.t("Search")) }
         (search_form(lang, &q))
-        @if let Some(l) = &found {
+        @if let Some(shown) = &found {
             p role="status" { (lang.f("Results for \"{}\"", &q)) }
-            (listing_cards(lang, l))
+            (sections(lang, &me.csrf, shown))
         }
     };
     let mut r = page(lang, lang.t("Search"), Some((&me.user.name, &me.csrf, me.user.admin)), body).into_response();
