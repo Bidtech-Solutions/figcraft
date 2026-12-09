@@ -17,7 +17,7 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 
 ## Sedang dikerjakan
 
-Fase 0, 1 dan 2 selesai secara lokal. Berikutnya Fase 3: OAuth (discovery, DCR, PKCE, refresh), `/mcp` Streamable HTTP, worker per (user, client, file) dengan tiket Mcp, allowlist perintah (termasuk di dalam `command.batch`).
+Fase 0, 1 dan 2 selesai secara lokal. Kode dan test Rust Fase 3 selesai (`c07964234`). Berikutnya: image `p3a`, deploy lokal, cek discovery dan `/mcp` lewat Traefik, coba Claude Code ke endpoint lokal, README.
 
 ## Selesai
 
@@ -36,7 +36,9 @@ Fase 0, 1 dan 2 selesai secara lokal. Berikutnya Fase 3: OAuth (discovery, DCR, 
 | Tes Playwright `tests/e2e-bidtech/` (bukan kode aplikasi) | `8c3d578a9` |
 | Catatan hasil Fase 1 | `3e273d0cb` |
 | Portal Fase 2: halaman bagikan file/folder, link share, pindah, trash, cari, tim, log audit | `84414da55` |
-| Playwright Fase 2 (viewer, pencabutan), README | (commit berikutnya) |
+| Playwright Fase 2 (viewer, pencabutan), README | `7ef34d32c` |
+| Catatan hasil Fase 2 | `74a0dfc9e` |
+| Portal Fase 3: OAuth, `/mcp`, worker MCP per sesi, allowlist perintah, halaman Aplikasi terhubung | `c07964234` |
 
 ## Tersisa (urutan kerja)
 
@@ -66,13 +68,17 @@ Fase 2
 - [x] Playwright lengkap
 
 Fase 3
-- [ ] OAuth (discovery, registrasi client, PKCE, refresh), `/mcp`, worker per user/file, allowlist perintah
-- [ ] Tes OAuth, isolasi user, `batch` terlarang, edit live; Claude Code ke endpoint lokal
+- [x] OAuth (discovery, registrasi client, PKCE, refresh), `/mcp`, worker per sesi MCP, allowlist perintah
+- [x] Tes Rust: OAuth, isolasi user, `batch` terlarang, edit live, putus aplikasi
+- [ ] Image `p3a`, deploy lokal, discovery dan `/mcp` lewat Traefik
+- [ ] Claude Code ke endpoint lokal (bila memungkinkan)
+- [ ] README (connector, IP allowlist untuk claude.ai)
 
 ## Hasil tes
 
 | Tanggal | Apa | Hasil |
 |---|---|---|
+| 2026-12-09 | `bidtech-portal` Fase 3: fmt, clippy `--all-targets -D warnings`, test; `cargo xtask layers` | lulus; 22 unit (5 baru: PKCE, redirect, allowlist), 27 integration (4 baru di `mcp_remote.rs`: discovery + DCR + PKCE + refresh berotasi + refresh lama ditolak; `/mcp` 401 tanpa token dengan `WWW-Authenticate`; agen Ada tidak bisa membuka file Bob; perintah terlarang ditolak langsung dan di dalam `batch`; persegi dari agen muncul live di editor Ada, lalu Putuskan di Aplikasi terhubung mengeluarkan agen dan token jadi 401). Uji mutasi: tanpa cek di dalam batch, tes batch gagal; tanpa `reconcile` dan `end_grant` saat memutus, tes edit-live gagal |
 | 2026-12-09 | `bidtech-portal` Fase 2: fmt, clippy `--all-targets -D warnings`, test; `cargo xtask layers` | lulus; 17 unit, 23 integration (6 baru di `sharing.rs`: berbagi dan mencabut dari halaman, link share sampai dicabut, pindah mengubah akses lewat folder, trash/restore/hapus permanen, anggota tim, cari). Uji mutasi: tanpa `reconcile` di halaman bagikan, 4 tes gagal |
 | 2026-12-09 | Playwright dengan image `p2a` | lulus 6/6: tambahan "viewer tidak bisa edit, dan mencabut aksesnya memutus editor yang terbuka" (edit viewer ditolak, edit pemilik tetap sampai, setelah Hapus editor viewer tidak lagi live dan halaman file 404) |
 | 2026-12-09 | clippy figcraft-web target wasm32 | gagal di crate upstream `figcraft-text` (2 kode mati: `embedded.rs:17`, `fontdb.rs:1291`) tanpa craft-fonts; bukan dari perubahan ini (crate itu tidak disentuh). `cargo xtask wasm` lulus |
@@ -113,6 +119,11 @@ Fase 3
 - **Pemindah tetap pemilik**: memindahkan file/folder memberi pemindah grant Owner eksplisit bila aksesnya dari folder lama. Akses dari folder yang ditinggalkan hilang (seperti Figma).
 - **Link share hanya untuk file**, peran maksimal Editor, token ditampilkan sekali (disimpan hash).
 - **Hapus permanen folder** menghapus seluruh isinya, termasuk dari store hub. Isi tempat sampah tidak dihapus otomatis.
+- **OAuth hanya dengan registrasi dinamis (DCR)**, bukan Client ID Metadata Document. Alasan: claude.ai dan Claude Code mendukung DCR; CIMD butuh mengambil URL dari luar dan menambah permukaan serangan. Client hanya publik (tanpa secret) dengan PKCE S256; redirect harus HTTPS, atau HTTP ke loopback (port bebas, untuk Claude Code). Registrasi dibatasi 30 per jam per alamat.
+- **Refresh token berotasi**; refresh dari client lain mencabut seluruh grant. Token akses 1 jam, refresh 30 hari, kode 10 menit; semua disimpan hash.
+- **Satu thread worker per sesi MCP** (bukan per file): sesi engine headless yang join ke hub dengan tiket Mcp 12 jam milik orang itu, jadi agen punya hak orang itu saja dan editnya live sebagai "Nama klien (Nama orang)". Maks 4 sesi per orang, 32 total, mati setelah 30 menit diam.
+- **Allowlist perintah** (namespace desain plus beberapa perintah persis), dicek rekursif di setiap langkah `command.batch` (maks 8 tingkat). Tool berbasis path file dan kontrol UI dimatikan; `Roots::none()`.
+- **`/mcp` hanya JSON** (Streamable HTTP tanpa SSE): GET 405. Cukup untuk alat request/response; notifikasi server tidak dikirim.
 - **Tes Playwright di `tests/e2e-bidtech/` (TypeScript)**: bukan kode aplikasi, jadi aturan 11 (Rust saja) tidak dilanggar untuk aplikasi; dijalankan di image Playwright, tanpa Node di komputer ini. Lisensi paket: Apache-2.0 dan MIT.
 
 ## Masalah
