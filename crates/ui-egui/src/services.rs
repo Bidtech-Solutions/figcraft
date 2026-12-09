@@ -146,6 +146,13 @@ pub trait Services {
     /// Ask for them (the browser asks the person): they join the font list by name, each read when
     /// text uses it.
     fn ask_for_local_fonts(&mut self) {}
+    /// The page hosting the app shares the file with people itself (a portal's own Share
+    /// dialog): the Share button opens that instead of its popover.
+    fn shares_people(&self) -> bool {
+        false
+    }
+    /// Open the host's Share dialog ([`shares_people`](Self::shares_people)).
+    fn share_people(&mut self) {}
 }
 
 /// How handing a document's own file over went ([`Services::deliver_document`]).

@@ -166,7 +166,13 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
     let sresp = ui.interact(share, ui.scope_id().with("share"), Sense::click()).tip(tr("Share: live session, export"));
     ui.painter().rect_filled(share, CornerRadius::same(6), if sresp.hovered() { t.accent_hover } else { t.accent });
     ui.painter().galley(share.center() - label.size() / 2.0, label, t.accent_on);
-    crate::live::share_popover(app, &sresp);
+    if app.services.shares_people() {
+        if sresp.clicked() {
+            app.services.share_people();
+        }
+    } else {
+        crate::live::share_popover(app, &sresp);
+    }
     // Play presents; its chevron opens the play menu (present, or preview in a pane).
     let play = Rect::from_min_size(pos2(share.min.x - 50.0, top.center().y - 14.0), vec2(42.0, 28.0));
     let (tri_r, chev_r) =
