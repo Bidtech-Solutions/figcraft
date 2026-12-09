@@ -24,11 +24,11 @@ Fase 0 sampai 3 selesai secara lokal (2026-12-09). Semua commit hanya di `main` 
 2. New design file di home editor membuat dokumen hanya di tab browser; Ctrl+S men-download; daftar file editor tidak ada di portal; file "muncul lalu hilang" (fitur pemulihan browser membuka salinan dari halaman sebelumnya).
 
 Keputusan operator: **portal bergaya FigCraft** (bukan home egui). Langkah:
-- [ ] Kerangka halaman portal bergaya home FigCraft (bilah atas, sidebar, token warna tema FigCraft terang/gelap, font Inter dan Archivo dari craft-fonts yang sudah tertanam, logo aplikasi), berlaku untuk semua halaman
-- [ ] Home: kartu New design file, New board, New folder, Import; file dan folder sebagai kartu; Share per kartu
-- [ ] Endpoint unggah dokumen dari editor (`POST /api/files`, sesi + CSRF + Origin) dan meta tag di halaman editor
-- [ ] figcraft-web mode portal: Home/tutup tab kembali ke portal; dokumen baru (New, Open, template, tab +) diunggah ke portal lalu dibuka dari sana; Ctrl+S menunggu konfirmasi server (tanpa download); pemulihan browser dimatikan
-- [ ] Test Rust, Playwright diperbarui dan ditambah (Home kembali ke portal, file baru dari editor muncul di portal, Ctrl+S tanpa download), build dan cek di stack lokal
+- [x] Kerangka halaman portal bergaya home FigCraft (bilah atas, sidebar, token warna tema FigCraft terang/gelap, font Inter dari craft-fonts yang sudah tertanam, logo aplikasi), berlaku untuk semua halaman
+- [x] Home: kartu New design file, New board, New folder, Import; file dan folder sebagai kartu; Share per kartu
+- [x] Endpoint unggah dokumen dari editor (`POST /api/files`, sesi + CSRF + Origin) dan meta tag di halaman editor
+- [x] figcraft-web mode portal: Home/tutup tab kembali ke portal; dokumen baru (New, Open, template, tab +) diunggah ke portal lalu dibuka dari sana; Ctrl+S menunggu konfirmasi server (tanpa download); pemulihan browser dimatikan
+- [x] Test Rust, Playwright diperbarui dan ditambah, build dan cek di stack lokal (`p3c` sedang jalan di stack lokal untuk dicoba operator)
 
 ## Selesai
 
@@ -53,7 +53,11 @@ Keputusan operator: **portal bergaya FigCraft** (bukan home egui). Langkah:
 | Catatan kode dan hasil test Fase 3 | `1b81eec3a` |
 | Test: agen tidak bisa menulis file di server (export dengan path ditolak) | `f518b0678` |
 | Playwright MCP lewat Traefik, `run.sh` memetakan `figcraft.localhost` untuk request Node, README bagian Claude | `64bd4d801` |
-| Catatan akhir (berkas ini) | commit terakhir |
+| Catatan akhir Fase 3 | `650aef583`, `5d56b8d54` |
+| Rencana Fase 3b (satu home) | `5696f000e` |
+| Portal bergaya FigCraft, board baru, unggahan dari editor (`/api/files`) | `e1d9c7786` |
+| figcraft-web: halaman portal hanya memegang file portalnya | `3631ea30f` |
+| Playwright editor, sidebar, build lokal dengan craft-fonts, README | `3e568deec` |
 
 ## Tersisa (urutan kerja)
 
@@ -93,6 +97,10 @@ Fase 3
 
 | Tanggal | Apa | Hasil |
 |---|---|---|
+| 2026-12-09 | Fase 3b, `bidtech-portal`: fmt, clippy `--all-targets -D warnings`, test; `cargo xtask layers` | lulus; 22 unit, 29 integration (2 baru di `home.rs`: dokumen dari editor menjadi file di folder yang benar, ditolak tanpa token CSRF, ditolak di folder yang hanya boleh dilihat, isi bukan FigCraft ditolak; New board membuat board) |
+| 2026-12-09 | Fase 3b, `figcraft-web`: fmt, clippy native `--all-targets -D warnings`, clippy target wasm32 (tanpa temuan di crate ini), test | lulus; 57 test (4 baru untuk `Guard`: file portal tidak pernah dikirim sebagai file baru walau sesinya berakhir, dokumen baru dikirim satu per satu dan sekali, Home baru setelah file bergabung, alamat home hanya di situs ini) |
+| 2026-12-09 | Playwright dengan `p3b` lalu `p3c` | lulus 8/8 dua kali, termasuk `editor.spec.ts` baru: Ctrl+S tidak men-download, `file.new` di editor menjadi file portal lalu halaman membukanya, menutup file kembali ke home portal. Tes lama disesuaikan dengan kartu home baru (nama file diberikan lewat halaman Bagikan) |
+| 2026-12-09 | Tampilan (screenshot Playwright, tema gelap dan terang, halaman login) | diperiksa; dua cacat diperbaiki di `p3c` (kolom cari melebar keluar sidebar; Account dan Connected apps terdorong keluar layar) |
 | 2026-12-09 | Claude Code 2.1.337 (`claude mcp add --transport http` ke `https://figcraft.localhost/mcp`, scope local di folder scratch, TLS check dimatikan hanya untuk perintah itu karena sertifikat lokal self-signed) | sebagian: `claude mcp list` membaca 401 dan menampilkan "Needs authentication" (perilaku yang benar sebelum login). Login OAuth butuh orang di browser (`/mcp` di sesi interaktif), tidak dijalankan. Registrasi dihapus lagi |
 | 2026-12-09 | Playwright dengan image `p3a` | lulus 7/7: tambahan `mcp.spec.ts` lewat Traefik (401 dengan alamat metadata, discovery, registrasi, login dan persetujuan di browser, PKCE, kode hanya sekali, refresh berotasi dan refresh lama 400, sesi MCP, `list_files`/`open_file`, persegi dari agen muncul di editor yang terbuka dengan nama "Claude Code … (Administrator)", batch terlarang ditolak, Putuskan mengeluarkan agen dan token jadi 401). Percobaan pertama gagal karena tes: `page.route` tidak menangkap redirect; diganti `waitForRequest` |
 | 2026-12-09 | Lewat Traefik dengan `p3a` (curl) | lulus: kedua dokumen `.well-known` benar; `POST /mcp` tanpa token 401 dengan `WWW-Authenticate` berisi `resource_metadata`; `Origin` situs lain 403 |
@@ -150,6 +158,9 @@ Fase 3
 - **`/mcp` hanya JSON** (Streamable HTTP tanpa SSE): GET 405. Cukup untuk alat request/response; notifikasi server tidak dikirim.
 - **Sesi MCP hanya di memori**: setelah portal restart atau deploy, sesi MCP hilang (Claude mendapat 404 dan memulai `initialize` lagi sesuai spesifikasi); token dan aplikasi terhubung tetap ada di database.
 - **`export` agen mengembalikan hasil di balasan**, tidak menulis file di server; link unduh export (rencana) belum dibuat.
+- **Satu home = portal bergaya FigCraft** (keputusan operator). Warna dari token tema FigCraft; teks galat dan tepi kolom isian memakai warna sendiri yang memenuhi 4.5:1 dan 3:1. Font Inter disajikan dari craft-fonts yang tertanam di binary portal; craft-fonts rev yang dipakai tidak memuat Archivo, jadi wordmark memakai Inter SemiBold seperti aplikasi FigCraft tanpa Archivo.
+- **File baru dari home bernama "Untitled"** dan langsung terbuka di editor (seperti FigCraft); nama diganti lewat Bagikan.
+- **Editor portal mengirim dokumen baru ke portal** dengan mendeteksi dokumen yang bukan file portalnya dan tidak disinkron sesi live mana pun. File portal halaman itu diingat sejak bergabung dan tidak pernah dikirim, supaya orang yang aksesnya dicabut tidak mendapat salinan sebagai file baru. Save As di mode portal sama dengan Save (menunggu konfirmasi server); unduhan `.figcraft` belum ada.
 - **Tes Playwright di `tests/e2e-bidtech/` (TypeScript)**: bukan kode aplikasi, jadi aturan 11 (Rust saja) tidak dilanggar untuk aplikasi; dijalankan di image Playwright, tanpa Node di komputer ini. Lisensi paket: Apache-2.0 dan MIT.
 
 ## Masalah
