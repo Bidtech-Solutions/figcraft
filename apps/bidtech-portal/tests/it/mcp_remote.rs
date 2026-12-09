@@ -242,6 +242,16 @@ async fn forbidden_commands_fail_also_inside_a_batch() {
     assert!(!failed(
         &tool(&w, &ada, &s, "run_command", json!({"command": "shape.rectangle", "params": {"x": 0, "y": 0, "width": 10, "height": 10}})).await
     ));
+    // Offered tools that can write files don't write on the server: the portal gives agents no roots.
+    let out = tempfile::tempdir().unwrap();
+    let png = out.path().join("x.png");
+    let png = png.to_str().unwrap();
+    assert!(failed(&tool(&w, &ada, &s, "export", json!({"path": png})).await));
+    assert!(failed(&tool(&w, &ada, &s, "run_command", json!({"command": "file.export", "params": {"path": png}})).await));
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0, "nothing written");
+    // Without a path the export comes back in the reply.
+    let svg = tool(&w, &ada, &s, "export", json!({"format": "svg"})).await;
+    assert!(!failed(&svg), "{svg}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
