@@ -149,6 +149,8 @@ Fork ini membawa workflow upstream (`ci.yml`, `release.yml`, `nightly*.yml`, `so
 
 ## Batasan saat ini
 
-- Fase 2 belum ada: tim, pemberian izin lewat halaman, link share, rename, pindah, dan tempat sampah. Pembuat file atau folder menjadi pemiliknya. Administrator bisa membuka semuanya.
-- Tombol Share di editor masih tombol bawaan FigCraft. Akses diatur di portal.
+- Akses diatur di portal: tautan **Bagikan** di daftar file membuka halaman akses file atau folder (orang, tim, link share, ganti nama, pindah, buang). Tim dan log audit ada di menu administrator. Pembuat file atau folder menjadi pemiliknya; administrator bisa membuka semuanya.
+- Tombol Share di dalam editor masih tombol bawaan FigCraft: tidak membagikan apa pun dan tidak menampilkan link berisi tiket. Kembali ke portal lewat tab atau tombol Back browser.
+- Akses yang naik (misalnya dari Pelihat ke Editor) memutus editor yang sedang terbuka; muat ulang halaman untuk mendapat akses baru.
+- Isi tempat sampah tidak terhapus otomatis.
 - Kalau Traefik berada di belakang proxy lain (misalnya Cloudflare), `IP_ALLOWLIST` dan batas percobaan login melihat IP proxy itu. Pengaturannya perlu disesuaikan.
