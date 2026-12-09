@@ -11,7 +11,7 @@ Isi saat ini adalah **Fase 3**: portal dengan akun dan izin per orang, folder, t
 | `wss://<domain>/ws/` | Kolaborasi. Hanya menerima tiket dari portal. |
 | `https://<domain>/mcp` | MCP untuk claude.ai dan Claude Code, dengan login OAuth ke portal. |
 
-`IP_ALLOWLIST` tetap membatasi siapa yang bisa menjangkau situs. Dengan login, daftar ini boleh dilonggarkan (`0.0.0.0/0` untuk semua orang). claude.ai menghubungi `/mcp` dan `/oauth/token` dari cloud Anthropic, bukan dari komputer pemakai, jadi daftar ini harus mengizinkan alamat itu (atau `0.0.0.0/0`).
+`IP_ALLOWLIST` membatasi siapa yang bisa menjangkau situs (Traefik menjawab 403 untuk alamat lain). **Keputusan Bidtech: `0.0.0.0/0`, terbuka untuk semua alamat**, dengan login sebagai pengaman: claude.ai menghubungi `/mcp` dan `/oauth/token` dari cloud Anthropic, link undangan dan reset password dibuka dari mana saja, dan tim bisa bekerja di luar kantor. Yang menjaga situs: semua halaman, editor, kolaborasi dan MCP butuh login atau token; login dibatasi 10 gagal per email dan 50 per alamat per 15 menit; kode reset password dan undangan juga dibatasi. Kalau nanti ingin dipersempit, cukup ubah Variable ini (misalnya IP kantor saja), tanpa mengubah kode.
 
 ## Cara kerja deploy
 
@@ -83,7 +83,7 @@ Diisi di Settings › Secrets and variables › Actions › **Variables**.
 | `FIGCRAFT_DOMAIN` | ya | `figcraft.bidtech.co.id` |
 | `TRAEFIK_NETWORK` | ya | `traefik` |
 | `TRAEFIK_CERTRESOLVER` | ya | `letsencrypt` |
-| `IP_ALLOWLIST` | ya | IP publik kantor, misalnya `203.0.113.10/32`; beberapa dipisah koma; `0.0.0.0/0` untuk semua |
+| `IP_ALLOWLIST` | ya | `0.0.0.0/0` (keputusan Bidtech: terbuka, pengaman lewat login). Bisa dipersempit, misalnya `203.0.113.10/32`; beberapa dipisah koma |
 | `TRAEFIK_ENTRYPOINT` | tidak | `websecure` |
 | `TRUSTED_PROXY` | tidak | `172.16.0.0/12`; lebih baik subnet network Traefik |
 | `DEPLOY_PORT` | tidak | `22` |

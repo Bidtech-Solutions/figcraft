@@ -188,6 +188,7 @@ Fase 3
 - **Satu home = portal bergaya FigCraft** (keputusan operator). Warna dari token tema FigCraft; teks galat dan tepi kolom isian memakai warna sendiri yang memenuhi 4.5:1 dan 3:1. Font Inter disajikan dari craft-fonts yang tertanam di binary portal; craft-fonts rev yang dipakai tidak memuat Archivo, jadi wordmark memakai Inter SemiBold seperti aplikasi FigCraft tanpa Archivo.
 - **File baru dari home bernama "Untitled"** dan langsung terbuka di editor (seperti FigCraft); nama diganti lewat Bagikan.
 - **Editor portal mengirim dokumen baru ke portal** dengan mendeteksi dokumen yang bukan file portalnya dan tidak disinkron sesi live mana pun. File portal halaman itu diingat sejak bergabung dan tidak pernah dikirim, supaya orang yang aksesnya dicabut tidak mendapat salinan sebagai file baru. Save As di mode portal sama dengan Save (menunggu konfirmasi server); unduhan `.figcraft` belum ada.
+- **IP allowlist terbuka (`0.0.0.0/0`)**: keputusan operator 2026-12-09. Alasan: claude.ai, link undangan dan reset password, dan kerja di luar kantor. Pengaman: login di semua halaman, token di MCP, batas percobaan login, batas kode reset dan undangan. `IP_ALLOWLIST` tetap wajib di workflow supaya nilainya selalu disengaja; nilai produksi diisi operator di GitHub Variables.
 - **Tes Playwright di `tests/e2e-bidtech/` (TypeScript)**: bukan kode aplikasi, jadi aturan 11 (Rust saja) tidak dilanggar untuk aplikasi; dijalankan di image Playwright, tanpa Node di komputer ini. Lisensi paket: Apache-2.0 dan MIT.
 
 ## Masalah
