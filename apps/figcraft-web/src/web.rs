@@ -53,6 +53,9 @@ pub fn start() {
             .clone()
             .filter(|_| bridge.is_none() && page_meta("figcraft-workspace").is_some_and(|c| c.trim().eq_ignore_ascii_case("on")))
             .map(crate::workspace::Workspace::new);
+        // Portal mode (`crate::portal`): the page is for one file on its own server, joined at once.
+        let portal = page_server.as_deref().filter(|_| bridge.is_none()).and_then(|s| crate::portal::Portal::read(page_meta, s));
+        let workspace = workspace.filter(|_| portal.is_none());
         let app_bridge = bridge.clone();
         HOST_MODE.with(|h| h.set(bridge.is_some()));
         let mut options = eframe::WebOptions::default();
@@ -85,13 +88,17 @@ pub fn start() {
                     // home screen), as the desktop app does without a file; so does a page that
                     // only presents, and a workspace, whose files are on its server. Otherwise the
                     // session starts with one new document.
-                    let empty = app_bridge.is_some() || present.is_some() || workspace.is_some();
+                    let empty = app_bridge.is_some() || present.is_some() || workspace.is_some() || portal.is_some();
                     let mut session = if empty { Session::empty() } else { Session::new() };
                     // The host names its own server: the default for sharing, codes and the team list.
                     if let Some(server) = page_server {
                         session.prefs.publish_server = server;
                     }
                     crate::kept::restore_name(&mut session, local_storage().and_then(|s| s.get_item(NAME_KEY).ok().flatten()));
+                    // The portal's account name signs this person's work.
+                    if let Some(p) = portal.as_ref().filter(|p| !p.user.is_empty()) {
+                        session.prefs.user_name = p.user.clone();
+                    }
                     // A page that only presents leaves the files the last page kept for the editor, and so
                     // does a host's page: the host keeps its files, and the copies are the origin's.
                     let recovered = crate::recovery::reopen(&mut session, app_bridge.is_none() && present.is_none(), take_unsaved);
@@ -120,6 +127,9 @@ pub fn start() {
                     if let Some((file, start)) = present {
                         let (name, read) = fetch_prototype(&file);
                         figcraft_ui_egui::view_only::open(&mut fig, &name, read, start);
+                    } else if let Some(p) = &portal {
+                        // Straight in: the Join dialog would show the link and its ticket.
+                        fig.run("collab.join", serde_json::json!({ "link": p.join }));
                     } else if let Some(link) = crate::query::join_link(&hash) {
                         figcraft_ui_egui::live::open_invite(&mut fig, &decoded(link));
                     }

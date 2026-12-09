@@ -65,6 +65,8 @@ mod kept;
 mod local_fonts;
 #[cfg(target_arch = "wasm32")]
 mod pasted;
+#[cfg(any(target_arch = "wasm32", test))]
+mod portal;
 #[cfg(test)]
 mod present_entry_tests;
 #[cfg(any(target_arch = "wasm32", test))]
