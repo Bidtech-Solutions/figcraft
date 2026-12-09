@@ -607,6 +607,7 @@ dependencies = [
  "figcraft-format",
  "figcraft-mcp",
  "figcraft-server",
+ "figcraft-text",
  "getrandom 0.4.3",
  "log",
  "maud",

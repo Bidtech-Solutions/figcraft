@@ -331,7 +331,7 @@ impl Worker {
     fn create_file(&mut self, args: &Value) -> Result<Value, String> {
         let name = crate::db::clean_name(args.get("name").and_then(Value::as_str).unwrap_or(""))?;
         let folder = args.get("folder").and_then(Value::as_i64);
-        let made = crate::web::files::add_document(&self.app, self.user, folder, &name, figcraft_collab::Document::new(&name))?;
+        let made = crate::web::files::add_document(&self.app, self.user, folder, &name, crate::web::files::blank(false, &name))?;
         let id = made.ok_or("you can't add files there")?;
         Ok(json!({"id": id, "name": name}))
     }

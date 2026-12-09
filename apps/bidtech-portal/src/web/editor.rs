@@ -59,11 +59,17 @@ pub async fn page(State(app): State<Shared>, me: Signed, Query(q): Query<FileQue
         let Some(row) = a.db.file(&f)? else { return Ok(None) };
         // A ticket for this tab only, valid while the sign-in lasts.
         let ticket = a.db.create_ticket(&f, user, link, Some(&session), TicketKind::Web, ttl)?;
-        Ok(Some((role, row.name, ticket)))
+        // Where a document made in this page goes: beside this file when this person may add
+        // there, else to their top level.
+        let folder = match row.folder {
+            Some(f) if super::files::may_add(&a.db, user, Some(f))? => f.to_string(),
+            _ => String::new(),
+        };
+        Ok(Some((role, row.name, ticket, folder)))
     })
     .await?
     .map_err(internal)?;
-    let Some((role, name, ticket)) = opened else { return Err(Problem::not_found(lang)) };
+    let Some((role, name, ticket, folder)) = opened else { return Err(Problem::not_found(lang)) };
     let ws = app.cfg.ws_url();
     let link = join_link(&ws, &file, &ticket).map_err(internal)?;
     let access = match role.access() {
@@ -78,6 +84,9 @@ pub async fn page(State(app): State<Shared>, me: Signed, Query(q): Query<FileQue
         ("bidtech-access", access),
         ("bidtech-user", me.user.name.as_str()),
         ("bidtech-home", "/"),
+        // For keeping documents made in the page as portal files (`/api/files`).
+        ("bidtech-csrf", me.csrf.as_str()),
+        ("bidtech-folder", folder.as_str()),
     ];
     let Some(html) = with_metas(&app.index, &metas) else { return Err(internal("the editor's index.html has no </head>".into())) };
     let mut r = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();

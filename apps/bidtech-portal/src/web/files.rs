@@ -1,85 +1,107 @@
-//! The file list: your top level, folders, new files and folders, and importing `.figcraft` files.
+//! The file list: your top level, folders, new designs and boards, new folders, imports, and the
+//! editor's own uploads (a document made or opened in the editor becomes a portal file).
 
 use axum::Form;
+use axum::body::Bytes;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use figcraft_collab::{Document, Replica};
 use maud::{Markup, html};
 use serde::Deserialize;
+use serde_json::json;
 
-use super::pages::{self, csrf, page};
+use super::pages::{self, csrf, icon, page};
 use super::{Problem, Shared, Signed, blocking, internal, no_store, see_other};
 use crate::browse::{self, Listing};
 use crate::db::{FileRow, Folder};
 use crate::i18n::Lang;
 use crate::roles::{Object, Role, Subject};
 
-fn listing_table(lang: Lang, l: &Listing) -> Markup {
+/// Folders and files as cards; the whole card opens it.
+fn listing_cards(lang: Lang, l: &Listing) -> Markup {
     html! {
         @if l.folders.is_empty() && l.files.is_empty() {
             p.muted { (lang.t("Nothing here yet.")) }
         } @else {
-            table {
-                thead { tr { th scope="col" { (lang.t("Name")) } th scope="col" { (lang.t("Your access")) } th scope="col" { (lang.t("Created")) } th scope="col" { (lang.t("Actions")) } } }
-                tbody {
-                    @for (f, role) in &l.folders { (folder_row(lang, f, *role)) }
-                    @for (f, role) in &l.files { (file_row(lang, f, *role)) }
-                }
+            ul.items role="list" {
+                @for (f, role) in &l.folders { (folder_card(lang, f, *role)) }
+                @for (f, role) in &l.files { (file_card(lang, f, *role)) }
             }
         }
     }
 }
 
-fn folder_row(lang: Lang, f: &Folder, role: Role) -> Markup {
+fn folder_card(lang: Lang, f: &Folder, role: Role) -> Markup {
     html! {
-        tr {
-            td { span aria-hidden="true" { "▸ " } a href={ "/folder/" (f.id) } { (f.name) } span.muted { " · " (lang.t("Folder")) } }
-            td { (pages::role_name(lang, role)) }
-            td {}
-            td { @if role.can_manage() { a href={ "/folder/" (f.id) "/share" } aria-label=(lang.f("Share {}", &f.name)) { (lang.t("Share")) } } }
+        li.item {
+            div.thumb { (icon("folder")) }
+            div.meta {
+                div {
+                    a.name href={ "/folder/" (f.id) } { (f.name) }
+                    span.sub { (lang.t("Folder")) " · " (pages::role_name(lang, role)) }
+                }
+                @if role.can_manage() { a.act href={ "/folder/" (f.id) "/share" } aria-label=(lang.f("Share {}", &f.name)) { (lang.t("Share")) } }
+            }
         }
     }
 }
 
-fn file_row(lang: Lang, f: &FileRow, role: Role) -> Markup {
+fn file_card(lang: Lang, f: &FileRow, role: Role) -> Markup {
     html! {
-        tr {
-            td { a href={ "/app/?file=" (f.id) } { (f.name) } }
-            td { (pages::role_name(lang, role)) }
-            td.muted { (pages::date(f.created)) }
-            td { @if role.can_manage() { a href={ "/file/" (f.id) "/share" } aria-label=(lang.f("Share {}", &f.name)) { (lang.t("Share")) } } }
+        li.item {
+            div.thumb { (icon("file")) }
+            div.meta {
+                div {
+                    a.name href={ "/app/?file=" (f.id) } { (f.name) }
+                    span.sub { (pages::role_name(lang, role)) " · " (pages::date(f.created)) }
+                }
+                @if role.can_manage() { a.act href={ "/file/" (f.id) "/share" } aria-label=(lang.f("Share {}", &f.name)) { (lang.t("Share")) } }
+            }
         }
     }
 }
 
-/// The forms for a new file, a new folder and an import, into `folder` (None: your top level).
-fn add_forms(lang: Lang, token: &str, folder: Option<i64>) -> Markup {
+/// The cards that add to `folder` (None: your top level): a new design or board straight away, a
+/// named folder, an imported `.figcraft` file. The last two open in place (`details`), no scripts.
+fn add_cards(lang: Lang, token: &str, folder: Option<i64>) -> Markup {
     let folder = folder.map(|f| f.to_string()).unwrap_or_default();
-    html! {
-        div.panel {
+    let new = |kind: &str, ico: &str, title: &str, sub: &str| {
+        html! {
             form method="post" action="/files" {
                 (csrf(token))
                 input type="hidden" name="folder" value=(folder);
-                div.row {
-                    div { label for="new-file" { (lang.t("New file")) } input #new-file type="text" name="name" required maxlength="200" placeholder=(lang.t("Untitled")); }
-                    button type="submit" { (lang.t("Create")) }
+                input type="hidden" name="kind" value=(kind);
+                button.card type="submit" { span.ico { (icon(ico)) } span { strong { (title) } span.sub { (sub) } } }
+            }
+        }
+    };
+    html! {
+        div.cards {
+            (new("design", "design", lang.t("New design file"), lang.t("Start from a blank canvas")))
+            (new("board", "board", lang.t("New board"), lang.t("Sticky notes, shapes and connectors")))
+            details {
+                summary { span.ico { (icon("folder")) } span { strong { (lang.t("New folder")) } span.sub { (lang.t("Keep files together")) } } }
+                div.more {
+                    form method="post" action="/folders" {
+                        (csrf(token))
+                        input type="hidden" name="folder" value=(folder);
+                        label for="new-folder" { (lang.t("Folder name")) }
+                        input #new-folder type="text" name="name" required maxlength="200";
+                        p { button type="submit" { (lang.t("Create folder")) } }
+                    }
                 }
             }
-            form method="post" action="/folders" {
-                (csrf(token))
-                input type="hidden" name="folder" value=(folder);
-                div.row {
-                    div { label for="new-folder" { (lang.t("New folder")) } input #new-folder type="text" name="name" required maxlength="200"; }
-                    button type="submit" { (lang.t("Create")) }
-                }
-            }
-            form method="post" action="/files/import" enctype="multipart/form-data" {
-                (csrf(token))
-                input type="hidden" name="folder" value=(folder);
-                div.row {
-                    div { label for="import" { (lang.t("Import a .figcraft file")) } input #import type="file" name="file" accept=".figcraft" required; }
-                    button type="submit" { (lang.t("Import")) }
+            details {
+                summary { span.ico { (icon("import")) } span { strong { (lang.t("Import file")) } span.sub { (lang.t("A .figcraft file from your computer")) } } }
+                div.more {
+                    form method="post" action="/files/import" enctype="multipart/form-data" {
+                        (csrf(token))
+                        input type="hidden" name="folder" value=(folder);
+                        label for="import" { (lang.t("Choose a .figcraft file")) }
+                        input #import type="file" name="file" accept=".figcraft" required;
+                        p { button type="submit" { (lang.t("Import")) } }
+                    }
                 }
             }
         }
@@ -93,12 +115,12 @@ pub async fn home(State(app): State<Shared>, me: Signed) -> Result<Response, Pro
     let lang = me.lang;
     let body = html! {
         h1 { (lang.t("My files")) }
-        (search_form(lang, ""))
-        (add_forms(lang, &me.csrf, None))
-        (listing_table(lang, &mine))
+        (add_cards(lang, &me.csrf, None))
+        h2 { (lang.t("Folders and files")) }
+        (listing_cards(lang, &mine))
         @if !shared.is_empty() {
             h2 { (lang.t("Shared with me")) }
-            (listing_table(lang, &Listing { folders: Vec::new(), files: shared }))
+            (listing_cards(lang, &Listing { folders: Vec::new(), files: shared }))
         }
     };
     let mut r = page(lang, lang.t("My files"), Some((&me.user.name, &me.csrf, me.user.admin)), body).into_response();
@@ -119,8 +141,9 @@ pub async fn folder(State(app): State<Shared>, me: Signed, Path(id): Path<i64>) 
         }
         h1 { (folder.name) }
         @if role.can_manage() { p { a href={ "/folder/" (folder.id) "/share" } { (lang.t("Share, rename, move or trash this folder")) } } }
-        @if role.can_edit() { (add_forms(lang, &me.csrf, Some(folder.id))) }
-        (listing_table(lang, &l))
+        @if role.can_edit() { (add_cards(lang, &me.csrf, Some(folder.id))) }
+        h2 { (lang.t("Folders and files")) }
+        (listing_cards(lang, &l))
     };
     let mut r = page(lang, &folder.name, Some((&me.user.name, &me.csrf, me.user.admin)), body).into_response();
     no_store(r.headers_mut());
@@ -181,7 +204,7 @@ pub async fn search(State(app): State<Shared>, me: Signed, Query(sq): Query<Sear
         (search_form(lang, &q))
         @if let Some(l) = &found {
             p role="status" { (lang.f("Results for \"{}\"", &q)) }
-            (listing_table(lang, l))
+            (listing_cards(lang, l))
         }
     };
     let mut r = page(lang, lang.t("Search"), Some((&me.user.name, &me.csrf, me.user.admin)), body).into_response();
@@ -192,8 +215,12 @@ pub async fn search(State(app): State<Shared>, me: Signed, Query(sq): Query<Sear
 #[derive(Deserialize)]
 pub struct NewForm {
     csrf: String,
+    /// Empty or missing for a new design or board: it is named Untitled.
+    #[serde(default)]
     name: String,
     folder: Option<String>,
+    /// `board` for a board; anything else is a design file.
+    kind: Option<String>,
 }
 
 /// The folder a form names (empty: the top level).
@@ -205,7 +232,7 @@ fn folder_field(f: Option<&str>) -> Result<Option<i64>, ()> {
 }
 
 /// Whether `user` may add to `folder`: anyone at their own top level, editors inside a folder.
-fn may_add(db: &crate::db::Db, user: i64, folder: Option<i64>) -> Result<bool, String> {
+pub(crate) fn may_add(db: &crate::db::Db, user: i64, folder: Option<i64>) -> Result<bool, String> {
     match folder {
         None => Ok(true),
         Some(f) => Ok(!db.folder_trashed(f)? && db.folder_role(user, f)?.is_some_and(Role::can_edit)),
@@ -259,16 +286,79 @@ pub(crate) fn add_document(app: &Shared, user: i64, folder: Option<i64>, name: &
     Ok(Some(id))
 }
 
+/// A new, empty design file or board named `name`, as the editor makes one (`file.new`,
+/// `file.newBoard`: a board's page is light).
+pub(crate) fn blank(board: bool, name: &str) -> Document {
+    let mut s = figcraft_engine::Session::empty();
+    let cmd = if board { "file.newBoard" } else { "file.new" };
+    match s.execute(cmd, &json!({ "name": name })) {
+        Ok(_) => s.docs.pop().map_or_else(|| Document::new(name), |d| (*d.doc).clone()),
+        Err(e) => {
+            log::warn!("{cmd} failed ({e}); a plain document instead");
+            Document::new(name)
+        }
+    }
+}
+
 pub async fn new_file(State(app): State<Shared>, me: Signed, headers: HeaderMap, Form(f): Form<NewForm>) -> Result<Response, Problem> {
     me.check(&f.csrf, &headers, &app)?;
     let lang = me.lang;
     let folder = folder_field(f.folder.as_deref()).map_err(|()| Problem::not_found(lang))?;
-    let name = crate::db::clean_name(&f.name).map_err(|_| Problem::new(StatusCode::BAD_REQUEST, lang.t("Write a name (at most 200 characters).")))?;
+    let board = f.kind.as_deref() == Some("board");
+    let wanted = if f.name.trim().is_empty() { lang.t(if board { "Untitled board" } else { "Untitled" }) } else { f.name.as_str() };
+    let name = crate::db::clean_name(wanted).map_err(|_| Problem::new(StatusCode::BAD_REQUEST, lang.t("Write a name (at most 200 characters).")))?;
     let (a, user) = (app.clone(), me.user.id);
-    let made = blocking(move || add_document(&a, user, folder, &name, Document::new(&name))).await?.map_err(internal)?;
+    let made = blocking(move || add_document(&a, user, folder, &name, blank(board, &name))).await?.map_err(internal)?;
     match made {
         Some(id) => Ok(see_other(&format!("/app/?file={id}"))),
         None => Err(Problem::new(StatusCode::FORBIDDEN, lang.t("You can't add files here."))),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UploadQuery {
+    name: Option<String>,
+    folder: Option<String>,
+}
+
+/// `POST /api/files?name=&folder=`, body a `.figcraft` file: the editor's page keeps a document made
+/// or opened in it (a new design, a board, a file from the computer) as a portal file, then opens
+/// that. The page's CSRF token comes in `X-CSRF-Token`; the answer is JSON, `{id, url}` or
+/// `{error}`.
+pub async fn upload(State(app): State<Shared>, me: Signed, headers: HeaderMap, Query(q): Query<UploadQuery>, body: Bytes) -> Response {
+    let lang = me.lang;
+    let answer = |status: StatusCode, v: serde_json::Value| {
+        let mut r = (status, axum::Json(v)).into_response();
+        no_store(r.headers_mut());
+        r
+    };
+    let token = headers.get("x-csrf-token").and_then(|v| v.to_str().ok()).unwrap_or_default();
+    if me.check(token, &headers, &app).is_err() {
+        return answer(StatusCode::FORBIDDEN, json!({ "error": lang.t("This form expired. Try again.") }));
+    }
+    let Ok(folder) = folder_field(q.folder.as_deref()) else { return answer(StatusCode::NOT_FOUND, json!({ "error": lang.t("Page not found.") })) };
+    let name = q.name.as_deref().map(name_of_upload).unwrap_or_else(|| lang.t("Untitled").to_string());
+    if body.is_empty() {
+        return answer(StatusCode::BAD_REQUEST, json!({ "error": lang.t("Choose a file.") }));
+    }
+    let (a, user) = (app.clone(), me.user.id);
+    let made = blocking(move || -> Result<Result<Option<String>, ()>, String> {
+        let Ok((doc, warnings)) = figcraft_format::load_bytes(&body) else { return Ok(Err(())) };
+        for w in warnings {
+            log::info!("upload of {name}: {w}");
+        }
+        add_document(&a, user, folder, &name, doc).map(Ok)
+    })
+    .await;
+    match made {
+        Ok(Ok(Ok(Some(id)))) => answer(StatusCode::CREATED, json!({ "id": id, "url": format!("/app/?file={id}") })),
+        Ok(Ok(Ok(None))) => answer(StatusCode::FORBIDDEN, json!({ "error": lang.t("You can't add files here.") })),
+        Ok(Ok(Err(()))) => answer(StatusCode::BAD_REQUEST, json!({ "error": lang.t("That isn't a FigCraft file it can read.") })),
+        Ok(Err(e)) => {
+            log::error!("upload: {e}");
+            answer(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": lang.t("Something went wrong. Try again, or tell an administrator.") }))
+        }
+        Err(p) => answer(p.status, json!({ "error": p.message })),
     }
 }
 

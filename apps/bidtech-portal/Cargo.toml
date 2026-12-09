@@ -50,6 +50,8 @@ url = "2"
 # Remote MCP: the MCP server and an engine session per agent, joined to the hub like an editor.
 figcraft-mcp = { workspace = true }
 figcraft-engine = { workspace = true }
+# The typefaces of FigCraft's interface for the pages, from the fonts built in (craft-fonts).
+figcraft-text = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

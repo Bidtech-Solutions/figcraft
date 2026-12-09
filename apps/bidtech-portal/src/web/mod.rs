@@ -21,6 +21,7 @@ use crate::i18n::Lang;
 
 mod account;
 mod admin;
+mod assets;
 mod editor;
 pub(crate) mod files;
 mod manage;
@@ -92,6 +93,9 @@ pub fn router(app: Shared) -> Router {
         .route("/folders", post(files::new_folder))
         .route("/files", post(files::new_file))
         .route("/files/import", post(files::import).layer(DefaultBodyLimit::max(max_upload)))
+        .route("/api/files", post(files::upload).layer(DefaultBodyLimit::max(max_upload)))
+        .route("/static/logo.png", get(assets::logo))
+        .route("/static/fonts/{name}", get(assets::font))
         .route("/search", get(files::search))
         .route("/file/{id}/share", get(manage::file_page).post(manage::file_act))
         .route("/folder/{id}/share", get(manage::folder_page).post(manage::folder_act))
