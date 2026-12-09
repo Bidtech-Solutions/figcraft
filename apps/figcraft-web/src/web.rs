@@ -20,6 +20,8 @@ thread_local! {
     static UNSAVED: std::cell::RefCell<crate::recovery::Unsaved> = std::cell::RefCell::default();
     /// Whether this page is a host's (`?host=parent`, `data-host="page"`): it keeps no recovery copies in local storage.
     static HOST_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether this page is the portal's (`crate::portal`): its files are on the server, so it keeps no recovery copies.
+    static PORTAL_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub fn start() {
@@ -56,6 +58,7 @@ pub fn start() {
         // Portal mode (`crate::portal`): the page is for one file on its own server, joined at once.
         let portal = page_server.as_deref().filter(|_| bridge.is_none()).and_then(|s| crate::portal::Portal::read(page_meta, s));
         let workspace = workspace.filter(|_| portal.is_none());
+        PORTAL_MODE.with(|p| p.set(portal.is_some()));
         let app_bridge = bridge.clone();
         HOST_MODE.with(|h| h.set(bridge.is_some()));
         let mut options = eframe::WebOptions::default();
@@ -101,12 +104,21 @@ pub fn start() {
                     }
                     // A page that only presents leaves the files the last page kept for the editor, and so
                     // does a host's page: the host keeps its files, and the copies are the origin's.
-                    let recovered = crate::recovery::reopen(&mut session, app_bridge.is_none() && present.is_none(), take_unsaved);
+                    // Nor does the portal's page: its file is on the server, and a copy from another
+                    // page would open here as a document of its own.
+                    let recovered =
+                        crate::recovery::reopen(&mut session, app_bridge.is_none() && present.is_none() && portal.is_none(), take_unsaved);
                     // Live sessions: the browser joins sessions and publishes files to servers;
                     // whatever arrives on the socket wakes the page for a frame.
                     let ctx = cc.egui_ctx.clone();
                     session.live.install(Box::new(figcraft_collab_net::NetLink::new(std::sync::Arc::new(move || ctx.request_repaint()))));
-                    let mut fig = FigApp::new(session, Box::new(WebServices { reduce_motion, ctx: cc.egui_ctx.clone(), host: app_bridge.clone() }));
+                    // Portal mode: the page keeps to its one file (`crate::portal_shell`).
+                    let portal_shell = portal.clone().map(|p| crate::portal_shell::PortalShell::new(p, cc.egui_ctx.clone()));
+                    let portal_save = portal_shell.as_ref().map(|p| p.save.clone());
+                    let mut fig = FigApp::new(
+                        session,
+                        Box::new(WebServices { reduce_motion, ctx: cc.egui_ctx.clone(), host: app_bridge.clone(), portal_save }),
+                    );
                     fig.note_recovered(recovered);
                     // A workspace opens on its files: Home ▸ Online lists the team's.
                     if workspace.is_some() {
@@ -145,7 +157,7 @@ pub fn start() {
                     if let Some(bridge) = &app_bridge {
                         bridge.listen(cc.egui_ctx.clone());
                     }
-                    Ok(Box::new(WebShell { fig, host: app_bridge, workspace }))
+                    Ok(Box::new(WebShell { fig, host: app_bridge, workspace, portal: portal_shell }))
                 }),
             )
             .await;
@@ -176,7 +188,7 @@ fn keep_unsaved_on_panic() {
         ONCE.call_once(|| {
             let (unsaved, files) = UNSAVED.with(|u| u.try_borrow().map(|u| (u.count(), u.files())).unwrap_or_default());
             // A host page keeps the files itself (it hears `dirty`); copies here would open in whichever document starts next.
-            let kept = (!HOST_MODE.with(|h| h.get()))
+            let kept = (!HOST_MODE.with(|h| h.get()) && !PORTAL_MODE.with(|p| p.get()))
                 .then(|| local_storage().map_or(0, |s| crate::recovery::store(files, |v| s.set_item(RECOVERY_KEY, v).is_ok())));
             show_stopped(&figcraft_ui_egui::browser_stopped(unsaved, kept));
         });
@@ -275,6 +287,8 @@ struct WebShell {
     host: Option<crate::host::Bridge>,
     /// Workspace mode: new files go to the page's server (`crate::workspace`).
     workspace: Option<crate::workspace::Workspace>,
+    /// Portal mode: the page keeps to its one portal file (`crate::portal_shell`).
+    portal: Option<crate::portal_shell::PortalShell>,
 }
 
 impl eframe::App for WebShell {
@@ -305,6 +319,9 @@ impl eframe::App for WebShell {
                 self.fig.run("collab.publish", params);
                 self.fig.run("doc.switch", serde_json::json!({ "index": front }));
             }
+        }
+        if let Some(portal) = &mut self.portal {
+            portal.frame(&mut self.fig, now_ms());
         }
         // The host hears when unsaved changes appear or go away (crate::host).
         if let Some(bridge) = &self.host {
@@ -347,6 +364,8 @@ struct WebServices {
     ctx: egui::Context,
     /// The host bridge in host mode: files are handed over instead of downloaded ([`crate::host`]).
     host: Option<crate::host::Bridge>,
+    /// Portal mode: a Save waits for the server instead of downloading ([`crate::portal_shell`]).
+    portal_save: Option<crate::portal_shell::SaveSlot>,
 }
 
 impl Services for WebServices {
@@ -389,6 +408,11 @@ impl Services for WebServices {
         }
         if let Some(bridge) = &self.host {
             return bridge.post_document(name, bytes, file, now_ms(), &self.ctx);
+        }
+        if let Some(slot) = &self.portal_save {
+            *slot.borrow_mut() = Some((name.to_string(), file, now_ms()));
+            self.ctx.request_repaint();
+            return Delivery::Pending;
         }
         if self.download(name, bytes) { Delivery::Saved } else { Delivery::Refused }
     }

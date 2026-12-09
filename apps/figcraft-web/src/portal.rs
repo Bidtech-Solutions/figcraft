@@ -4,9 +4,19 @@
 //! - `bidtech-join`: the invite link to the file, with a ticket for this page only;
 //! - `bidtech-user`: the signed-in person's name, which signs their edits and comments.
 //!
+//! - `bidtech-home`: the portal's home page, where Home and closing the file go;
+//! - `bidtech-csrf`, `bidtech-folder`: what keeping a new document as a portal file takes.
+//!
 //! The page then starts with no document and joins that file straight away. The Join dialog is
 //! skipped: it would show the link, and with it the ticket. The link is followed only when it
 //! names the page's own server (`figcraft-server`), so a page can't send its people elsewhere.
+//!
+//! Every file lives on the portal, so the page keeps no document of its own ([`Guard`]): a
+//! document made or opened here (a new design or board, a file from the computer, the tab bar's
+//! +) is sent to the portal as a new file and opened from there, and Home goes back to the
+//! portal's home page.
+
+use std::collections::BTreeSet;
 
 use figcraft_collab_net::{Endpoint, Invite};
 
@@ -16,6 +26,12 @@ pub struct Portal {
     pub join: String,
     /// The name to work under (empty: keep the one the browser has).
     pub user: String,
+    /// The portal's home page, a path on this site.
+    pub home: String,
+    /// The page's CSRF token for the portal.
+    pub csrf: String,
+    /// The folder a new document goes to (empty: the person's top level).
+    pub folder: String,
 }
 
 impl Portal {
@@ -30,7 +46,92 @@ impl Portal {
             return None;
         }
         let user: String = meta("bidtech-user").unwrap_or_default().trim().chars().filter(|c| !c.is_control()).take(100).collect();
-        Some(Portal { join, user })
+        // A path on this site only (`//elsewhere` is another site).
+        let home =
+            meta("bidtech-home").map(|h| h.trim().to_string()).filter(|h| h.starts_with('/') && !h.starts_with("//")).unwrap_or_else(|| "/".into());
+        let csrf = meta("bidtech-csrf").unwrap_or_default().trim().to_string();
+        let folder = meta("bidtech-folder").unwrap_or_default().trim().to_string();
+        Some(Portal { join, user, home, csrf, folder })
+    }
+
+    /// Where a document named `name` is sent to become a portal file.
+    pub fn upload_url(&self, name: &str) -> String {
+        let mut url = format!("{}/api/files?name={}", self.home.trim_end_matches('/'), query_encode(name));
+        if !self.folder.is_empty() {
+            url.push_str(&format!("&folder={}", query_encode(&self.folder)));
+        }
+        url
+    }
+}
+
+/// `s` for a query string (RFC 3986 unreserved characters kept, the rest percent-encoded).
+fn query_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// What the page does next ([`Guard::step`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Stay,
+    /// Back to the portal's home page.
+    Home,
+    /// Send this document (its `DocState::uid`) to the portal as a new file.
+    Keep(u64),
+}
+
+/// Keeps the page to its one portal file. One thing at a time: while a document is on its way or
+/// the page is leaving, nothing else starts.
+#[derive(Debug, Default)]
+pub struct Guard {
+    /// The portal's file in this page, from the moment it joined. It is never sent as a new file,
+    /// even when its session ends (access taken away): that would hand a copy to someone who just
+    /// lost it.
+    file: Option<u64>,
+    /// Documents already sent (or tried): each once.
+    seen: BTreeSet<u64>,
+    busy: bool,
+}
+
+impl Guard {
+    /// After a frame: `home` is whether the app shows its own home screen, `docs` the open
+    /// documents and `synced` those a live session syncs.
+    pub fn step(&mut self, home: bool, docs: &[u64], synced: &[u64]) -> Step {
+        if self.file.is_none() {
+            self.file = synced.first().copied();
+        }
+        if self.busy {
+            return Step::Stay;
+        }
+        let new = docs.iter().copied().find(|u| Some(*u) != self.file && !synced.contains(u) && !self.seen.contains(u));
+        if let Some(uid) = new {
+            self.seen.insert(uid);
+            self.busy = true;
+            return Step::Keep(uid);
+        }
+        // Not before the file is in: the page starts on the home screen while it joins.
+        if home && self.file.is_some() {
+            self.busy = true;
+            return Step::Home;
+        }
+        Step::Stay
+    }
+
+    /// Sending a document failed: the page carries on (that document isn't sent again).
+    pub fn failed(&mut self) {
+        self.busy = false;
+    }
+
+    /// The portal's file in this page, once joined.
+    pub fn file(&self) -> Option<u64> {
+        self.file
     }
 }
 
@@ -57,6 +158,53 @@ mod tests {
     fn a_portal_page_joins_its_own_server_s_file_under_the_account_s_name() {
         let p = Portal::read(page(&link(SERVER), " Ada\u{7} "), SERVER).unwrap();
         assert_eq!((p.join, p.user.as_str()), (link(SERVER), "Ada"));
+    }
+
+    #[test]
+    fn home_and_the_folder_come_from_the_page_and_home_stays_on_this_site() {
+        let meta = |home: &'static str| {
+            move |name: &str| match name {
+                "bidtech-join" => Some(link(SERVER)),
+                "bidtech-home" => Some(home.to_string()),
+                "bidtech-folder" => Some("12".to_string()),
+                _ => None,
+            }
+        };
+        let p = Portal::read(meta("/"), SERVER).unwrap();
+        assert_eq!(p.upload_url("Poster v2"), "/api/files?name=Poster%20v2&folder=12");
+        assert_eq!(Portal::read(meta("//elsewhere.example/"), SERVER).unwrap().home, "/");
+        assert_eq!(Portal::read(meta("https://elsewhere.example/"), SERVER).unwrap().home, "/");
+    }
+
+    #[test]
+    fn the_portal_file_is_never_sent_as_a_new_one() {
+        let mut g = Guard::default();
+        assert_eq!(g.step(false, &[1], &[1]), Step::Stay);
+        // Its session ended (access taken away): it stays this page's file, not a new document.
+        assert_eq!(g.step(false, &[1], &[]), Step::Stay);
+        assert_eq!(g.file(), Some(1));
+    }
+
+    #[test]
+    fn new_documents_go_to_the_portal_one_at_a_time_and_once() {
+        let mut g = Guard::default();
+        g.step(false, &[1], &[1]);
+        assert_eq!(g.step(false, &[1, 2, 3], &[1]), Step::Keep(2));
+        assert_eq!(g.step(false, &[1, 2, 3], &[1]), Step::Stay, "one on its way");
+        g.failed();
+        assert_eq!(g.step(false, &[1, 2, 3], &[1]), Step::Keep(3), "the failed one isn't sent again");
+        g.failed();
+        // A tab another live session syncs (a branch) is a portal file already.
+        assert_eq!(g.step(false, &[1, 2, 3, 4], &[1, 4]), Step::Stay);
+    }
+
+    #[test]
+    fn home_goes_to_the_portal_once_the_file_is_in() {
+        let mut g = Guard::default();
+        assert_eq!(g.step(true, &[], &[]), Step::Stay, "the page starts on the home screen while it joins");
+        g.step(false, &[1], &[1]);
+        assert_eq!(g.step(true, &[1], &[1]), Step::Home);
+        assert_eq!(g.step(true, &[1], &[1]), Step::Stay, "leaving");
     }
 
     #[test]
