@@ -19,6 +19,15 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 
 Fase 0 sampai 3 selesai secara lokal (2026-12-09). Semua commit hanya di `main` lokal; belum ada yang di-push.
 
+**Fase 3c: home lanjutan** (permintaan operator 2026-12-09):
+- [x] Sinkron dengan storytold/figcraft: remote `upstream` ditambah (fetch saja), merge 61 commit (`9311531c8`); konflik di `apps/figcraft-web/src/{main,web}.rs` (pintasan tersimpan dan tekanan pena dari upstream di samping mode portal), keduanya dipertahankan. Test portal dan figcraft-web lulus setelah merge. Peringatan wasm `host_file` tidak terpakai di `host_saves.rs` berasal dari upstream.
+- [ ] Kartu aksi cepat sama tinggi; form folder/impor terbuka di atas isi lain
+- [ ] Share jadi ikon, ikon buang (trash) dengan dialog konfirmasi (Popover API, tanpa skrip); juga di tempat sampah untuk hapus permanen
+- [ ] Thumbnail file: dibuat server (bergabung sebentar ke hub, render CPU `file::thumbnail`), disimpan per `seq`, hanya dibuat ulang saat tidak ada orang di file
+- [ ] Kartu folder (jumlah isi, pratinjau file di dalamnya) dan kartu file (proyek, thumbnail) berbeda; folder dan file di bagian terpisah
+- [ ] Recents: file yang terakhir dibuka (tabel baru, migrasi 3)
+- [ ] Connected apps: lencana per aplikasi. Logo resmi Claude/Gemini/Codex tidak dimasukkan: clean-room.md 3.3 (MUST NOT aset dari produk/situs berpemilik) dan naming.md 2; diganti lencana inisial buatan sendiri, menunggu keputusan operator
+
 **Fase 3b: satu home** (permintaan operator 2026-12-09, setelah mencoba stack lokal). Masalah yang dilaporkan:
 1. Ada dua home: portal (`/`, tampilan seadanya) dan home bawaan FigCraft di dalam editor (`/app/?file=`).
 2. New design file di home editor membuat dokumen hanya di tab browser; Ctrl+S men-download; daftar file editor tidak ada di portal; file "muncul lalu hilang" (fitur pemulihan browser membuka salinan dari halaman sebelumnya).
