@@ -199,6 +199,28 @@ fn indonesian(en: &str) -> Option<&'static str> {
         "What" => "Apa",
         "On" => "Pada",
         "Details" => "Rincian",
+        // Connected apps (MCP)
+        "Connected apps" => "Aplikasi terhubung",
+        "Apps such as Claude that you let work on your design files, as you. Disconnecting one stops it at once." => {
+            "Aplikasi seperti Claude yang Anda izinkan mengerjakan file desain Anda, atas nama Anda. Memutus salah satunya langsung menghentikannya."
+        }
+        "No apps connected." => "Belum ada aplikasi yang terhubung.",
+        "Connected" => "Terhubung",
+        "Last used" => "Terakhir dipakai",
+        "Disconnect" => "Putuskan",
+        "Disconnect {}" => "Putuskan {}",
+        "The address to give an app: {}" => "Alamat untuk diberikan ke aplikasi: {}",
+        "Connect {}?" => "Hubungkan {}?",
+        "{} will be able to open, change and create the design files you have access to, as you, until you disconnect it on the Connected apps page." => {
+            "{} akan bisa membuka, mengubah, dan membuat file desain yang bisa Anda akses, atas nama Anda, sampai Anda memutusnya di halaman Aplikasi terhubung."
+        }
+        "Only connect apps you started connecting yourself." => "Hubungkan hanya aplikasi yang Anda sendiri mulai hubungkan.",
+        "Connect" => "Hubungkan",
+        "Cancel" => "Batal",
+        "This app isn't registered with the portal. Connect it again from the app." => {
+            "Aplikasi ini belum terdaftar di portal. Hubungkan lagi dari aplikasinya."
+        }
+        "This app asked to return to an address it didn't register." => "Aplikasi ini meminta kembali ke alamat yang tidak didaftarkannya.",
         // Errors
         "Something went wrong. Try again, or tell an administrator." => "Terjadi kesalahan. Coba lagi, atau beri tahu administrator.",
         "Page not found." => "Halaman tidak ditemukan.",

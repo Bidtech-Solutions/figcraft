@@ -22,8 +22,10 @@ use crate::i18n::Lang;
 mod account;
 mod admin;
 mod editor;
-mod files;
+pub(crate) mod files;
 mod manage;
+mod mcp;
+mod oauth;
 pub mod pages;
 mod trash;
 
@@ -36,6 +38,10 @@ pub struct App {
     pub proxy: Option<ProxyRange>,
     /// The editor's `index.html`, read once at start.
     pub index: String,
+    /// OAuth client registrations, per address.
+    pub registrations: Limiter,
+    /// Agents' MCP sessions.
+    pub mcp: crate::mcp::Sessions,
 }
 
 pub type Shared = Arc<App>;
@@ -47,7 +53,17 @@ impl App {
             None => None,
         };
         // Ten wrong passwords per email, fifty per address, in 15 minutes.
-        Ok(App { cfg, db, hub, limiter: Limiter::new(15 * 60, 10, 50), proxy, index })
+        Ok(App {
+            cfg,
+            db,
+            hub,
+            limiter: Limiter::new(15 * 60, 10, 50),
+            proxy,
+            index,
+            // Thirty registrations per address an hour (one per connection an app makes).
+            registrations: Limiter::new(3600, 30, 30),
+            mcp: crate::mcp::Sessions::default(),
+        })
     }
 
     /// The session cookie's name: `__Host-` makes browsers keep it to this exact site over HTTPS.
@@ -90,6 +106,15 @@ pub fn router(app: Shared) -> Router {
         .route("/admin/teams", get(admin::teams).post(admin::add_team))
         .route("/admin/teams/{id}", post(admin::change_team))
         .route("/admin/audit", get(admin::audit))
+        .route("/.well-known/oauth-protected-resource", get(oauth::protected_resource))
+        .route("/.well-known/oauth-protected-resource/mcp", get(oauth::protected_resource))
+        .route("/.well-known/oauth-authorization-server", get(oauth::authorization_server))
+        .route("/oauth/register", post(oauth::register))
+        .route("/oauth/authorize", get(oauth::authorize_page).post(oauth::authorize))
+        .route("/oauth/token", post(oauth::token))
+        .route("/account/apps", get(oauth::apps_page))
+        .route("/account/apps/{id}", post(oauth::disconnect))
+        .route("/mcp", post(mcp::post).get(mcp::get).delete(mcp::delete).layer(DefaultBodyLimit::max(max_upload)))
         .fallback(|lang: Lang| async move { Problem::new(StatusCode::NOT_FOUND, lang.t("Page not found.")) })
         .with_state(app)
 }

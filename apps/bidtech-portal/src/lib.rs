@@ -4,6 +4,8 @@
 //! - The collaboration hub with figcraft-server's file store behind the portal's authorization:
 //!   people join a file with a ticket the portal gives them ([`hub`]).
 //! - The web pages: sign-in, the file list, the editor's page, administration ([`web`]).
+//! - Agents over MCP with OAuth: an agent acts for one person, in a worker joined to the hub with
+//!   that person's ticket ([`oauth`], [`mcp`]).
 
 pub mod auth;
 pub mod browse;
@@ -11,6 +13,8 @@ pub mod config;
 pub mod db;
 pub mod hub;
 pub mod i18n;
+pub mod mcp;
+pub mod oauth;
 pub mod roles;
 pub mod secret;
 pub mod web;

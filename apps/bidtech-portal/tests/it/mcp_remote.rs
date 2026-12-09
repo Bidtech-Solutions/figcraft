@@ -1,0 +1,271 @@
+//! Agents over MCP as Claude reaches them: OAuth discovery, registration, PKCE and refresh, then
+//! `/mcp` with the person's access only, the command allowlist, live edits, and disconnecting.
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use axum::response::Response;
+use base64::Engine as _;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::util::{join, live, pump};
+use crate::web::{SITE, Web, location, text, web};
+
+const REDIRECT: &str = "http://localhost:4567/callback";
+const VERIFIER: &str = "a-verifier-of-enough-length-0123456789abcdefghijk";
+
+fn challenge(verifier: &str) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+async fn json_of(r: Response) -> Value {
+    serde_json::from_str(&text(r).await).unwrap()
+}
+
+async fn post_json(w: &Web, uri: &str, body: &Value, token: Option<&str>, session: Option<&str>) -> Response {
+    let mut r = Request::builder().method(Method::POST).uri(uri).header(header::CONTENT_TYPE, "application/json");
+    if let Some(t) = token {
+        r = r.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    if let Some(s) = session {
+        r = r.header("mcp-session-id", s);
+    }
+    w.send(r.body(Body::from(body.to_string())).unwrap()).await
+}
+
+async fn post_form(w: &Web, uri: &str, form: &[(&str, &str)]) -> Response {
+    let body: String =
+        form.iter().map(|(k, v)| format!("{}={}", bidtech_portal::web::encode(k), bidtech_portal::web::encode(v))).collect::<Vec<_>>().join("&");
+    let r = Request::builder().method(Method::POST).uri(uri).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    w.send(r.body(Body::from(body)).unwrap()).await
+}
+
+async fn register(w: &Web) -> String {
+    let r = post_json(w, "/oauth/register", &json!({"redirect_uris": [REDIRECT], "client_name": "Claude Code"}), None, None).await;
+    assert_eq!(r.status(), StatusCode::CREATED);
+    json_of(r).await["client_id"].as_str().unwrap().to_string()
+}
+
+fn authorize_query(client: &str, verifier: &str) -> String {
+    format!(
+        "/oauth/authorize?response_type=code&client_id={client}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state=xyz&resource={}",
+        bidtech_portal::web::encode(REDIRECT),
+        challenge(verifier),
+        bidtech_portal::web::encode(&format!("{SITE}/mcp"))
+    )
+}
+
+/// `email` signs in and lets `client` act for them: the authorization code.
+async fn code_for(w: &Web, email: &str, client: &str, verifier: &str) -> String {
+    let (cookie, csrf) = w.sign_in(email).await;
+    let q = authorize_query(client, verifier);
+    assert_eq!(w.get(&q, Some(&cookie)).await.status(), StatusCode::OK, "the consent page");
+    let mut form: Vec<(String, String)> = url::form_urlencoded::parse(q.split_once('?').unwrap().1.as_bytes()).into_owned().collect();
+    form.push(("csrf".into(), csrf));
+    form.push(("decision".into(), "allow".into()));
+    let pairs: Vec<(&str, &str)> = form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let r = w.post("/oauth/authorize", Some(&cookie), &pairs).await;
+    let to = location(&r);
+    assert!(to.starts_with(REDIRECT) && to.contains("state=xyz"), "{to}");
+    url::Url::parse(&to).unwrap().query_pairs().find(|(k, _)| k == "code").unwrap().1.to_string()
+}
+
+/// An access token for `email` through the whole flow.
+async fn token_for(w: &Web, email: &str) -> String {
+    let client = register(w).await;
+    let code = code_for(w, email, &client, VERIFIER).await;
+    let r = post_form(
+        w,
+        "/oauth/token",
+        &[("grant_type", "authorization_code"), ("code", &code), ("client_id", &client), ("redirect_uri", REDIRECT), ("code_verifier", VERIFIER)],
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    json_of(r).await["access_token"].as_str().unwrap().to_string()
+}
+
+/// An MCP session: its id.
+async fn initialize(w: &Web, token: &str) -> String {
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "Claude Code"}}});
+    let r = post_json(w, "/mcp", &init, Some(token), None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let id = r.headers().get("mcp-session-id").expect("a session id").to_str().unwrap().to_string();
+    let v = json_of(r).await;
+    assert!(v["result"]["instructions"].as_str().unwrap().contains("list_files"));
+    let done = post_json(w, "/mcp", &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), Some(token), Some(&id)).await;
+    assert_eq!(done.status(), StatusCode::ACCEPTED);
+    id
+}
+
+/// Call tool `name`: its result (`isError` set when it failed).
+async fn tool(w: &Web, token: &str, session: &str, name: &str, args: Value) -> Value {
+    let r = post_json(
+        w,
+        "/mcp",
+        &json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": name, "arguments": args}}),
+        Some(token),
+        Some(session),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    json_of(r).await
+}
+
+fn failed(v: &Value) -> bool {
+    v["result"]["isError"] == json!(true) || v.get("error").is_some()
+}
+
+fn payload(v: &Value) -> Value {
+    serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap_or("null")).unwrap_or(Value::Null)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn oauth_discovery_registration_pkce_and_refresh() {
+    let w = web();
+    let prm = json_of(w.get("/.well-known/oauth-protected-resource/mcp", None).await).await;
+    assert_eq!((prm["resource"].as_str(), prm["authorization_servers"][0].as_str()), (Some("https://figcraft.test/mcp"), Some(SITE)));
+    let asm = json_of(w.get("/.well-known/oauth-authorization-server", None).await).await;
+    assert_eq!(asm["code_challenge_methods_supported"], json!(["S256"]));
+    assert_eq!(asm["registration_endpoint"], json!(format!("{SITE}/oauth/register")));
+
+    // Redirects go over HTTPS or to this computer only.
+    let bad = post_json(&w, "/oauth/register", &json!({"redirect_uris": ["http://evil.example/cb"]}), None, None).await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    let client = register(&w).await;
+
+    // Signing in comes first; a redirect the client didn't register is never followed.
+    let q = authorize_query(&client, VERIFIER);
+    assert!(location(&w.get(&q, None).await).starts_with("/login?next="));
+    let (cookie, _) = w.sign_in("ada@example.com").await;
+    let elsewhere = q.replace(&bidtech_portal::web::encode(REDIRECT), &bidtech_portal::web::encode("https://evil.example/cb"));
+    let r = w.get(&elsewhere, Some(&cookie)).await;
+    assert_eq!((r.status(), location(&r)), (StatusCode::BAD_REQUEST, String::new()));
+
+    // The code works once, for the verifier it was made for.
+    let code = code_for(&w, "ada@example.com", &client, VERIFIER).await;
+    let exchange = |code: String, verifier: &'static str| {
+        let (w, client) = (&w, client.clone());
+        async move {
+            post_form(
+                w,
+                "/oauth/token",
+                &[
+                    ("grant_type", "authorization_code"),
+                    ("code", &code),
+                    ("client_id", &client),
+                    ("redirect_uri", REDIRECT),
+                    ("code_verifier", verifier),
+                ],
+            )
+            .await
+        }
+    };
+    let wrong = exchange(code.clone(), "another-verifier-of-enough-length-0123456789abcdef").await;
+    assert_eq!(json_of(wrong).await["error"], "invalid_grant");
+    let code = code_for(&w, "ada@example.com", &client, VERIFIER).await;
+    let tokens = json_of(exchange(code.clone(), VERIFIER).await).await;
+    assert!(tokens["access_token"].is_string() && tokens["refresh_token"].is_string());
+    assert_eq!(json_of(exchange(code, VERIFIER).await).await["error"], "invalid_grant", "a used code");
+
+    // A refresh token works once and brings new tokens.
+    let refresh = tokens["refresh_token"].as_str().unwrap();
+    let r = post_form(&w, "/oauth/token", &[("grant_type", "refresh_token"), ("refresh_token", refresh), ("client_id", &client)]).await;
+    let renewed = json_of(r).await;
+    assert!(renewed["access_token"].is_string());
+    let again = post_form(&w, "/oauth/token", &[("grant_type", "refresh_token"), ("refresh_token", refresh), ("client_id", &client)]).await;
+    assert_eq!(json_of(again).await["error"], "invalid_grant");
+    initialize(&w, renewed["access_token"].as_str().unwrap()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_needs_a_token_and_an_agent_reaches_only_its_person_s_files() {
+    let w = web();
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}});
+    let r = post_json(&w, "/mcp", &init, None, None).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let challenge = r.headers().get(header::WWW_AUTHENTICATE).unwrap().to_str().unwrap().to_string();
+    assert!(challenge.contains("resource_metadata=\"https://figcraft.test/.well-known/oauth-protected-resource/mcp\""), "{challenge}");
+    assert_eq!(post_json(&w, "/mcp", &init, Some("made-up"), None).await.status(), StatusCode::UNAUTHORIZED);
+
+    let cy = token_for(&w, "cy@example.com").await;
+    let cs = initialize(&w, &cy).await;
+    let tools = json_of(post_json(&w, "/mcp", &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), Some(&cy), Some(&cs)).await).await;
+    let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(names.contains(&"open_file") && names.contains(&"list_files") && names.contains(&"run_command"));
+    for gone in ["save_file", "pointer", "key", "type_text", "agent_folders"] {
+        assert!(!names.contains(&gone), "{gone} isn't offered");
+    }
+    // Cy has no access to Ada's Poster: not listed, not opened.
+    let listed = payload(&tool(&w, &cy, &cs, "list_files", json!({})).await);
+    assert!(!listed.to_string().contains(&w.f.file));
+    assert!(failed(&tool(&w, &cy, &cs, "open_file", json!({"file": w.f.file})).await));
+    assert!(failed(&tool(&w, &cy, &cs, "run_command", json!({"command": "shape.rectangle", "params": {}})).await), "nothing open");
+
+    // Another person's token doesn't reach Cy's session.
+    let ada = token_for(&w, "ada@example.com").await;
+    let r = post_json(&w, "/mcp", &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}), Some(&ada), Some(&cs)).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let s = initialize(&w, &ada).await;
+    let listed = payload(&tool(&w, &ada, &s, "list_files", json!({})).await);
+    assert!(listed.to_string().contains(&w.f.file), "{listed}");
+    let opened = tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await;
+    assert_eq!(payload(&opened)["access"], "owner", "{opened}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forbidden_commands_fail_also_inside_a_batch() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let before = payload(&tool(&w, &ada, &s, "inspect_document", json!({})).await).to_string();
+    for (cmd, params) in [("file.save", json!({"path": "/tmp/x.figcraft"})), ("pref.userName", json!({"name": "x"})), ("collab.leave", json!({}))] {
+        assert!(failed(&tool(&w, &ada, &s, "run_command", json!({"command": cmd, "params": params})).await), "{cmd}");
+    }
+    let hidden = json!({"commands": [
+        {"command": "shape.rectangle", "params": {"x": 0, "y": 0, "width": 10, "height": 10}},
+        {"command": "command.batch", "params": {"commands": [{"command": "collab.leave"}]}},
+    ]});
+    assert!(failed(&tool(&w, &ada, &s, "batch", hidden).await), "a forbidden step anywhere fails the batch");
+    let r = post_json(
+        &w,
+        "/mcp",
+        &json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "save_file", "arguments": {"path": "/tmp/x"}}}),
+        Some(&ada),
+        Some(&s),
+    )
+    .await;
+    assert!(json_of(r).await.get("error").is_some(), "tools that aren't offered are refused");
+    let after = payload(&tool(&w, &ada, &s, "inspect_document", json!({})).await).to_string();
+    assert_eq!(before, after, "nothing changed: the batch's first step didn't run either");
+    // A design command works.
+    assert!(!failed(
+        &tool(&w, &ada, &s, "run_command", json!({"command": "shape.rectangle", "params": {"x": 0, "y": 0, "width": 10, "height": 10}})).await
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_s_edits_show_live_and_disconnecting_it_stops_it() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    let mut a = join(&w.f.link(&w.f.file, &w.f.ticket(w.f.owner)), "Ada");
+    pump(&mut [&mut a], "Ada in", |s| live(s[0]));
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    pump(&mut [&mut a], "the agent in Ada's file", |s| s[0].live().peers.values().any(|p| p.name == "Claude Code (Ada)"));
+
+    let made = tool(&w, &ada, &s, "run_command", json!({"command": "shape.rectangle", "params": {"x": 5, "y": 5, "width": 30, "height": 30}})).await;
+    assert!(!failed(&made), "{made}");
+    let id = payload(&made)["id"].as_u64().unwrap();
+    pump(&mut [&mut a], "the rectangle at Ada", |s| s[0].doc().unwrap().contains(figcraft_collab::NodeId(id)));
+
+    // Disconnecting the app: its token stops working and it leaves the file.
+    let (cookie, csrf) = w.sign_in("ada@example.com").await;
+    assert!(text(w.get("/account/apps", Some(&cookie)).await).await.contains("Claude Code"));
+    let grant = w.f.db.grants_of(w.f.owner).unwrap()[0].id;
+    let r = w.post(&format!("/account/apps/{grant}"), Some(&cookie), &[("csrf", &csrf)]).await;
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    pump(&mut [&mut a], "the agent gone", |s| !s[0].live().peers.values().any(|p| p.name == "Claude Code (Ada)"));
+    let r = post_json(&w, "/mcp", &json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}), Some(&ada), Some(&s)).await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+}

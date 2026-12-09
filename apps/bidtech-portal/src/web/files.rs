@@ -238,7 +238,7 @@ pub async fn new_folder(State(app): State<Shared>, me: Signed, headers: HeaderMa
 
 /// Keep `doc` as a new file named `name` in `folder`, owned by `user`: its id. None: `user` may
 /// not add files there.
-fn add_document(app: &Shared, user: i64, folder: Option<i64>, name: &str, doc: Document) -> Result<Option<String>, String> {
+pub(crate) fn add_document(app: &Shared, user: i64, folder: Option<i64>, name: &str, doc: Document) -> Result<Option<String>, String> {
     if !may_add(&app.db, user, folder)? {
         return Ok(None);
     }

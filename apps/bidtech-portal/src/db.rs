@@ -11,7 +11,8 @@ use crate::roles::{Grant, Object, Principal, Role, Subject, effective};
 use crate::secret::{self, now};
 
 /// The schema, one entry per version: a database at version n runs the entries after n.
-const MIGRATIONS: &[&str] = &[r"
+const MIGRATIONS: &[&str] = &[
+    r"
 CREATE TABLE users (
     id INTEGER PRIMARY KEY,
     email TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -103,7 +104,40 @@ CREATE TABLE audit (
     target TEXT NOT NULL,
     detail TEXT NOT NULL
 );
-"];
+",
+    r"
+CREATE TABLE oauth_clients (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    redirect_uris TEXT NOT NULL,
+    created INTEGER NOT NULL
+);
+CREATE TABLE oauth_codes (
+    hash TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    redirect_uri TEXT NOT NULL,
+    challenge TEXT NOT NULL,
+    expires INTEGER NOT NULL
+);
+CREATE TABLE oauth_grants (
+    id INTEGER PRIMARY KEY,
+    client_id TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created INTEGER NOT NULL,
+    last_used INTEGER,
+    revoked INTEGER
+);
+CREATE TABLE oauth_tokens (
+    hash TEXT PRIMARY KEY,
+    grant_id INTEGER NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('access', 'refresh')),
+    expires INTEGER NOT NULL
+);
+CREATE INDEX oauth_tokens_grant ON oauth_tokens (grant_id);
+ALTER TABLE tickets ADD COLUMN grant_id INTEGER REFERENCES oauth_grants(id) ON DELETE CASCADE;
+",
+];
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -189,6 +223,8 @@ pub struct Ticket {
     pub expires: i64,
     /// The role it was last let in with (None: not used yet).
     pub admitted: Option<Role>,
+    /// The OAuth grant an MCP worker's ticket acts under: it stops when the grant is revoked.
+    pub grant: Option<i64>,
 }
 
 impl Ticket {
@@ -246,10 +282,11 @@ fn ticket_row(r: &Row<'_>) -> rusqlite::Result<Ticket> {
         session_hash: r.get(4)?,
         expires: r.get(5)?,
         admitted: r.get::<_, Option<String>>(6)?.and_then(|s| Role::parse(&s)),
+        grant: r.get(7)?,
     })
 }
 
-const TICKET_COLS: &str = "id, file_id, user_id, share_link_id, session_hash, expires, admitted";
+const TICKET_COLS: &str = "id, file_id, user_id, share_link_id, session_hash, expires, admitted, grant_id";
 
 fn object_cols(o: &Object) -> (&'static str, String) {
     match o {
@@ -851,6 +888,21 @@ impl Db {
         Ok(token)
     }
 
+    /// A ticket for an MCP worker acting for `user` under OAuth grant `grant` to join `file`
+    /// (through a share link, when `share_link` is set), valid `ttl` seconds and while the grant
+    /// isn't revoked.
+    pub fn create_mcp_ticket(&self, file: &str, user: i64, share_link: Option<i64>, grant: i64, ttl: i64) -> Result<String> {
+        let token = secret::token()?;
+        let t = now();
+        self.c()
+            .execute(
+                "INSERT INTO tickets (hash, file_id, user_id, share_link_id, kind, created, expires, grant_id) VALUES (?1, ?2, ?3, ?4, 'mcp', ?5, ?6, ?7)",
+                params![secret::hash(&token), file, user, share_link, t, t + ttl, grant],
+            )
+            .map_err(sql)?;
+        Ok(token)
+    }
+
     /// The unexpired ticket a token stands for.
     pub fn ticket(&self, token: &str) -> Result<Option<Ticket>> {
         self.c()
@@ -901,6 +953,11 @@ impl Db {
         {
             return Ok(None);
         }
+        if let Some(g) = t.grant
+            && !self.grant(g)?.is_some_and(|g| g.revoked.is_none())
+        {
+            return Ok(None);
+        }
         let Some(who) = self.principal(t.user)? else { return Ok(None) };
         if who.disabled || self.file_trashed(&t.file)? {
             return Ok(None);
@@ -911,6 +968,148 @@ impl Db {
             None => None,
         };
         Ok(own.max(link))
+    }
+
+    // ---- OAuth (agents such as Claude acting for a person over MCP) --------------------------------
+
+    /// Register a client (dynamic client registration): its id.
+    pub fn create_client(&self, name: &str, redirect_uris: &[String]) -> Result<String> {
+        let id = secret::token()?;
+        let uris = serde_json::to_string(redirect_uris).map_err(|e| e.to_string())?;
+        self.c()
+            .execute("INSERT INTO oauth_clients (id, name, redirect_uris, created) VALUES (?1, ?2, ?3, ?4)", params![id, name, uris, now()])
+            .map_err(sql)?;
+        Ok(id)
+    }
+
+    pub fn client(&self, id: &str) -> Result<Option<OAuthClient>> {
+        self.c()
+            .query_row("SELECT id, name, redirect_uris FROM oauth_clients WHERE id = ?1", [id], |r| {
+                let uris: String = r.get(2)?;
+                Ok(OAuthClient { id: r.get(0)?, name: r.get(1)?, redirect_uris: serde_json::from_str(&uris).unwrap_or_default() })
+            })
+            .optional()
+            .map_err(sql)
+    }
+
+    /// A one-time authorization code for `user` and `client`, valid `ttl` seconds: the code.
+    pub fn create_code(&self, client: &str, user: i64, redirect_uri: &str, challenge: &str, ttl: i64) -> Result<String> {
+        let code = secret::token()?;
+        self.c()
+            .execute(
+                "INSERT INTO oauth_codes (hash, client_id, user_id, redirect_uri, challenge, expires) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![secret::hash(&code), client, user, redirect_uri, challenge, now() + ttl],
+            )
+            .map_err(sql)?;
+        Ok(code)
+    }
+
+    /// Use up an authorization code: what it was issued for, if it is still valid.
+    pub fn take_code(&self, code: &str) -> Result<Option<OAuthCode>> {
+        let c = self.c();
+        let h = secret::hash(code);
+        let found = c
+            .query_row(
+                "SELECT client_id, user_id, redirect_uri, challenge FROM oauth_codes WHERE hash = ?1 AND expires > ?2",
+                params![h, now()],
+                |r| Ok(OAuthCode { client: r.get(0)?, user: r.get(1)?, redirect_uri: r.get(2)?, challenge: r.get(3)? }),
+            )
+            .optional()
+            .map_err(sql)?;
+        c.execute("DELETE FROM oauth_codes WHERE hash = ?1", [h]).map_err(sql)?;
+        Ok(found)
+    }
+
+    pub fn create_grant(&self, client: &str, user: i64) -> Result<i64> {
+        let c = self.c();
+        c.execute("INSERT INTO oauth_grants (client_id, user_id, created) VALUES (?1, ?2, ?3)", params![client, user, now()]).map_err(sql)?;
+        Ok(c.last_insert_rowid())
+    }
+
+    pub fn grant(&self, id: i64) -> Result<Option<OAuthGrant>> {
+        self.c()
+            .query_row(
+                "SELECT g.id, g.client_id, c.name, g.user_id, g.created, g.last_used, g.revoked FROM oauth_grants g
+                 JOIN oauth_clients c ON c.id = g.client_id WHERE g.id = ?1",
+                [id],
+                grant_row,
+            )
+            .optional()
+            .map_err(sql)
+    }
+
+    /// `user`'s grants that aren't revoked, newest first.
+    pub fn grants_of(&self, user: i64) -> Result<Vec<OAuthGrant>> {
+        let c = self.c();
+        let mut st = c
+            .prepare(
+                "SELECT g.id, g.client_id, c.name, g.user_id, g.created, g.last_used, g.revoked FROM oauth_grants g
+                 JOIN oauth_clients c ON c.id = g.client_id WHERE g.user_id = ?1 AND g.revoked IS NULL ORDER BY g.id DESC",
+            )
+            .map_err(sql)?;
+        st.query_map([user], grant_row).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    /// Revoke a grant: its tokens stop working (its workers' tickets with it, see
+    /// [`ticket_role`](Self::ticket_role)).
+    pub fn revoke_grant(&self, id: i64) -> Result<()> {
+        let c = self.c();
+        c.execute("UPDATE oauth_grants SET revoked = ?1 WHERE id = ?2 AND revoked IS NULL", params![now(), id]).map_err(sql)?;
+        c.execute("DELETE FROM oauth_tokens WHERE grant_id = ?1", [id]).map_err(sql).map(|_| ())
+    }
+
+    /// A new token of `kind` ("access" or "refresh") for `grant`, valid `ttl` seconds.
+    pub fn create_token(&self, grant: i64, kind: &str, ttl: i64) -> Result<String> {
+        let token = secret::token()?;
+        self.c()
+            .execute(
+                "INSERT INTO oauth_tokens (hash, grant_id, kind, expires) VALUES (?1, ?2, ?3, ?4)",
+                params![secret::hash(&token), grant, kind, now() + ttl],
+            )
+            .map_err(sql)?;
+        Ok(token)
+    }
+
+    /// The live grant a token of `kind` stands for: unexpired, the grant not revoked, its account
+    /// enabled. An access token also marks the grant used.
+    pub fn token_grant(&self, token: &str, kind: &str) -> Result<Option<OAuthGrant>> {
+        let id: Option<i64> = self
+            .c()
+            .query_row(
+                "SELECT t.grant_id FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id JOIN users u ON u.id = g.user_id
+                 WHERE t.hash = ?1 AND t.kind = ?2 AND t.expires > ?3 AND g.revoked IS NULL AND u.disabled = 0",
+                params![secret::hash(token), kind, now()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        let Some(id) = id else { return Ok(None) };
+        if kind == "access" {
+            self.c().execute("UPDATE oauth_grants SET last_used = ?1 WHERE id = ?2", params![now(), id]).map_err(sql)?;
+        }
+        self.grant(id)
+    }
+
+    /// Use up a refresh token (rotation: each works once): the grant it was for.
+    pub fn take_refresh(&self, token: &str) -> Result<Option<OAuthGrant>> {
+        let g = self.token_grant(token, "refresh")?;
+        self.c().execute("DELETE FROM oauth_tokens WHERE hash = ?1", [secret::hash(token)]).map_err(sql)?;
+        Ok(g)
+    }
+
+    /// Forget expired codes and tokens, and clients registered over a day ago that nobody
+    /// authorized.
+    pub fn sweep_oauth(&self) -> Result<()> {
+        let c = self.c();
+        let t = now();
+        c.execute("DELETE FROM oauth_codes WHERE expires < ?1", [t]).map_err(sql)?;
+        c.execute("DELETE FROM oauth_tokens WHERE expires < ?1", [t]).map_err(sql)?;
+        c.execute(
+            "DELETE FROM oauth_clients WHERE created < ?1 AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id = oauth_clients.id)",
+            [t - 86_400],
+        )
+        .map_err(sql)?;
+        Ok(())
     }
 
     // ---- audit ------------------------------------------------------------------------------------
@@ -939,6 +1138,48 @@ impl Db {
             .collect::<rusqlite::Result<_>>()
             .map_err(sql)
     }
+}
+
+/// A registered OAuth client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OAuthClient {
+    pub id: String,
+    pub name: String,
+    pub redirect_uris: Vec<String>,
+}
+
+/// What an authorization code was issued for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OAuthCode {
+    pub client: String,
+    pub user: i64,
+    pub redirect_uri: String,
+    /// The PKCE S256 challenge.
+    pub challenge: String,
+}
+
+/// A person's permission for a client to act for them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OAuthGrant {
+    pub id: i64,
+    pub client: String,
+    pub client_name: String,
+    pub user: i64,
+    pub created: i64,
+    pub last_used: Option<i64>,
+    pub revoked: Option<i64>,
+}
+
+fn grant_row(r: &Row<'_>) -> rusqlite::Result<OAuthGrant> {
+    Ok(OAuthGrant {
+        id: r.get(0)?,
+        client: r.get(1)?,
+        client_name: r.get(2)?,
+        user: r.get(3)?,
+        created: r.get(4)?,
+        last_used: r.get(5)?,
+        revoked: r.get(6)?,
+    })
 }
 
 /// One audit log line; `email` is empty when nobody signed in did it.

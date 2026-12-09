@@ -157,6 +157,7 @@ pub async fn change_person(
                 a.db.set_user_flags(id, p.admin, disabled)?;
                 if disabled {
                     a.db.end_sessions_of(id)?;
+                    a.mcp.end_user(id);
                 }
                 None
             }

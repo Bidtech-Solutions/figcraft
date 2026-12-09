@@ -106,7 +106,7 @@ async fn housekeeping(app: Arc<App>) {
         let sweep = n.is_multiple_of(60);
         let done = tokio::task::spawn_blocking(move || -> Result<(), String> {
             hub::reconcile(&a.db, &a.hub)?;
-            if sweep { a.db.sweep() } else { Ok(()) }
+            if sweep { a.db.sweep().and_then(|()| a.db.sweep_oauth()) } else { Ok(()) }
         })
         .await;
         match done {

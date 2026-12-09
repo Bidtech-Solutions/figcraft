@@ -63,7 +63,8 @@ pub fn page(lang: Lang, title: &str, who: Option<(&str, &str, bool)>, body: Mark
                                 a href="/admin/teams" { (lang.t("Teams")) } " · "
                                 a href="/admin/audit" { (lang.t("Audit log")) } " · "
                             }
-                            a href="/account" { (lang.t("Account")) }
+                            a href="/account" { (lang.t("Account")) } " · "
+                            a href="/account/apps" { (lang.t("Connected apps")) }
                         }
                         span.muted { (lang.f("Signed in as {}", name)) }
                         form method="post" action="/logout" {

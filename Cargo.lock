@@ -605,6 +605,7 @@ dependencies = [
  "figcraft-collab-net",
  "figcraft-engine",
  "figcraft-format",
+ "figcraft-mcp",
  "figcraft-server",
  "getrandom 0.4.3",
  "log",
@@ -618,6 +619,7 @@ dependencies = [
  "tower",
  "tower-http",
  "tungstenite",
+ "url",
 ]
 
 [[package]]
