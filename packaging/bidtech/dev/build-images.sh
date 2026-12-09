@@ -39,8 +39,15 @@ echo "== web site"
 version="$(tr -d '\r' <"$root/Cargo.toml" | awk '/^\[/ { p = ($0 == "[workspace.package]"); next } p && $1 == "version" { gsub(/[" ]/, "", $3); print $3; exit }')"
 [[ -n "$version" ]] || { echo "error: no [workspace.package] version in Cargo.toml" >&2; exit 1; }
 # The wasm's release build (fat LTO) takes much more memory per job than a native build: with the
-# usual 6 jobs it filled Docker Desktop's ~6 GB VM and the daemon stopped answering. WEB_CPUS: 3.
-DEV_CPUS="${WEB_CPUS:-3}" FIGCRAFT_VERSION="$version" FIGCRAFT_DEFAULT_SERVER="$ws" CRAFT_FONTS_DIR=/fonts CRAFT_FONTS_REQUIRED=1 \
+# usual 6 jobs it filled Docker Desktop's ~6 GB VM and the daemon stopped answering, and even with 3
+# its final link was killed. For these local images the wasm is built with thin LTO and several
+# codegen units (bigger, so the size gate is raised); WEB_FULL=1 builds it as CI does, given the
+# memory. The deploy workflow always builds the real profile.
+web_env=(DEV_CPUS="${WEB_CPUS:-3}")
+if [[ "${WEB_FULL:-0}" != 1 ]]; then
+  web_env+=(CARGO_PROFILE_WEB_RELEASE_LTO=thin CARGO_PROFILE_WEB_RELEASE_CODEGEN_UNITS=8 FIGCRAFT_WASM_MAX_BYTES=62914560)
+fi
+env "${web_env[@]}" FIGCRAFT_VERSION="$version" FIGCRAFT_DEFAULT_SERVER="$ws" CRAFT_FONTS_DIR=/fonts CRAFT_FONTS_REQUIRED=1 \
   "$cargo_sh" --run bash -euc 'export XDG_CACHE_HOME=/target/.cache; git config --global --add safe.directory /src; packaging/web/package.sh'
 
 out="$root/dist/bidtech"

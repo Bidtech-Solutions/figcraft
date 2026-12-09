@@ -17,7 +17,7 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 
 ## Sedang dikerjakan
 
-Fase 0: build ulang image lokal (`dev/local.sh build p0a`, build web dibatasi 3 job), lalu deploy lokal, rollback, backup/restore. Portal: halaman web sudah lulus test; berikutnya `figcraft-web` (`portal.rs`) dan image portal.
+Fase 0 selesai secara lokal. Fase 1: `apps/figcraft-web/src/portal.rs` (ditulis, belum dites), lalu image portal (`Dockerfile.portal` ditulis), compose Fase 1, deploy lokal, Playwright.
 
 ## Selesai
 
@@ -35,9 +35,9 @@ Fase 0
 - [x] Lingkungan build di Docker (`dev/cargo.sh`), stack lokal (`compose.local.yml`, `dev/local.sh`)
 - [x] shellcheck dan `nginx -t`
 - [x] Test `figcraft-server` di container (baseline sebelum mengubah apa pun): 143 lulus
-- [ ] Build image lokal, deploy lokal lewat `deploy.sh`, cek `/app/` dan `/ws/` lewat Traefik
-- [ ] Skenario gagal: image rusak harus kembali ke versi sebelumnya
-- [ ] Backup dan uji restore
+- [x] Build image lokal, deploy lokal lewat `deploy.sh`, cek `/app/` dan `/ws/` lewat Traefik
+- [x] Skenario gagal: image rusak harus kembali ke versi sebelumnya
+- [x] Backup dan uji restore (store belum berisi file desain; diulang dengan file asli di Fase 1)
 
 Fase 1 (portal `apps/bidtech-portal`)
 - [x] Kerangka crate, database SQLite dan migrasi
@@ -63,6 +63,10 @@ Fase 3
 | Tanggal | Apa | Hasil |
 |---|---|---|
 | 2026-12-08 | shellcheck (7 skrip), `nginx -t` | lulus |
+| 2026-12-09 | Fase 0 lokal lewat Traefik (`figcraft.localhost`, image `p0a`, wasm profil ringan) | lulus: `/` 302 ke `/app/`; `/app/` 200 dengan meta `figcraft-server` dan `figcraft-workspace`; wasm 200 `application/wasm`, gzip, `immutable`; HSTS dan `nosniff`; HTTP 301 ke HTTPS; `/ws/healthz` 200; upgrade WebSocket `/ws/` 101 |
+| 2026-12-09 | IP allowlist | lulus: alamat di luar daftar mendapat 403 di `/app/` dan `/ws/`; di dalam daftar 200 |
+| 2026-12-09 | `deploy.sh` dengan image rusak (`p0bad`, server tidak pernah sehat) | lulus: keluar dengan kode 1, log 50 baris, `p0a` jalan lagi dan sehat, `.deployed-tag` tetap `p0a`, backup deploy dibuat, data utuh |
+| 2026-12-09 | `backup.sh nightly` lalu hapus data lalu pulihkan dengan perintah README | lulus: berkas kembali dengan pemilik 65532, server sehat. Catatan: store belum berisi file desain |
 | 2026-12-08 | `cargo test -p figcraft-server` (container) | 143 lulus |
 | 2026-12-08 | `bidtech-portal` setelah halaman web: fmt, clippy `-D warnings`, test | lulus; 17 unit, 17 integration (9 hub + 8 web: login dan batas percobaan, cookie `__Host-` HttpOnly Secure, CSRF dan Origin, halaman editor berisi tiket hanya untuk yang berhak, logout memutus editor, undangan sekali pakai, admin menonaktifkan memutus sesi, impor `.figcraft`, file statis) |
 | 2026-12-08 | `bidtech-portal` (awal): fmt, clippy `-D warnings`, test | lulus; 2 unit (tabel peran), 9 integration (hub: tanpa tiket, tiket file lain, viewer lewat klien mentah ditolak `VIEW_ONLY`, cabut akses, naik peran, logout, trash, jalur manage/publish/resolve/team ditolak, admin hanya dari loopback) |
@@ -84,4 +88,5 @@ Fase 3
 ## Masalah
 
 - Checkout Windows memakai CRLF (`core.autocrlf=true`), sehingga `packaging/env.sh` tidak bisa membaca versi dari `Cargo.toml` di container Linux. Diatasi di `dev/build-images.sh`: versi dibaca di sini dan dikirim sebagai `FIGCRAFT_VERSION`. CI (checkout Linux) tidak terdampak.
-- Build wasm release (LTO fat) dengan 6 job membuat VM Docker Desktop (sekitar 6 GB) kehabisan memori; daemon berhenti menjawab (HTTP 500). `dev/build-images.sh` kini membatasi build web ke 3 job (`WEB_CPUS`).
+- Build wasm release (LTO fat) dengan 6 job membuat VM Docker Desktop (sekitar 6 GB) kehabisan memori; daemon berhenti menjawab (HTTP 500). `dev/build-images.sh` kini membatasi build web ke 3 job (`WEB_CPUS`). Dengan 3 job pun link akhir (LTO fat) dimatikan karena kehabisan memori. Keputusan: image **lokal** membangun wasm dengan LTO thin dan 8 codegen unit (batas ukuran dinaikkan ke 60 MiB khusus lokal); CI dan produksi tetap memakai profil `web-release` asli. `WEB_FULL=1` memakai profil asli bila memori cukup. Alternatif (menaikkan memori VM lewat `.wslconfig`) tidak diambil karena mengubah pengaturan komputer operator.
+- Docker Desktop sempat mati sendiri (kemungkinan tertutup semalam) dan sekali macet; dijalankan ulang dengan `docker desktop start/restart`. Container proyek lain di komputer ini tidak disentuh (semuanya sudah berhenti sebelumnya).
