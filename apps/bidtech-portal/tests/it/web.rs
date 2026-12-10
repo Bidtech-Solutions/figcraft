@@ -53,6 +53,15 @@ pub fn web_with(env: &[(&str, &str)], mail: Option<Arc<dyn bidtech_portal::mail:
 }
 
 impl Web {
+    /// Cut everyone joined to `file` off for good, as a lost connection does: their tickets are
+    /// revoked at the hub and forgotten, so they can't come back with them.
+    pub fn cut_off(&self, file: &str) {
+        for t in self.app.db.admitted_tickets().unwrap().into_iter().filter(|t| t.file == file) {
+            self.app.hub.revoke(&t.file, &t.link()).unwrap();
+            self.app.db.delete_ticket(t.id).unwrap();
+        }
+    }
+
     pub async fn send(&self, r: Request<Body>) -> Response {
         web::router(self.app.clone()).oneshot(r).await.unwrap()
     }

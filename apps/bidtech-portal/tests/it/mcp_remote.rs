@@ -669,6 +669,26 @@ async fn a_page_snapshot_becomes_frames_text_and_pictures_in_one_undo_step() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_agent_cut_off_from_its_file_is_joined_again_by_its_next_call() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let make =
+        |name: &'static str| json!({"commands": [{"command": "node.create", "params": {"type": "frame", "name": name, "width": 10, "height": 10}}]});
+    assert!(!failed(&tool(&w, &ada, &s, "batch", make("Before")).await));
+    // The connection ends for good (its ticket can't bring it back).
+    w.cut_off(&w.f.file);
+    let r = tool(&w, &ada, &s, "batch", make("After")).await;
+    assert!(!failed(&r), "no open_file needed: {r}");
+    assert!(r.to_string().contains("rejoined"), "the answer says it joined again: {r}");
+    let found = payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "After"})).await);
+    assert_eq!(found["total"], json!(1), "{found}");
+    // What was there before is still there: the file, not a fresh one.
+    assert_eq!(payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "Before"})).await)["total"], json!(1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_file_the_agent_just_made_opens_and_takes_a_design() {
     let w = web();
     let ada = token_for(&w, "ada@example.com").await;

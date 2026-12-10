@@ -40,6 +40,10 @@ const IDLE: Duration = Duration::from_secs(30 * 60);
 const TICKET_SECS: i64 = 12 * 3600;
 /// How long a tool call waits for the server to confirm the agent's changes.
 const CONFIRM: Duration = Duration::from_secs(15);
+/// How long joining a file may take.
+const JOIN_WAIT: Duration = Duration::from_secs(30);
+/// How long the engine's own reconnect gets before a call joins the file again.
+const RECONNECT_WAIT: Duration = Duration::from_secs(10);
 /// Renders (screenshots, exports) at once across every session: one agent's large render must not
 /// slow everyone's editor, which shares the process.
 const RENDERS_AT_ONCE: usize = 2;
@@ -369,6 +373,7 @@ const INSTRUCTIONS: &str = "This is the Bidtech FigCraft portal. Files live on t
 call list_files, then open_file with a file's id (or create_file) before using the other tools. You act with the access of \
 the person who connected you; people in the file see your edits live. Paths on disk, other servers and UI input are not \
 available.\n\
+- Staying in the file: if the connection to it ends while you think, your next call joins it again first and its answer says `rejoined`; open_file again only when a call says joining failed.
 - Saving: changes save to the portal automatically. A call that changes the design ends with `{\"saved\": true}` once the \
 server has them; `saved: false` with a `stage` means they are still on their way.\n\
 - Retrying: give a call that changes the design an `opId` (any unique text). If the answer is lost (a dropped connection, \
@@ -455,6 +460,8 @@ struct Worker {
     renders: render::Jobs,
     /// A session of its own for `measure_text`, outside the file.
     measurer: Option<Session>,
+    /// The current call joined the file again first (its answer says so).
+    rejoined: bool,
 }
 
 /// Takes a worker's session off the open ones when its thread ends, however it ends.
@@ -524,6 +531,7 @@ impl Worker {
             cursor_moved: None,
             renders: render::Jobs::new(),
             measurer: None,
+            rejoined: false,
         }
     }
 
@@ -576,7 +584,13 @@ impl Worker {
             again["id"] = id.clone();
             return again;
         }
-        let r = self.run_tool(id, &name, args, &mut msg);
+        let mut r = self.run_tool(id, &name, args, &mut msg);
+        if std::mem::take(&mut self.rejoined)
+            && let Some(content) = r.pointer_mut("/result/content").and_then(Value::as_array_mut)
+        {
+            let note = json!({"rejoined": true, "note": "the connection to the file had ended: you were joined again before this call ran"});
+            content.push(json!({"type": "text", "text": note.to_string()}));
+        }
         let ok = r.get("error").is_none() && r.pointer("/result/isError") != Some(&json!(true));
         log::info!("mcp {} {name}: {} ms, {}", self.tag, start.elapsed().as_millis(), if ok { "ok" } else { "error" });
         if let Some(op) = op.filter(|_| ok) {
@@ -629,8 +643,9 @@ impl Worker {
             if self.file.is_none() {
                 return tool_error(id, "Open a file first: list_files, then open_file with its id.");
             }
-            if !self.live() {
-                return tool_error(id, "You are no longer in the file (your access changed, or the connection ended): call open_file again.");
+            match self.ensure_live() {
+                Ok(again) => self.rejoined = again,
+                Err(e) => return tool_error(id, e),
             }
         }
         if let Err(e) = self.own_document(&mut args) {
@@ -1063,37 +1078,79 @@ impl Worker {
 
     fn open_file(&mut self, args: &Value) -> Result<Value, String> {
         let file = args.get("file").and_then(Value::as_str).ok_or("`file` must be a file id")?.to_string();
+        let (role, name) = self.join(&file)?;
+        self.app.db.audit(Some(self.user), "agent opened file", &file, &self.agent)?;
+        Ok(json!({"file": file, "name": name, "access": role.id(), "document": format!("{}{file}", Session::FILE_LINK_PREFIX)}))
+    }
+
+    /// Join `file` with a fresh engine session (nothing of the last one lingers): the agent's role
+    /// in it and the file's name. Err says why it couldn't.
+    fn join(&mut self, file: &str) -> Result<(Role, String), String> {
         let db = &self.app.db;
-        let (role, link) = browse::open_role(db, self.user, &file)?.ok_or("no such file, or you don't have access")?;
-        let name = db.file(&file)?.map(|f| f.name).unwrap_or_default();
+        let (role, link) = browse::open_role(db, self.user, file)?.ok_or("no such file, or you don't have access")?;
+        let name = db.file(file)?.map(|f| f.name).unwrap_or_default();
         let person = db.user(self.user)?.map(|u| u.name).unwrap_or_default();
-        let token = db.create_mcp_ticket(&file, self.user, link, self.grant, TICKET_SECS)?;
-        db.audit(Some(self.user), "agent opened file", &file, &self.agent)?;
+        let token = db.create_mcp_ticket(file, self.user, link, self.grant, TICKET_SECS)?;
         self.leave();
         // A fresh engine session per file: nothing of the last one lingers.
         let mut session = Session::new();
         session.execute("pref.userName", &json!({"name": format!("{} ({person})", self.agent)})).map_err(|e| e.to_string())?;
         *self.headless.borrow_mut() = Headless::with_session(session);
-        let invite = Invite::new(format!("127.0.0.1:{}", self.app.hub.addr().port()), &file, &token).link();
+        let invite = Invite::new(format!("127.0.0.1:{}", self.app.hub.addr().port()), file, &token).link();
         self.headless.borrow_mut().session.execute("collab.join", &json!({"link": invite})).map_err(|e| e.to_string())?;
-        self.file = Some(file.clone());
+        self.file = Some(file.to_string());
         let start = Instant::now();
         loop {
             self.poll();
             let (live, failed) = {
                 let h = self.headless.borrow();
                 let l = h.session.live();
-                (l.status == figcraft_engine::live::Status::Live && l.syncing(), matches!(l.status, figcraft_engine::live::Status::Failed { .. }))
+                let failed = match &l.status {
+                    figcraft_engine::live::Status::Failed { reason } => Some(reason.clone()),
+                    _ => None,
+                };
+                (l.status == figcraft_engine::live::Status::Live && l.syncing(), failed)
             };
             if live {
-                return Ok(json!({"file": file, "name": name, "access": role.id(), "document": format!("{}{file}", Session::FILE_LINK_PREFIX)}));
+                log::info!("mcp {}: joined a file in {} ms", self.tag, start.elapsed().as_millis());
+                return Ok((role, name));
             }
-            if failed || start.elapsed() > Duration::from_secs(30) {
+            if let Some(reason) = failed {
                 self.file = None;
-                return Err("couldn't join the file: try again".into());
+                log::warn!("mcp {}: couldn't join a file after {} ms: {reason}", self.tag, start.elapsed().as_millis());
+                return Err(format!("couldn't join the file: {reason}"));
+            }
+            if start.elapsed() > JOIN_WAIT {
+                self.file = None;
+                log::warn!("mcp {}: couldn't join a file within {} s", self.tag, JOIN_WAIT.as_secs());
+                return Err(format!("couldn't join the file within {} seconds: try again", JOIN_WAIT.as_secs()));
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Make sure the agent is still in its file before a call: the engine's own reconnect gets
+    /// [`RECONNECT_WAIT`] (it keeps changes not yet sent); a connection lost for good is joined
+    /// again. Ok(true): joined again.
+    fn ensure_live(&mut self) -> Result<bool, String> {
+        use figcraft_engine::live::Status;
+        let start = Instant::now();
+        loop {
+            self.poll();
+            let status = self.headless.borrow().session.live().status.clone();
+            match status {
+                Status::Live => return Ok(false),
+                Status::Connecting | Status::Reconnecting { .. } if start.elapsed() < RECONNECT_WAIT => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => break,
+            }
+        }
+        let file = self.file.clone().ok_or("Open a file first: list_files, then open_file with its id.")?;
+        log::info!("mcp {}: the connection to the file had ended; joining again", self.tag);
+        self.join(&file).map(|_| true).map_err(|e| {
+            format!("You are no longer in the file, and joining it again failed ({e}): check you still have access, then call open_file.")
+        })
     }
 
     /// After a panic: forget the file and start a fresh engine session, so whatever the panic left
