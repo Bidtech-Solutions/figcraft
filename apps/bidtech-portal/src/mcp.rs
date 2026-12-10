@@ -38,6 +38,9 @@ const IDLE: Duration = Duration::from_secs(30 * 60);
 /// How long a worker's ticket to a file works (opening the file again makes a new one).
 const TICKET_SECS: i64 = 12 * 3600;
 /// How long a tool call waits for the server to confirm the agent's changes.
+/// The most folders and files `list_files {search}` goes through and answers with.
+const MAX_SEARCH_FOLDERS: usize = 500;
+const MAX_SEARCH_FILES: usize = 200;
 /// How long a call that changed the design waits for the server to confirm it before it answers
 /// `saved: "pending"` (the changes keep going; later answers say when they are saved).
 const SAVE_WAIT: Duration = Duration::from_secs(1);
@@ -218,8 +221,11 @@ fn portal_tools() -> Vec<Value> {
         json!({
             "name": "list_files",
             "title": "List files",
-            "description": "List the folders and design files you may open on the Bidtech portal: the top level, or inside `folder` (an id). Each has its id and your access (viewer, commenter, editor, owner).",
-            "inputSchema": {"type": "object", "properties": {"folder": {"type": "integer", "description": "a folder id from an earlier list_files"}}, "additionalProperties": false},
+            "description": "List the folders and design files you may open on the Bidtech portal: the top level, or inside `folder` (an id). Each has its id and your access (viewer, commenter, editor, owner). A file not at the top level may be in a folder: `search` finds it anywhere by name or id.",
+            "inputSchema": {"type": "object", "properties": {
+                "folder": {"type": "integer", "description": "a folder id from an earlier list_files"},
+                "search": {"type": "string", "description": "find files anywhere you may open them by part of their name, or by id (with the folders they are in); a file of yours in the Trash is said to be there"},
+            }, "additionalProperties": false},
             "annotations": annotations("List files", true, true),
         }),
         json!({
@@ -1095,6 +1101,9 @@ impl Worker {
     }
 
     fn list_files(&mut self, args: &Value) -> Result<Value, String> {
+        if let Some(q) = args.get("search").and_then(Value::as_str).map(str::trim).filter(|q| !q.is_empty()) {
+            return self.search_files(q);
+        }
         let db = &self.app.db;
         let row = |id: Value, name: &str, role: Role| json!({"id": id, "name": name, "access": role.id()});
         let (folder, listing) = match args.get("folder").and_then(Value::as_i64) {
@@ -1113,6 +1122,59 @@ impl Worker {
             "folders": listing.folders.iter().map(|(f, r)| row(json!(f.id), &f.name, *r)).collect::<Vec<_>>(),
             "files": listing.files.iter().map(|(f, r)| row(json!(f.id), &f.name, *r)).collect::<Vec<_>>(),
         }))
+    }
+
+    /// `list_files {search}`: the files whose name holds `q` (or whose id is `q`) in every folder
+    /// the person may open, with the folders they are in; a file of theirs in the Trash, asked
+    /// for by its id, is said to be there.
+    fn search_files(&self, q: &str) -> Result<Value, String> {
+        let db = &self.app.db;
+        let needle = q.to_lowercase();
+        let hit = |f: &crate::db::FileRow| f.id == q || f.name.to_lowercase().contains(&needle);
+        let row = |f: &crate::db::FileRow, role: Role, path: &[String]| json!({"id": f.id, "name": f.name, "access": role.id(), "folder": path.join(" / ")});
+        let mut found: Vec<Value> = Vec::new();
+        let top = browse::top(db, self.user)?;
+        for (f, role) in top.files.iter().chain(browse::shared_by_link(db, self.user)?.iter()) {
+            if hit(f) {
+                found.push(row(f, *role, &[]));
+            }
+        }
+        // The folders, breadth first, each with the names of those holding it.
+        let mut queue: VecDeque<(i64, Vec<String>)> = top.folders.iter().map(|(f, _)| (f.id, vec![f.name.clone()])).collect();
+        let (mut looked, mut partial) = (0, false);
+        while let Some((id, path)) = queue.pop_front() {
+            if looked >= MAX_SEARCH_FOLDERS || found.len() >= MAX_SEARCH_FILES {
+                partial = true;
+                break;
+            }
+            looked += 1;
+            let Some(inside) = browse::inside(db, self.user, id)? else { continue };
+            for (f, role) in &inside.listing.files {
+                if hit(f) {
+                    found.push(row(f, *role, &path));
+                }
+            }
+            for (sub, _) in &inside.listing.folders {
+                let mut deeper = path.clone();
+                deeper.push(sub.name.clone());
+                queue.push_back((sub.id, deeper));
+            }
+        }
+        found.truncate(MAX_SEARCH_FILES);
+        let mut out = json!({"search": q, "files": found});
+        if partial {
+            out["partial"] = json!(format!("only the first {MAX_SEARCH_FOLDERS} folders or {MAX_SEARCH_FILES} files: search for more of the name"));
+        }
+        let none = out["files"].as_array().is_none_or(Vec::is_empty);
+        if none
+            && let Some(f) = db.file(q)?
+            && db.file_trashed(q)?
+            && db.file_role_any(self.user, q)?.is_some()
+        {
+            out["inTrash"] = json!({"id": f.id, "name": f.name,
+                "note": "this file is in the Trash: someone with access restores it from the portal's Trash page (an administrator's Audit log says who moved it there and when)"});
+        }
+        Ok(out)
     }
 
     fn create_file(&mut self, args: &Value) -> Result<Value, String> {

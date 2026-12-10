@@ -901,6 +901,35 @@ async fn past_the_limit_a_persons_quietest_session_makes_room() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_search_finds_a_file_in_a_folder_and_says_when_one_is_in_the_trash() {
+    use bidtech_portal::roles::{Object, Role, Subject};
+    let w = web();
+    let db = &w.f.db;
+    let outer = db.create_folder(None, "Studio", w.f.owner).unwrap();
+    db.set_grant(Subject::User(w.f.owner), &Object::Folder(outer), Some(Role::Owner)).unwrap();
+    let inner = db.create_folder(Some(outer), "Drafts", w.f.owner).unwrap();
+    db.add_file("f-deep", Some(inner), "Quarterly plan", w.f.owner).unwrap();
+    db.add_file("f-binned", None, "Old sketch", w.f.owner).unwrap();
+    db.set_grant(Subject::User(w.f.owner), &Object::File("f-binned".into()), Some(Role::Owner)).unwrap();
+    db.set_file_trashed("f-binned", true).unwrap();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    // Not at the top level, so a plain list doesn't show it.
+    assert!(!tool(&w, &ada, &s, "list_files", json!({})).await.to_string().contains("f-deep"));
+    let found = payload(&tool(&w, &ada, &s, "list_files", json!({"search": "quarterly"})).await);
+    assert_eq!(found["files"][0]["id"], "f-deep", "{found}");
+    assert_eq!(found["files"][0]["folder"], "Studio / Drafts", "{found}");
+    let binned = payload(&tool(&w, &ada, &s, "list_files", json!({"search": "f-binned"})).await);
+    assert_eq!(binned["files"], json!([]), "{binned}");
+    assert_eq!(binned["inTrash"]["name"], "Old sketch", "{binned}");
+    // Someone without access learns nothing of it.
+    let cy = token_for(&w, "cy@example.com").await;
+    let cs = initialize(&w, &cy).await;
+    let theirs = payload(&tool(&w, &cy, &cs, "list_files", json!({"search": "f-binned"})).await);
+    assert!(theirs.get("inTrash").is_none() && theirs["files"] == json!([]), "{theirs}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_file_the_agent_just_made_opens_and_takes_a_design() {
     let w = web();
     let ada = token_for(&w, "ada@example.com").await;
