@@ -172,6 +172,8 @@ Alamat connector: `https://<domain>/mcp`. Claude bekerja **atas nama orang yang 
 - Render: screenshot untuk agen paling besar 1400 px di sisi terpanjang. Paling banyak 2 render berjalan sekaligus untuk semua orang; render lain menunggu maksimal 1 menit.
 - Jawaban alat dikirim sebagai server-sent event dengan keep-alive setiap 10 detik bila klien menerimanya (claude.ai dan Claude Code menerimanya), supaya render atau batch yang lama tidak diputus proxy sebagai koneksi diam. **Jangan pasang middleware `compress` atau `buffering` Traefik di route situs ini**: keduanya menahan event sampai selesai.
 - Codex: "MCP tool call requires approval, but approval policy is never" adalah pengaturan persetujuan di Codex, bukan penolakan server. Alat yang hanya membaca ditandai `readOnlyHint`.
+- Kursor agen: setelah agen mengubah desain, kursornya bergerak ke layer yang dibuat atau diubahnya (maks 12, satu per 0,2 detik), dengan label singkat seperti "Membangun Hero card". Kursor hilang setelah 10 detik diam. Orang di file bisa mengikuti agen dari baris avatar seperti mengikuti orang lain.
+- `place_svg`: SVG (logo, ikon) menjadi layer vektor yang bisa diedit, maks 2 MB, satu langkah undo. Dengan `width`, hasilnya diperkecil atau diperbesar secara proporsional sebagai langkah undo kedua.
 - Font: image portal memuat font antarmuka FigCraft (craft-fonts) dan font brand dari `fonts.lock` (saat ini Plus Jakarta Sans). Font lain bisa dimuat agen per sesi dengan `text.loadFont`.
 - Memori container dibatasi `PORTAL_MEM_LIMIT` (bawaan `6g`). Kalau terlampaui, Docker me-restart container dan editor semua orang tersambung ulang beberapa detik kemudian.
 

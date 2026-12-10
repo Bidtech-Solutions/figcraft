@@ -291,6 +291,10 @@ fn indonesian(en: &str) -> Option<&'static str> {
         // Errors
         "Something went wrong. Try again, or tell an administrator." => "Terjadi kesalahan. Coba lagi, atau beri tahu administrator.",
         "Page not found." => "Halaman tidak ditemukan.",
+        // An agent's cursor, as people in the file see it
+        "Building {}" => "Membangun {}",
+        "Adjusting {}" => "Mengatur {}",
+        "Working on {}" => "Mengerjakan {}",
         _ => return None,
     })
 }

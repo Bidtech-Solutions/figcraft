@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use figcraft_collab_net::Invite;
 use figcraft_engine::Session;
+use figcraft_engine::doc::NodeId;
 use figcraft_engine::file_access::Roots;
 use figcraft_mcp::{Backend, Headless, Server, ToolResult};
 use serde_json::{Value, json};
@@ -49,6 +50,14 @@ const MAX_OP_ID: usize = 64;
 /// Tools that only read: no `saved` status after them, no cursor.
 const READ_ONLY_TOOLS: &[&str] =
     &["list_commands", "inspect_document", "get_node", "design_context", "screenshot", "export", "export_assets", "wait_for_changes", "select"];
+/// Layers the cursor visits after one call.
+const CURSOR_STOPS: usize = 12;
+/// The cursor hides after resting this long.
+const CURSOR_REST: Duration = Duration::from_secs(10);
+/// The portal's tools that act on the open file.
+const FILE_TOOLS: &[&str] = &["place_svg"];
+/// The largest SVG `place_svg` takes.
+const MAX_SVG: usize = 2 * 1024 * 1024;
 /// Tools that render, and so wait for a turn.
 const RENDER_TOOLS: &[&str] = &["screenshot", "export", "export_assets"];
 
@@ -92,7 +101,8 @@ const ALLOWED_PREFIXES: &[&str] = &[
     "view.",
 ];
 /// Commands outside those namespaces an agent may also use.
-const ALLOWED_EXACT: &[&str] = &["command.batch", "file.export", "file.exportAssets", "collab.peers", "version.list", "version.compare"];
+const ALLOWED_EXACT: &[&str] =
+    &["command.batch", "file.export", "file.exportAssets", "collab.peers", "collab.cursor", "collab.cursorChat", "version.list", "version.compare"];
 /// Commands inside them an agent may not use.
 const DENIED: &[&str] = &["image.editInPhotoCraft"];
 /// How deep `command.batch` steps may nest.
@@ -177,6 +187,64 @@ fn portal_tools() -> Vec<Value> {
             "annotations": annotations("Open file", true, true),
         }),
     ]
+}
+
+/// The portal's tools on the open file, as `tools/list` offers them.
+fn file_tools() -> Vec<Value> {
+    vec![json!({
+        "name": "place_svg",
+        "title": "Place SVG",
+        "description": "Place SVG markup (a logo, an icon) in the open file as editable vector layers, one undo step. Returns the new layer's id and bounds. Pass `width` to scale it (kept in proportion).",
+        "inputSchema": {"type": "object", "properties": {
+            "svg": {"type": "string", "description": "the SVG markup, at most 2 MB"},
+            "parent": {"type": "integer", "description": "the frame to put it in (default the page)"},
+            "x": {"type": "number"}, "y": {"type": "number"},
+            "width": {"type": "number", "description": "scale to this width"},
+            "name": {"type": "string"},
+            "opId": op_id_schema(),
+        }, "required": ["svg"], "additionalProperties": false},
+        "annotations": annotations("Place SVG", false, false),
+    })]
+}
+
+/// The layers a call worked on, in order: those in its result first (the layers it made, top level
+/// first), then those its arguments name. At most [`CURSOR_STOPS`] times two, unchecked.
+fn touched(args: &Value, result: Option<&Value>) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    let mut add = |v: &Value| {
+        if let Some(id) = v.as_u64().filter(|id| *id > 0)
+            && !out.contains(&id)
+        {
+            out.push(id);
+        }
+    };
+    // Breadth first, so a frame comes before what is inside it.
+    let mut queue: VecDeque<&Value> = result.into_iter().collect();
+    while let Some(v) = queue.pop_front() {
+        match v {
+            Value::Object(o) => {
+                if let Some(id) = o.get("id") {
+                    add(id);
+                }
+                o.get("ids").and_then(Value::as_array).into_iter().flatten().for_each(&mut add);
+                queue.extend(o.iter().filter(|(k, _)| *k != "id" && *k != "ids").map(|(_, v)| v));
+            }
+            Value::Array(a) => queue.extend(a.iter()),
+            _ => {}
+        }
+    }
+    for key in ["id", "target", "parent"] {
+        if let Some(v) = args.get(key) {
+            add(v);
+        }
+    }
+    args.get("ids").and_then(Value::as_array).into_iter().flatten().for_each(&mut add);
+    out.truncate(CURSOR_STOPS * 2);
+    out
+}
+
+fn num_arg(args: &Value, key: &str) -> f64 {
+    args.get(key).and_then(Value::as_f64).unwrap_or(0.0)
 }
 
 fn op_id_schema() -> Value {
@@ -273,6 +341,11 @@ struct Worker {
     answers: VecDeque<(String, Value)>,
     /// A short name for the logs (the start of the session id).
     tag: String,
+    /// Where the agent's cursor goes next (page points, the first with a label), one step at a time
+    /// while the worker waits, so people watching see what it worked on.
+    cursor: VecDeque<(f64, f64, Option<String>)>,
+    /// When the cursor last moved; it hides after [`CURSOR_REST`] without moving.
+    cursor_moved: Option<Instant>,
 }
 
 /// Take `opId` off a tool's arguments: the engine's tools don't know it.
@@ -313,7 +386,19 @@ impl Worker {
         let headless = Rc::new(RefCell::new(Headless::with_session(Session::new())));
         let server = Server::new(Box::new(Guard { inner: headless.clone() })).with_roots(Some(Roots::none()));
         let tag = session.chars().take(6).collect();
-        Worker { app, user, grant, agent: "Claude".into(), headless, server, file: None, answers: VecDeque::new(), tag }
+        Worker {
+            app,
+            user,
+            grant,
+            agent: "Claude".into(),
+            headless,
+            server,
+            file: None,
+            answers: VecDeque::new(),
+            tag,
+            cursor: VecDeque::new(),
+            cursor_moved: None,
+        }
     }
 
     fn handle(&mut self, msg: Value) -> Option<Value> {
@@ -338,6 +423,7 @@ impl Worker {
                     tools.retain(|t| t.get("name").and_then(Value::as_str).is_some_and(|n| ALLOWED_TOOLS.contains(&n)));
                     tools.iter_mut().for_each(adjust_tool);
                     tools.extend(portal_tools());
+                    tools.extend(file_tools());
                 }
                 Some(r)
             }
@@ -385,7 +471,7 @@ impl Worker {
                 Err(e) => tool_error(id, e),
             };
         }
-        if !ALLOWED_TOOLS.contains(&name) {
+        if !ALLOWED_TOOLS.contains(&name) && !FILE_TOOLS.contains(&name) {
             return json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": format!("unknown tool `{name}`")}});
         }
         if name != "list_commands" {
@@ -403,8 +489,15 @@ impl Worker {
             let asked = args.get("maxSize").and_then(Value::as_f64).unwrap_or(SCREENSHOT_MAX);
             args["maxSize"] = json!(asked.min(SCREENSHOT_MAX));
         }
-        msg["params"]["arguments"] = args;
-        let mut r = if RENDER_TOOLS.contains(&name) {
+        if FILE_TOOLS.contains(&name) {
+            let r = match self.file_tool(name, &args) {
+                Ok(v) => tool_json(id, &v),
+                Err(e) => tool_error(id, e),
+            };
+            return self.finish(name, &args, r);
+        }
+        msg["params"]["arguments"] = args.clone();
+        let r = if RENDER_TOOLS.contains(&name) {
             let app = self.app.clone();
             let Some(_turn) = app.mcp.render_turn() else {
                 return tool_error(
@@ -416,13 +509,132 @@ impl Worker {
         } else {
             self.server.handle(msg.take()).unwrap_or(Value::Null)
         };
-        if !READ_ONLY_TOOLS.contains(&name) {
-            let saved = self.confirm();
-            if let Some(content) = r.pointer_mut("/result/content").and_then(Value::as_array_mut) {
-                content.push(json!({"type": "text", "text": saved.to_string()}));
-            }
+        self.finish(name, &args, r)
+    }
+
+    /// After a tool ran: when it may have changed the design, wait for the server to confirm and
+    /// say so in the answer, and point the agent's cursor at what it worked on.
+    fn finish(&mut self, name: &str, args: &Value, mut r: Value) -> Value {
+        if READ_ONLY_TOOLS.contains(&name) {
+            return r;
+        }
+        let saved = self.confirm();
+        if let Some(content) = r.pointer_mut("/result/content").and_then(Value::as_array_mut) {
+            content.push(json!({"type": "text", "text": saved.to_string()}));
+        }
+        if r.pointer("/result/isError") != Some(&json!(true)) {
+            self.point_at(name, args, &r);
         }
         r
+    }
+
+    /// The portal's own tools on the open file.
+    fn file_tool(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        match name {
+            "place_svg" => self.place_svg(args),
+            other => Err(format!("unknown tool `{other}`")),
+        }
+    }
+
+    /// Run an engine command on the open file (not through the agent's allowlist: the portal's own
+    /// tools decide what they run).
+    fn exec(&mut self, command: &str, params: &Value) -> Result<Value, String> {
+        self.headless.borrow_mut().session.execute(command, params).map_err(|e| e.to_string())
+    }
+
+    /// `place_svg`: SVG markup as layers, through the engine's SVG import (paste over a stand-in
+    /// frame, in one undo step), then scaled to `width` if asked (a second step).
+    fn place_svg(&mut self, args: &Value) -> Result<Value, String> {
+        let svg = args.get("svg").and_then(Value::as_str).ok_or("`svg` must be the SVG markup (text)")?;
+        if svg.len() > MAX_SVG {
+            return Err(format!("the SVG is larger than {} MB", MAX_SVG / (1024 * 1024)));
+        }
+        if !svg.contains("<svg") {
+            return Err("`svg` isn't SVG markup (no <svg> element)".into());
+        }
+        let name = args.get("name").and_then(Value::as_str).unwrap_or("SVG");
+        let mut spot = json!({"type": "frame", "name": name, "x": num_arg(args, "x"), "y": num_arg(args, "y"), "width": 1, "height": 1});
+        if let Some(p) = args.get("parent").filter(|p| !p.is_null()) {
+            spot["parent"] = p.clone();
+        }
+        let steps = json!([
+            {"command": "node.create", "as": "spot", "params": spot},
+            {"command": "edit.pasteReplace", "as": "svg", "params": {"ids": [{"$ref": "spot"}], "svg": svg}},
+            {"command": "node.set", "params": {"ids": [{"$ref": "svg", "field": "ids/0"}], "name": name}},
+        ]);
+        let done = self.exec("command.batch", &json!({"commands": steps, "label": "Place SVG"}))?;
+        let id = done.pointer("/1/ids/0").and_then(Value::as_u64).ok_or("the SVG made no layers")?;
+        if let Some(width) = args.get("width").and_then(Value::as_f64).filter(|w| *w > 0.0) {
+            let now = self.bounds(id).map_or(0.0, |b| b.2);
+            if now > 0.0 {
+                self.exec("transform.scale", &json!({"ids": [id], "factor": width / now}))?;
+            }
+        }
+        let (x, y, w, h) = self.bounds(id).unwrap_or_default();
+        Ok(json!({"id": id, "x": x, "y": y, "width": w, "height": h}))
+    }
+
+    /// Queue the cursor's way over the layers a call worked on: the ones it made or names, at most
+    /// [`CURSOR_STOPS`], the first with a word on what it did.
+    fn point_at(&mut self, name: &str, args: &Value, r: &Value) {
+        let result = r.pointer("/result/content/0/text").and_then(Value::as_str).and_then(|t| serde_json::from_str::<Value>(t).ok());
+        let ids = touched(args, result.as_ref());
+        let stops: Vec<(f64, f64, String)> = {
+            let h = self.headless.borrow();
+            let Ok(doc) = h.session.doc() else { return };
+            ids.into_iter()
+                .filter_map(|id| {
+                    let n = doc.node(NodeId(id)).filter(|n| !n.is_page())?;
+                    let b = doc.world_bounds(NodeId(id))?;
+                    Some((b.x0 + b.width() / 2.0, b.y0 + b.height() / 2.0, n.name.clone()))
+                })
+                .take(CURSOR_STOPS)
+                .collect()
+        };
+        if stops.is_empty() {
+            return;
+        }
+        let lang = crate::i18n::Lang::Id;
+        let verb = match name {
+            "batch" | "create_node" | "place_svg" | "place_asset" | "place_image_url" | "import_dom" | "tidy_structure" => "Building {}",
+            "set_properties" => "Adjusting {}",
+            _ => "Working on {}",
+        };
+        self.cursor.clear();
+        for (i, (x, y, layer)) in stops.into_iter().enumerate() {
+            let label = (i == 0).then(|| lang.f(verb, &layer).chars().take(100).collect());
+            self.cursor.push_back((x, y, label));
+        }
+    }
+
+    /// Move the cursor one stop on, or hide it once it has rested (called while the worker waits).
+    fn step_cursor(&mut self) {
+        if self.file.is_none() || !self.live() {
+            return;
+        }
+        if let Some((x, y, label)) = self.cursor.pop_front() {
+            let _ = self.exec("collab.cursor", &json!({"x": x, "y": y}));
+            if let Some(t) = label {
+                let _ = self.exec("collab.cursorChat", &json!({"text": t}));
+            }
+            self.cursor_moved = Some(Instant::now());
+        } else if self.cursor_moved.is_some_and(|t| t.elapsed() > CURSOR_REST) {
+            self.hide_cursor();
+        }
+    }
+
+    fn hide_cursor(&mut self) {
+        if self.cursor_moved.take().is_some() {
+            let _ = self.exec("collab.cursorChat", &json!({"text": ""}));
+            let _ = self.exec("collab.cursor", &json!({}));
+        }
+    }
+
+    /// Where layer `id` is on the page: x, y, width, height.
+    fn bounds(&self, id: u64) -> Option<(f64, f64, f64, f64)> {
+        let h = self.headless.borrow();
+        let b = h.session.doc().ok()?.world_bounds(NodeId(id))?;
+        Some((b.x0, b.y0, b.width(), b.height()))
     }
 
     /// Take `document` off `args` when it names the open file (its portal id, its link, or the
@@ -539,6 +751,8 @@ impl Worker {
     }
 
     fn leave(&mut self) {
+        self.cursor.clear();
+        self.hide_cursor();
         if self.file.take().is_some() {
             let _ = self.headless.borrow_mut().session.execute("collab.leave", &json!({}));
         }
@@ -629,6 +843,7 @@ impl Sessions {
                     Ok(Job::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                     Err(RecvTimeoutError::Timeout) => {
                         w.poll();
+                        w.step_cursor();
                         if last.elapsed() > IDLE {
                             break;
                         }
@@ -682,8 +897,15 @@ impl Sessions {
 
 #[cfg(test)]
 mod tests {
-    use super::{allowed, names_open_file, take_op_id};
+    use super::{allowed, names_open_file, take_op_id, touched};
     use serde_json::json;
+
+    #[test]
+    fn the_cursor_visits_made_layers_top_level_first_then_named_ones() {
+        let made = json!([{"id": 10, "children": [{"id": 11, "children": [{"id": 12}]}, {"id": 13}]}, {"ids": [20, 21]}]);
+        let order = touched(&json!({"parent": 5, "ids": [21, 30]}), Some(&made));
+        assert_eq!(order, vec![10, 20, 21, 11, 13, 12, 5, 30]);
+    }
 
     #[test]
     fn document_names_the_open_file_by_portal_id_link_or_engine_id() {

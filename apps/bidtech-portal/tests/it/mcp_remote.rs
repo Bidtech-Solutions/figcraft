@@ -351,3 +351,42 @@ async fn agents_name_the_file_by_its_portal_id_retry_safely_and_hear_when_it_is_
     assert_eq!(v["id"], json!(11));
     assert!(!failed(&v), "{v}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn people_in_the_file_see_the_agent_s_cursor_on_what_it_made_and_svg_becomes_layers() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    let mut a = join(&w.f.link(&w.f.file, &w.f.ticket(w.f.owner)), "Ada");
+    pump(&mut [&mut a], "Ada in", |s| live(s[0]));
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let agent = |s: &figcraft_engine::Session| s.live().peers.values().find(|p| p.name == "Claude Code (Ada)").map(|p| p.client_id);
+    pump(&mut [&mut a], "the agent in", |s| agent(s[0]).is_some());
+
+    let made = tool(
+        &w,
+        &ada,
+        &s,
+        "batch",
+        json!({"commands": [{"command": "node.create", "params": {"type": "rectangle", "name": "Hero card", "x": 1000, "y": 2000, "width": 200, "height": 100}}]}),
+    )
+    .await;
+    assert!(!failed(&made), "{made}");
+    // The cursor goes to the middle of the new layer, saying what the agent did there.
+    pump(&mut [&mut a], "the agent's cursor on the card", |s| {
+        let id = agent(s[0]).unwrap();
+        let at = s[0].live().presence.get(&id).and_then(|p| p.cursor);
+        let said = s[0].live().chats.get(&id).cloned().unwrap_or_default();
+        at.is_some_and(|(_, x, y)| (x - 1100.0).abs() < 1.0 && (y - 2050.0).abs() < 1.0) && said.contains("Hero card")
+    });
+
+    let svg =
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20" viewBox="0 0 40 20"><rect width="40" height="20" fill="#0d99ff"/></svg>"##;
+    let placed = tool(&w, &ada, &s, "place_svg", json!({"svg": svg, "x": 300, "y": 400, "width": 120, "name": "Logo"})).await;
+    assert!(!failed(&placed), "{placed}");
+    let p = payload(&placed);
+    assert!((p["width"].as_f64().unwrap() - 120.0).abs() < 0.5 && (p["height"].as_f64().unwrap() - 60.0).abs() < 0.5, "scaled in proportion: {p}");
+    assert_eq!((p["x"].as_f64(), p["y"].as_f64()), (Some(300.0), Some(400.0)));
+    assert_eq!(named(&w, &ada, &s, "Logo").await, 1);
+    assert!(failed(&tool(&w, &ada, &s, "place_svg", json!({"svg": "not svg"})).await));
+}

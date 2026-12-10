@@ -19,7 +19,7 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 
 **Fase 3f dan 4: evaluasi MCP dan Fase 4** (permintaan operator 2026-12-10). Sumber: [evaluation.md](evaluation.md) (uji claude.ai dan Codex di server produksi). Rencana lengkap ada di catatan sesi; urutan commit:
 - [x] 1. Stabilitas MCP: font craft-fonts di build portal CI (`text.fonts` kosong di produksi) dan font brand dari `packaging/bidtech/fonts.lock` di image; panic dijawab error JSON-RPC (dulu 202 kosong); jawaban `tools/call` sebagai SSE dengan keep-alive 10 detik; permintaan yang ditinggal klien dilewati; `opId` untuk mengulang tanpa duplikat; `document` menerima id file portal dan `figcraft://file/<id>`; anotasi `readOnlyHint` di tool portal; `{"saved": …}` setelah tool tulis; `file.save` ditolak dengan penjelasan; screenshot maks 1400 px; maks 2 render sekaligus; log durasi per tool; `mem_limit` container
-- [ ] 2. Kursor agen otomatis, `place_svg`
+- [x] 2. Kursor agen otomatis (ke tengah layer yang dibuat atau disebut, label "Membangun …", hilang setelah 10 detik), `collab.cursor`/`collab.cursorChat` di allowlist, `place_svg` (impor SVG engine lewat `edit.pasteReplace`)
 - [ ] 3. Aset: migrasi 4, `assets.rs`, `snapshot.rs`, halaman aset
 - [ ] 4. Tool agen gambar: `list_assets`, `place_asset`, `create_upload`, `place_image_url`
 - [ ] 5. Unduh `.figcraft`, `export_link`
@@ -133,6 +133,7 @@ Fase 3
 
 | Tanggal | Apa | Hasil |
 |---|---|---|
+| 2026-12-10 | Fase 3f/2 kursor dan SVG: fmt, clippy, test `bidtech-portal` | lulus; 25 unit (1 baru: urutan layer yang dikunjungi kursor), 37 integration (1 baru: orang di file melihat kursor agen di tengah layer baru dengan label berisi namanya; `place_svg` membuat satu layer bernama, diskalakan proporsional ke `width`, di posisi yang diminta; teks bukan SVG ditolak) |
 | 2026-12-10 | Fase 3f/1 stabilitas MCP: `bidtech-portal` fmt, clippy `--all-targets -D warnings`, test; shellcheck `portal-context.sh`; uji kering `portal-context.sh` (font diunduh dan dicek SHA-256) | lulus; 24 unit (2 baru: `document` menamai file yang terbuka, `opId`), 36 integration (1 baru: anotasi, `document` dengan id portal dan link juga setelah buka ulang, `saved: true`, `opId` sama dua kali membuat satu layer, jawaban SSE). Uji mutasi: tanpa cache `opId` tes gagal. Image dan stack lokal belum dibangun ulang |
 | 2026-12-09 | Sinkron upstream kedua: 4 commit (`357560d7e`, tanpa konflik, tanpa dependency baru) | lulus: clippy native dan wasm32; portal 22 unit dan 35 integration, figcraft-web 78, ui-egui 2098; Playwright `p3h` 11/11 |
 | 2026-12-09 | Fase 3c–3e: `bidtech-portal` fmt, clippy `-D warnings`, test; `figcraft-web` (native dan wasm32) dan `figcraft-ui-egui` clippy dan test | lulus: portal 22 unit dan 35 integration (Recents, thumbnail, undangan email, embed Share, lupa password: kode benar masuk, sesi lain berakhir, 5 salah membuat kode hangus); figcraft-web 78; ui-egui 2087. Uji urutan Recents gagal dua kali karena waktu seri, lalu diperbaiki (urutan selalu naik), lulus 5 kali berturut-turut |
