@@ -674,7 +674,7 @@ async fn a_file_the_agent_just_made_opens_and_takes_a_design() {
     let ada = token_for(&w, "ada@example.com").await;
     let s = initialize(&w, &ada).await;
     // As Codex did: make a file no one has opened yet, open it, build in it, list the files.
-    let made = tool(&w, &ada, &s, "create_file", json!({"name": "Masterkos — Desain Dashboard"})).await;
+    let made = tool(&w, &ada, &s, "create_file", json!({"name": "Contoh — Desain Dashboard"})).await;
     assert!(!failed(&made), "{made}");
     let file = payload(&made)["id"].as_str().unwrap().to_string();
     let opened = tool(&w, &ada, &s, "open_file", json!({"file": file})).await;
