@@ -237,7 +237,7 @@ Dibiarkan karena tidak pasti dibuat oleh pekerjaan ini: `rust:1-bookworm`, `koal
 3. Deploy pertama ke `figcraft.bidtech.co.id`, buat administrator pertama, lalu cek di server asli: login, dua browser, WebSocket lama lewat Traefik kantor, backup malam dan uji restore.
 4. Longgarkan `IP_ALLOWLIST` agar claude.ai bisa menjangkau `/mcp` dan `/oauth/*`, lalu tambahkan connector di claude.ai dan Claude Code (`/mcp` untuk login).
 5. Uji dengan file asli tim media (Fase 0 butir 5).
-6. Fase 4 (rencana): file baru/impor dari dalam editor, library aset dan upload (juga untuk agen), thumbnail, unduh `.figcraft`, link unduh export untuk agen, font brand.
+6. Fase 4 sudah dikerjakan lokal (aset, unduhan, export link, S3/RustFS, library font, snapshot, render asinkron, `measure_text`, `import_dom`, `tidy_structure`): ulangi evaluasi MCP dari claude.ai dan Codex di server asli setelah deploy, dengan daftar alat baru di `packaging/bidtech/README.md`.
 
 ## Menjalankan stack lokal dan Playwright
 
