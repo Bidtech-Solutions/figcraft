@@ -9,3 +9,7 @@
 89b3fb38aa0d275d7a731d0d817a4f1622b316b4d7fbdedcf02ee9099ff68bc8  PlusJakartaSans[wght].ttf  https://raw.githubusercontent.com/google/fonts/8b11abe44fd77de37dc0b451d782c2b21335d684/ofl/plusjakartasans/PlusJakartaSans%5Bwght%5D.ttf
 9529eb888668b6a3c6dd75b6341a2fc5263fb6c9e788822e6117c29dd9e8b115  PlusJakartaSans-Italic[wght].ttf  https://raw.githubusercontent.com/google/fonts/8b11abe44fd77de37dc0b451d782c2b21335d684/ofl/plusjakartasans/PlusJakartaSans-Italic%5Bwght%5D.ttf
 995c7199cab65954f545996326755daee7b63cc6b42b06c13da1f9502ab08a99  PlusJakartaSans-OFL.txt  https://raw.githubusercontent.com/google/fonts/8b11abe44fd77de37dc0b451d782c2b21335d684/ofl/plusjakartasans/OFL.txt
+# Colour emoji for text that has them (otherwise they draw as empty boxes): the CBDT bitmap build,
+# which the engine draws (the COLRv1 build on Google Fonts it doesn't yet).
+72a635cb3d2f3524c51620cdde406b217204e8a6a06c6a096ff8ed4b5fd6e27b  NotoColorEmoji.ttf  https://raw.githubusercontent.com/googlefonts/noto-emoji/f3ae03f5e9b3b8516fa151f7168159ca1a3e7515/fonts/NotoColorEmoji.ttf
+6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2  NotoColorEmoji-OFL.txt  https://raw.githubusercontent.com/googlefonts/noto-emoji/f3ae03f5e9b3b8516fa151f7168159ca1a3e7515/fonts/LICENSE

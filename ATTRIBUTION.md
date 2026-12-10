@@ -44,6 +44,7 @@ this repository. Bidtech fork only: upstream FigCraft keeps fonts in craft-fonts
 | Family | Licence | Upstream |
 |---|---|---|
 | Plus Jakarta Sans | SIL Open Font License 1.1 | [Google Fonts / Plus Jakarta Sans](https://github.com/google/fonts/tree/8b11abe44fd77de37dc0b451d782c2b21335d684/ofl/plusjakartasans), [tokotype/PlusJakartaSans](https://github.com/tokotype/PlusJakartaSans) |
+| Noto Color Emoji (CBDT build, v2.051) | SIL Open Font License 1.1 | [googlefonts/noto-emoji](https://github.com/googlefonts/noto-emoji/blob/f3ae03f5e9b3b8516fa151f7168159ca1a3e7515/fonts/NotoColorEmoji.ttf), in the Bidtech portal image only (`packaging/bidtech/fonts.lock`) |
 
 egui's default fonts (compiled into the `egui`/`epaint` crates) keep their own licences (OFL / Apache-2.0 / Ubuntu Font Licence); see those crates.
 
