@@ -757,6 +757,103 @@ async fn changes_lost_with_a_connection_are_reported_as_failed() {
     assert!(next.to_string().contains("redo"), "and what to do: {next}");
 }
 
+/// An icon folder for this test run with one Phosphor icon of our own (`house`), and no Bootstrap.
+fn icons_here() {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        let d = tempfile::tempdir().unwrap();
+        let regular = d.path().join("phosphor").join("regular");
+        std::fs::create_dir_all(&regular).unwrap();
+        std::fs::write(
+            regular.join("house.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><path d="M32 120 128 32l96 88v104H32Z" fill="currentColor"/></svg>"#,
+        )
+        .unwrap();
+        d
+    });
+    figcraft_engine::icons::use_dir(dir.path().to_path_buf());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_svgs_are_one_call_and_one_undo_step() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 12"><path d="M0 0h24v12H0z" fill="red"/></svg>"#;
+    let items: Vec<Value> = (0..20).map(|i| json!({"svg": svg, "name": format!("Glyph {i}"), "x": i * 40, "y": 0, "width": 32})).collect();
+    let r = tool(&w, &ada, &s, "place_svg", json!({"items": items})).await;
+    assert!(!failed(&r), "{r}");
+    let placed = payload(&r)["placed"].as_array().unwrap().clone();
+    assert_eq!(placed.len(), 20);
+    // Sized in proportion: 32 wide, half as tall.
+    let first = &placed[0];
+    assert!((first["width"].as_f64().unwrap() - 32.0).abs() < 0.5 && (first["height"].as_f64().unwrap() - 16.0).abs() < 0.5, "{first}");
+    assert_eq!(payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "Glyph"})).await)["total"], json!(20));
+    assert!(!failed(&tool(&w, &ada, &s, "undo", json!({})).await));
+    assert_eq!(payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "Glyph"})).await)["total"], json!(0), "one undo takes them all");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn icons_go_into_their_frames_and_a_missing_library_is_said_plainly() {
+    icons_here();
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let card = tool(&w, &ada, &s, "create_node", json!({"type": "frame", "name": "Card", "x": 500, "y": 300, "width": 200, "height": 100})).await;
+    let card =
+        payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "Card"})).await)["layers"][0]["id"].as_u64().unwrap_or_else(|| panic!("{card}"));
+    let r = tool(
+        &w,
+        &ada,
+        &s,
+        "place_icon",
+        json!({"items": [
+            {"name": "house", "size": 20, "color": "#1E40AF", "parent": card, "x": 16, "y": 16},
+            {"name": "house", "size": 32, "parent": card, "x": 60, "y": 16},
+        ]}),
+    )
+    .await;
+    assert!(!failed(&r), "{r}");
+    let placed = payload(&r)["placed"].as_array().unwrap().clone();
+    assert_eq!(placed[0]["width"].as_f64().map(f64::round), Some(20.0), "{r}");
+    assert_eq!((placed[0]["x"].as_f64(), placed[0]["y"].as_f64()), (Some(516.0), Some(316.0)), "inside the card, where asked: {r}");
+    assert_eq!((placed[1]["x"].as_f64(), placed[1]["y"].as_f64()), (Some(560.0), Some(316.0)), "{r}");
+    // In the agent's own batch too.
+    let b = tool(
+        &w,
+        &ada,
+        &s,
+        "batch",
+        json!({"commands": [
+            {"command": "icons.insert", "as": "i", "params": {"library": "phosphor", "name": "house", "size": 16}},
+            {"command": "node.reparent", "params": {"ids": [{"$ref": "i"}], "parent": card}},
+        ]}),
+    )
+    .await;
+    assert!(!failed(&b), "{b}");
+    // A library the server doesn't have: a plain answer, also inside a batch.
+    let missing = tool(&w, &ada, &s, "place_icon", json!({"name": "house", "library": "bootstrap"})).await;
+    assert!(failed(&missing) && missing.to_string().contains("isn't available on this server"), "{missing}");
+    let in_batch =
+        tool(&w, &ada, &s, "batch", json!({"commands": [{"command": "icons.insert", "params": {"library": "bootstrap", "name": "house"}}]})).await;
+    assert!(failed(&in_batch) && in_batch.to_string().contains("place_svg"), "{in_batch}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pictures_by_address_that_cant_be_fetched_are_listed_not_fatal() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let r = tool(&w, &ada, &s, "place_image_url", json!({"items": [{"url": "http://example.com/a.png"}, {"url": "https://127.0.0.1/b.png"}]})).await;
+    assert!(!failed(&r), "{r}");
+    let out = payload(&r);
+    assert_eq!(out["placed"], json!([]));
+    assert_eq!(out["failed"].as_array().map(Vec::len), Some(2), "{out}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_the_agent_just_made_opens_and_takes_a_design() {
     let w = web();

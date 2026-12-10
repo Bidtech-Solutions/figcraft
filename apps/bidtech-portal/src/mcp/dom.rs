@@ -8,7 +8,7 @@
 //! from AGENTS.md rule 11 like the Playwright tests (docs/bidtech/progres.md).
 
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use figcraft_engine::doc::color::Color;
 use serde_json::{Map, Value, json};
@@ -1305,19 +1305,21 @@ impl Worker {
         let (fixed_left_out, bad_colours, bad_gradients, skipped, svgs, auto_layouts) =
             (std::mem::take(&mut plan.fixed_left_out), plan.bad_colours, plan.bad_gradients, plan.skipped, plan.svgs, plan.layouts);
         let (mut steps, pictures) = (plan.steps, plan.pictures);
-        // Pictures first (each one a fetch, at most MAX_IMAGES in IMAGE_TIME), so they go into the
-        // same batch: the import is one undo step.
+        // Pictures first, so they go into the same batch (the import is one undo step): at most
+        // MAX_IMAGES, fetched at the same time, within IMAGE_TIME.
         let (mut placed, mut failed) = (0, Vec::new());
         let short = |src: &str| src.chars().take(200).collect::<String>();
         let fetch = args.get("images").and_then(Value::as_bool) != Some(false);
-        let start = Instant::now();
-        for (i, pic) in pictures.iter().enumerate() {
-            let got = if !fetch {
-                Err("images: false".to_string())
-            } else if i >= MAX_IMAGES || start.elapsed() > IMAGE_TIME {
-                Err("too many pictures, or they took too long".to_string())
-            } else {
-                picture_bytes(&pic.src).and_then(|b| picture_data(&b))
+        let wanted = if fetch { pictures.len().min(MAX_IMAGES) } else { 0 };
+        let mut fetched = crate::fetch::each(wanted, crate::fetch::AT_ONCE, IMAGE_TIME, "too many pictures, or they took too long", |i| {
+            picture_bytes(&pictures[i].src).and_then(|b| picture_data(&b))
+        })
+        .into_iter();
+        for pic in &pictures {
+            let got = match fetched.next() {
+                Some(got) => got,
+                None if !fetch => Err("images: false".to_string()),
+                None => Err("too many pictures, or they took too long".to_string()),
             };
             match got {
                 Ok(data) => {

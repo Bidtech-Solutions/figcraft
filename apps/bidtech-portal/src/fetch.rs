@@ -3,10 +3,45 @@
 //! through every redirect, must be a public one ([`public`]). Small and slow answers are cut off.
 
 use std::net::{IpAddr, Ipv4Addr};
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+
+/// How many pictures one call fetches at the same time.
+pub const AT_ONCE: usize = 6;
+
+/// Run `job(0..n)` on at most `at_once` threads at a time (the fetches of one call: an agent's
+/// pictures arrive together instead of one after another), the answers in order. A job not
+/// started within `within` isn't run: its answer is `late`.
+pub fn each<T: Send>(
+    n: usize,
+    at_once: usize,
+    within: Duration,
+    late: &str,
+    job: impl Fn(usize) -> Result<T, String> + Sync,
+) -> Vec<Result<T, String>> {
+    let next = AtomicUsize::new(0);
+    let start = Instant::now();
+    let answers: Vec<Mutex<Option<Result<T, String>>>> = (0..n).map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..at_once.clamp(1, n.max(1)) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    if i >= n {
+                        break;
+                    }
+                    let answer = if start.elapsed() > within { Err(late.to_string()) } else { job(i) };
+                    *answers[i].lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
+                }
+            });
+        }
+    });
+    answers.into_iter().map(|a| a.into_inner().unwrap_or_else(PoisonError::into_inner).unwrap_or_else(|| Err(late.to_string()))).collect()
+}
 
 /// The most a fetched picture may weigh.
 pub const MAX_BYTES: u64 = 20 * 1024 * 1024;
@@ -106,6 +141,24 @@ pub fn picture(url: &str) -> Result<Vec<u8>, String> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jobs_run_together_and_answer_in_order() {
+        let started = Instant::now();
+        let got = each(12, AT_ONCE, Duration::from_secs(60), "late", |i| {
+            std::thread::sleep(Duration::from_millis(100));
+            Ok(i * 2)
+        });
+        let one_by_one = Duration::from_millis(12 * 100);
+        assert!(started.elapsed() < one_by_one / 2, "together, not one after another: {:?}", started.elapsed());
+        assert_eq!(got.into_iter().map(Result::unwrap).collect::<Vec<_>>(), (0..12).map(|i| i * 2).collect::<Vec<_>>());
+        // Past the time allowed, what hasn't started isn't run.
+        let late = each(3, 1, Duration::ZERO, "too late", |_| {
+            std::thread::sleep(Duration::from_millis(5));
+            Ok(())
+        });
+        assert!(late.iter().skip(1).all(|r| r.as_ref().is_err_and(|e| e == "too late")), "{late:?}");
+    }
 
     #[test]
     fn only_public_addresses_are_fetched_from() {

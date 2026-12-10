@@ -16,6 +16,8 @@ pub struct PortalConfig {
     pub site: PathBuf,
     pub trusted_proxy: Option<String>,
     pub max_file_mb: u64,
+    /// Download the icon libraries agents place icons from (`PORTAL_ICONS`, default on; `0` off).
+    pub icons: bool,
     /// How long a sign-in lasts, in seconds.
     pub session_secs: i64,
     /// The first administrator, made when there are no accounts.
@@ -92,6 +94,7 @@ impl PortalConfig {
             site: get("PORTAL_SITE").map_or_else(|| PathBuf::from("/srv/app"), PathBuf::from),
             trusted_proxy: get("PORTAL_TRUSTED_PROXY"),
             max_file_mb: number("PORTAL_MAX_FILE_MB", 64)?,
+            icons: get("PORTAL_ICONS").is_none_or(|v| v != "0"),
             session_secs: i64::try_from(days * 86_400).unwrap_or(i64::MAX),
             bootstrap_email: get("PORTAL_BOOTSTRAP_ADMIN_EMAIL"),
             bootstrap_password: get("PORTAL_BOOTSTRAP_ADMIN_PASSWORD"),

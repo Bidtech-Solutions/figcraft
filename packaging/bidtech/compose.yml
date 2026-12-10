@@ -21,6 +21,9 @@ services:
       PORTAL_TRUSTED_PROXY: ${TRUSTED_PROXY:-172.16.0.0/12}
       PORTAL_MAX_FILE_MB: ${MAX_FILE_MB:-64}
       PORTAL_SESSION_DAYS: ${PORTAL_SESSION_DAYS:-14}
+      # Icon libraries for agents (Phosphor, Bootstrap; MIT), downloaded once into the data
+      # volume when the portal starts; 0 turns them off (agents then place icons as SVG).
+      PORTAL_ICONS: ${PORTAL_ICONS:-1}
       # The first administrator, used only while there are no accounts (or, with no secrets:
       # docker compose exec figcraft-portal bidtech-portal invite-admin EMAIL).
       PORTAL_BOOTSTRAP_ADMIN_EMAIL: ${PORTAL_BOOTSTRAP_ADMIN_EMAIL:-}

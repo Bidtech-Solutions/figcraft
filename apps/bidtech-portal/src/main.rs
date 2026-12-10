@@ -82,6 +82,7 @@ fn serve() -> Result<(), String> {
         db.clone(),
     )?;
     let listen = cfg.listen.clone();
+    bidtech_portal::icons::start(&cfg.data, cfg.icons);
     let app = Arc::new(App::new(cfg, db.clone(), running.client.clone(), index)?);
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| format!("can't start: {e}"))?;
     let served = rt.block_on(async move {

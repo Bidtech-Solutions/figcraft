@@ -27,6 +27,7 @@ use crate::roles::Role;
 
 mod dom;
 mod history;
+mod place;
 mod render;
 mod tidy;
 use crate::web::App;
@@ -77,7 +78,7 @@ const CURSOR_STOPS: usize = 12;
 /// The cursor hides after resting this long.
 const CURSOR_REST: Duration = Duration::from_secs(10);
 /// The portal's tools that act on the open file.
-const FILE_TOOLS: &[&str] = &["place_svg", "place_asset", "place_image_url", "export_link"];
+const FILE_TOOLS: &[&str] = &["place_svg", "place_icon", "place_asset", "place_image_url", "export_link"];
 /// The largest SVG `place_svg` takes.
 const MAX_SVG: usize = 2 * 1024 * 1024;
 /// Tools that render, and so wait for a turn.
@@ -123,8 +124,18 @@ const ALLOWED_PREFIXES: &[&str] = &[
     "view.",
 ];
 /// Commands outside those namespaces an agent may also use.
-const ALLOWED_EXACT: &[&str] =
-    &["command.batch", "file.export", "file.exportAssets", "collab.peers", "collab.cursor", "collab.cursorChat", "version.list", "version.compare"];
+const ALLOWED_EXACT: &[&str] = &[
+    "command.batch",
+    "file.export",
+    "file.exportAssets",
+    "collab.peers",
+    "collab.cursor",
+    "collab.cursorChat",
+    "version.list",
+    "version.compare",
+    "icons.search",
+    "icons.insert",
+];
 /// Commands inside them an agent may not use.
 const DENIED: &[&str] = &["image.editInPhotoCraft"];
 /// How deep `command.batch` steps may nest.
@@ -145,6 +156,10 @@ fn allowed_at(cmd: &str, params: &Value, depth: usize) -> Result<(), String> {
     let listed = ALLOWED_EXACT.contains(&cmd) || ALLOWED_PREFIXES.iter().any(|p| cmd.starts_with(p));
     if !listed || DENIED.contains(&cmd) {
         return Err(format!("`{cmd}` isn't available to agents on this portal"));
+    }
+    // The server's icon libraries may not be there (turned off, no internet): say so plainly.
+    if cmd == "icons.search" || cmd == "icons.insert" {
+        crate::icons::ready(params.get("library").and_then(Value::as_str))?;
     }
     if cmd == "command.batch" {
         if depth >= MAX_NESTING {
@@ -285,26 +300,45 @@ fn file_tools() -> Vec<Value> {
         json!({
             "name": "place_image_url",
             "title": "Place picture from address",
-            "description": "Fetch a picture from a public https address (PNG, JPEG, WebP, GIF or SVG, at most 20 MB) and place it in the open file. With `save: true` it is also kept as an asset.",
+            "description": "Fetch a picture from a public https address (PNG, JPEG, WebP, GIF or SVG, at most 20 MB) and place it in the open file. With `save: true` it is also kept as an asset. Several at once: `items` (at most 50, each with the same fields), fetched at the same time and placed in one undo step; the answer lists `placed` and `failed`.",
             "inputSchema": {"type": "object", "properties": placing(json!({
                 "url": {"type": "string", "description": "an https:// address on the public internet"},
                 "save": {"type": "boolean", "description": "also keep it as an asset in the open file's folder"},
-            })), "required": ["url"], "additionalProperties": false},
+                "items": {"type": "array", "items": {"type": "object"}, "description": "instead of one: a list of {url, parent?, x?, y?, width?, height?, mode?, target?, append?, name?, save?}"},
+            })), "additionalProperties": false},
             "annotations": {"title": "Place picture from address", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true},
         }),
         json!({
         "name": "place_svg",
         "title": "Place SVG",
-        "description": "Place SVG markup (a logo, an icon) in the open file as editable vector layers, one undo step. Returns the new layer's id and bounds. Pass `width` to scale it (kept in proportion).",
+        "description": "Place SVG markup (a logo, an icon) in the open file as editable vector layers, one undo step. Returns the new layer's id and bounds. Pass `width` to scale it (kept in proportion). Many at once: `items` (at most 200, each {svg, parent?, x?, y?, width?, name?}), all in one undo step and one call. For icons, place_icon needs no markup.",
         "inputSchema": {"type": "object", "properties": {
+            "items": {"type": "array", "items": {"type": "object"}, "description": "instead of one: a list of {svg, parent?, x?, y?, width?, name?}"},
             "svg": {"type": "string", "description": "the SVG markup, at most 2 MB"},
             "parent": {"type": "integer", "description": "the frame to put it in (default the page)"},
             "x": {"type": "number"}, "y": {"type": "number"},
             "width": {"type": "number", "description": "scale to this width"},
             "name": {"type": "string"},
             "opId": op_id_schema(),
-        }, "required": ["svg"], "additionalProperties": false},
+        }, "additionalProperties": false},
         "annotations": annotations("Place SVG", false, false),
+        }),
+        json!({
+        "name": "place_icon",
+        "title": "Place icon",
+        "description": "Place an icon from the server's icon libraries (Phosphor Icons, the default, and Bootstrap Icons; find names with run_command icons.search {query}) as editable vector layers, `size` px, in `color`, inside `parent` at x, y. Many at once: `items` (at most 200, each with the same fields), one undo step. In your own batch: icons.insert with `as`, then node.reparent into the frame. When the libraries aren't on the server the answer says so: use place_svg then.",
+        "inputSchema": {"type": "object", "properties": {
+            "items": {"type": "array", "items": {"type": "object"}, "description": "instead of one: a list of {name, library?, variant?, size?, color?, parent?, x?, y?}"},
+            "name": {"type": "string", "description": "the icon's name, e.g. house, bell, magnifying-glass"},
+            "library": {"type": "string", "enum": ["phosphor", "bootstrap"], "description": "default phosphor"},
+            "variant": {"type": "string", "description": "phosphor: regular, thin, light, bold, fill, duotone; bootstrap: regular, fill"},
+            "size": {"type": "number", "description": "px (default 24)"},
+            "color": {"type": "string", "description": "#RRGGBB (default black)"},
+            "parent": {"type": "integer", "description": "the frame to put it in (default the page)"},
+            "x": {"type": "number"}, "y": {"type": "number"},
+            "opId": op_id_schema(),
+        }, "additionalProperties": false},
+        "annotations": annotations("Place icon", false, false),
         }),
     ]
 }
@@ -389,8 +423,13 @@ link figcraft://file/<id>.\n\
 export with {\"format\": \"jpg\", \"quality\": 80} is much smaller. Render one section at a time on long pages.\n\
 - Pictures for the design: from a public address, place_image_url. From the user's computer or your sandbox, \
 create_upload, then upload to the link (`curl -T file <url>`, or the user opens it), then place_asset; pictures already \
-on the portal: list_assets and place_asset. SVG markup: place_svg. Base64 in image.place only for small icons. A \
-sandbox that blocks the network needs the portal's address allowed.
+on the portal: list_assets and place_asset. SVG markup: place_svg. Icons: place_icon (names from run_command \
+icons.search {query}), no markup to write. Base64 in image.place only for small icons. A sandbox that blocks the \
+network needs the portal's address allowed.
+- Speed: the calls of one session run one after another, so don't send many small calls at once; put the work in one \
+call: batch (SVG inside it with edit.pasteReplace, icons with icons.insert then node.reparent), or the items of \
+place_svg, place_icon and place_image_url (one undo step each; place_image_url fetches its pictures at the same \
+time). For work truly side by side, open more sessions.
 - Handing over finished pictures or PDFs: export_link gives the person a download link (export sends the picture to you instead).
 - Before a large change, snapshot_save; snapshot_restore puts the design back (snapshot_list shows them). find_nodes finds layers by name, type or text; compare_reference checks a frame against a screenshot or mock-up.
 - Large frames or long pages: render_start, keep working, then render_result (the connection never waits on the render). measure_text tells how large text sets with the server's fonts before you size a box for it.
@@ -747,6 +786,7 @@ impl Worker {
     fn file_tool(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "place_svg" => self.place_svg(args),
+            "place_icon" => self.place_icon(args),
             "place_asset" => self.place_asset(args),
             "place_image_url" => self.place_image_url(args),
             "export_link" => self.export_link(args),
@@ -762,36 +802,6 @@ impl Worker {
 
     /// `place_svg`: SVG markup as layers, through the engine's SVG import (paste over a stand-in
     /// frame, in one undo step), then scaled to `width` if asked (a second step).
-    fn place_svg(&mut self, args: &Value) -> Result<Value, String> {
-        let svg = args.get("svg").and_then(Value::as_str).ok_or("`svg` must be the SVG markup (text)")?;
-        if svg.len() > MAX_SVG {
-            return Err(format!("the SVG is larger than {} MB", MAX_SVG / (1024 * 1024)));
-        }
-        if !svg.contains("<svg") {
-            return Err("`svg` isn't SVG markup (no <svg> element)".into());
-        }
-        let name = args.get("name").and_then(Value::as_str).unwrap_or("SVG");
-        let mut spot = json!({"type": "frame", "name": name, "x": num_arg(args, "x"), "y": num_arg(args, "y"), "width": 1, "height": 1});
-        if let Some(p) = args.get("parent").filter(|p| !p.is_null()) {
-            spot["parent"] = p.clone();
-        }
-        let steps = json!([
-            {"command": "node.create", "as": "spot", "params": spot},
-            {"command": "edit.pasteReplace", "as": "svg", "params": {"ids": [{"$ref": "spot"}], "svg": svg}},
-            {"command": "node.set", "params": {"ids": [{"$ref": "svg", "field": "ids/0"}], "name": name}},
-        ]);
-        let done = self.exec("command.batch", &json!({"commands": steps, "label": "Place SVG"}))?;
-        let id = done.pointer("/1/ids/0").and_then(Value::as_u64).ok_or("the SVG made no layers")?;
-        if let Some(width) = args.get("width").and_then(Value::as_f64).filter(|w| *w > 0.0) {
-            let now = self.bounds(id).map_or(0.0, |b| b.2);
-            if now > 0.0 {
-                self.exec("transform.scale", &json!({"ids": [id], "factor": width / now}))?;
-            }
-        }
-        let (x, y, w, h) = self.bounds(id).unwrap_or_default();
-        Ok(json!({"id": id, "x": x, "y": y, "width": w, "height": h}))
-    }
-
     /// Where assets go and come from by default: `folder`, else the open file's folder (None: the
     /// person's own, at the top level).
     fn asset_folder(&self, args: &Value) -> Result<Option<i64>, String> {
@@ -875,31 +885,6 @@ impl Worker {
     }
 
     /// `place_asset`: an asset the person may see, placed in the open file.
-    fn place_asset(&mut self, args: &Value) -> Result<Value, String> {
-        let id = args.get("asset").and_then(Value::as_str).ok_or("`asset` must be an asset id from list_assets")?;
-        let (asset, _) = crate::assets::find(&self.app.db, self.user, id)?.ok_or("no such asset, or you don't have access")?;
-        let bytes = crate::assets::bytes(self.app.blobs.as_ref(), &asset)?;
-        self.place_picture(args, &asset.mime, bytes, &asset.name)
-    }
-
-    /// `place_image_url`: a picture from a public address, checked as an upload is, placed (and
-    /// kept as an asset with `save`).
-    fn place_image_url(&mut self, args: &Value) -> Result<Value, String> {
-        let url = args.get("url").and_then(Value::as_str).ok_or("`url` must be an https:// address")?;
-        let fetched = crate::fetch::picture(url)?;
-        let pic = crate::assets::ingest(&fetched).map_err(str::to_string)?;
-        let name = url.split(['?', '#']).next().map(crate::assets::name_from).unwrap_or_else(|| "Image".into());
-        let mut saved = Value::Null;
-        if args.get("save").and_then(Value::as_bool) == Some(true) {
-            let folder = self.asset_folder(&json!({}))?;
-            let a = crate::assets::add(&self.app.db, self.app.blobs.as_ref(), self.user, folder, &name, &pic.bytes)?.map_err(str::to_string)?;
-            saved = json!(a.id);
-        }
-        let mut r = self.place_picture(args, pic.mime, pic.bytes, &name)?;
-        r["asset"] = saved;
-        Ok(r)
-    }
-
     /// `export_link`: render, keep the result for a day, and answer with the link to it.
     fn export_link(&mut self, args: &Value) -> Result<Value, String> {
         let (p, mime, ext) = render::export_params(args)?;
@@ -912,44 +897,6 @@ impl Worker {
             self.exec("file.export", &p)?
         };
         render::keep_export(&app, self.user, &file, &rendered, mime, ext)
-    }
-
-    /// Place a kept picture: SVG as vector layers, anything else as a layer filled with it.
-    fn place_picture(&mut self, args: &Value, mime: &str, bytes: Vec<u8>, name: &str) -> Result<Value, String> {
-        let name = args.get("name").and_then(Value::as_str).unwrap_or(name).to_string();
-        if mime == "image/svg+xml" {
-            let svg = String::from_utf8(bytes).map_err(|_| "the SVG isn't text")?;
-            let mut a = args.clone();
-            a["svg"] = json!(svg);
-            a["name"] = json!(name);
-            return self.place_svg(&a);
-        }
-        use base64::Engine as _;
-        let mut p = json!({"data": base64::engine::general_purpose::STANDARD.encode(&bytes), "name": name});
-        for key in ["parent", "x", "y", "width", "height", "mode", "target"] {
-            if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
-                p[key] = v.clone();
-            }
-        }
-        // On an existing layer the picture takes the place of its pictures (one undo step), unless
-        // `append` asks to add it over them.
-        let target = args.get("target").and_then(Value::as_u64);
-        let append = args.get("append").and_then(Value::as_bool) == Some(true);
-        let done = match target.filter(|_| !append).map(|t| self.fills_without_pictures(t)).transpose()? {
-            Some(kept) => {
-                let t = target.unwrap_or_default();
-                let steps = json!([
-                    {"command": "node.set", "params": {"ids": [t], "props": {"fills": kept}}},
-                    {"command": "image.place", "params": p},
-                ]);
-                let r = self.exec("command.batch", &json!({"commands": steps, "label": "Replace picture"}))?;
-                r.get(1).cloned().unwrap_or(Value::Null)
-            }
-            None => self.exec("image.place", &p)?,
-        };
-        let id = done.get("id").and_then(Value::as_u64).ok_or("the picture made no layer")?;
-        let (x, y, w, h) = self.bounds(id).unwrap_or_default();
-        Ok(json!({"id": id, "x": x, "y": y, "width": w, "height": h}))
     }
 
     /// Layer `id`'s fills without its pictures (its colours and gradients), as `node.set` takes them.
