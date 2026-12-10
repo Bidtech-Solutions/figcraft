@@ -265,8 +265,19 @@ pub fn picture_response(mime: &str, name: &str, bytes: Vec<u8>) -> Response {
 pub async fn link_page(State(app): State<Shared>, lang: Lang, Path(token): Path<String>) -> Result<Response, Problem> {
     let db = app.db.clone();
     let link = blocking(move || assets::upload_link(&db, &token)).await?.map_err(internal)?;
-    if link.is_none() {
-        return Err(link_gone(lang));
+    let Some(link) = link else { return Err(link_gone(lang)) };
+    if link.kind == assets::LinkKind::Snapshot.id() {
+        let title = lang.t("Upload a page snapshot");
+        let body = html! {
+            h1 { (title) }
+            p.muted { (lang.t("An AI app asked for this page snapshot (the JSON its page script made). It is kept for a day; this link works once.")) }
+            form method="post" enctype="multipart/form-data" {
+                label for="picture" { (lang.t("Choose the snapshot file")) }
+                input #picture type="file" name="file" required accept="application/json,.json";
+                p { button type="submit" { (lang.t("Upload")) } }
+            }
+        };
+        return Ok(private(page(lang, title, None, body).into_response()));
     }
     let title = lang.t("Upload a picture");
     let body = html! {
@@ -325,6 +336,17 @@ pub async fn link_upload(
     let done = blocking(move || assets::upload_by_link(&a.db, a.blobs.as_ref(), &token, &file_name, &bytes)).await?.map_err(internal)?;
     let kept = match done {
         assets::LinkUpload::Kept(k) => k,
+        assets::LinkUpload::Snapshot(id) => {
+            if !form {
+                return Ok(private(axum::Json(serde_json::json!({"snapshot": id})).into_response()));
+            }
+            let title = lang.t("Snapshot uploaded");
+            let body = html! {
+                h1 { (title) }
+                p { (lang.t("Tell the AI app it is done. Snapshot ID")) " " code { (id) } }
+            };
+            return Ok(private(page(lang, title, None, body).into_response()));
+        }
         assets::LinkUpload::Gone => return Err(link_gone(lang)),
         assets::LinkUpload::Refused(why) => return Err(Problem::new(StatusCode::UNPROCESSABLE_ENTITY, lang.t(why))),
     };

@@ -423,7 +423,7 @@ async fn an_agent_uploads_a_picture_by_a_one_time_link_and_places_it() {
     assert_eq!(put(&w, &path, png(10, 10)).await.status(), StatusCode::GONE, "a link works once");
     assert_eq!(w.get(&path, None).await.status(), StatusCode::GONE);
     // A link past its time doesn't work.
-    w.f.db.add_upload_link(&bidtech_portal::secret::hash("old-link"), w.f.owner, None, "", 1).unwrap();
+    w.f.db.add_upload_link(&bidtech_portal::secret::hash("old-link"), w.f.owner, None, "", "picture", 1).unwrap();
     assert_eq!(put(&w, "/u/old-link", png(10, 10)).await.status(), StatusCode::GONE);
 
     let listed = payload(&tool(&w, &ada, &s, "list_assets", json!({})).await);
@@ -669,6 +669,69 @@ async fn a_page_snapshot_becomes_frames_text_and_pictures_in_one_undo_step() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_uploaded_snapshot_imports_a_band_of_the_page_stacked_as_the_page_stacks_it() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let block = |name: &str, y: f64, h: f64, style: Value| json!({"tag": "div", "name": name, "box": {"x": 0, "y": y, "w": 400, "h": h}, "style": style, "children": []});
+    let snapshot = json!({
+        "version": 2, "title": "Shop", "viewport": {"width": 400, "height": 800}, "page": {"width": 400, "height": 3000},
+        "root": {"tag": "body", "name": "Page", "box": {"x": 0, "y": 0, "w": 400, "h": 3000}, "style": {}, "children": [
+            // First in the page, but fixed on top of what follows.
+            block("Navigation", 0.0, 60.0, json!({"background": "rgb(255, 255, 255)", "position": "fixed", "zIndex": "50"})),
+            block("Hero", 0.0, 500.0, json!({"background": "rgb(0, 0, 0)", "backgroundImage": "linear-gradient(to right, rgb(37, 99, 235), rgb(147, 51, 234))"})),
+            block("Row", 500.0, 80.0, json!({"border": {"widths": [0, 0, 1, 0], "colors": ["rgb(0, 0, 0)", "rgb(0, 0, 0)", "rgb(226, 232, 240)", "rgb(0, 0, 0)"]}})),
+            // Below the band imported.
+            block("Footer", 2800.0, 200.0, json!({"background": "rgb(15, 23, 42)"})),
+            {"tag": "a", "name": "Link “WhatsApp”", "box": {"x": 330, "y": 730, "w": 56, "h": 56}, "style": {"background": "rgb(34, 197, 94)", "position": "fixed", "zIndex": "60"}, "children": []},
+        ]},
+    });
+
+    // Too big to pass as an argument: up through a snapshot link, as curl -T sends it.
+    let link = payload(&tool(&w, &ada, &s, "create_upload", json!({"kind": "snapshot"})).await);
+    let path = link["url"].as_str().unwrap().strip_prefix(SITE).unwrap().to_string();
+    assert_eq!(put(&w, &path, b"not a snapshot".to_vec()).await.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let up = put(&w, &path, snapshot.to_string().into_bytes()).await;
+    assert_eq!(up.status(), StatusCode::OK);
+    let id = json_of(up).await["snapshot"].as_str().unwrap().to_string();
+    assert_eq!(put(&w, &path, snapshot.to_string().into_bytes()).await.status(), StatusCode::GONE, "the link works once");
+
+    let r = tool(&w, &ada, &s, "import_dom", json!({"upload": id, "range": {"y0": 0, "y1": 900}})).await;
+    assert!(!failed(&r), "{r}");
+    let done = payload(&r);
+    assert_eq!(done["height"], json!(900.0), "the band asked for: {done}");
+    assert_eq!(done["fixedLeftOut"]["layers"], json!(["Link “WhatsApp”"]), "{done}");
+    let names: Vec<String> = payload(&tool(&w, &ada, &s, "find_nodes", json!({"type": "FRAME"})).await)["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!names.iter().any(|n| n == "Footer"), "below the band: {names:?}");
+    let at = |n: &str| names.iter().position(|x| x == n).unwrap_or_else(|| panic!("{n} in {names:?}"));
+    assert!(at("Navigation") > at("Hero"), "the fixed bar stacks over the hero: {names:?}");
+
+    let node = |name: &'static str, fields: Value| {
+        let (w, ada, s) = (&w, &ada, &s);
+        async move {
+            let id = payload(&tool(w, ada, s, "find_nodes", json!({"name": name})).await)["layers"][0]["id"].clone();
+            payload(&tool(w, ada, s, "get_node", json!({"id": id, "fields": fields})).await)
+        }
+    };
+    let hero = node("Hero", json!(["fills"])).await;
+    assert!(hero.to_string().to_lowercase().contains("linear"), "the gradient over its colour: {hero}");
+    let row = node("Row", json!(["strokeSides"])).await;
+    assert!(row.to_string().contains("[0.0,0.0,1.0,0.0]"), "a border on the bottom only: {row}");
+
+    // Someone else can't import Ada's upload.
+    let cy = token_for(&w, "cy@example.com").await;
+    let cs = initialize(&w, &cy).await;
+    let theirs = tool(&w, &cy, &cs, "import_dom", json!({"upload": id})).await;
+    assert!(failed(&theirs), "{theirs}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn repeated_cards_become_one_component_and_instances_that_keep_their_text() {
     let w = web();
     let ada = token_for(&w, "ada@example.com").await;
@@ -767,7 +830,8 @@ async fn a_transparent_webp_stays_transparent_and_a_new_picture_replaces_the_old
     // The agent's own screenshot shows the clear half light (over a checkerboard), never black.
     let shot = tool(&w, &ada, &s, "screenshot", json!({"ids": [id]})).await;
     let block = shot["result"]["content"].as_array().unwrap().iter().find(|c| c["type"] == "image").unwrap().clone();
-    let seen = image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(block["data"].as_str().unwrap()).unwrap()).unwrap().to_rgba8();
+    let seen =
+        image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(block["data"].as_str().unwrap()).unwrap()).unwrap().to_rgba8();
     let p = seen.get_pixel(seen.width() * 3 / 4, seen.height() / 2);
     assert!(p[3] == 255 && p[0] > 200 && p[1] > 200 && p[2] > 200, "light, not black: {p:?}");
     assert!(shot.to_string().contains("checkerboard"), "and said so");

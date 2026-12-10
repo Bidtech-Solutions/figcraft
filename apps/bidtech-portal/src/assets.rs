@@ -211,10 +211,34 @@ pub const UPLOAD_LINK_SECS: i64 = 10 * 60;
 /// The most upload links one person has working at once.
 pub const UPLOAD_LINKS_AT_ONCE: i64 = 20;
 
+/// How long a page snapshot uploaded through a link is kept for `import_dom`, in seconds.
+pub const DOM_UPLOAD_SECS: i64 = 24 * 60 * 60;
+/// The largest page snapshot an upload link takes, in bytes.
+pub const MAX_DOM_UPLOAD: usize = 30 * 1024 * 1024;
+
+/// What an upload link takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkKind {
+    /// A picture, kept as an asset of the link's folder.
+    Picture,
+    /// A page snapshot (dom_snapshot_script's JSON), kept a day for `import_dom`.
+    Snapshot,
+}
+
+impl LinkKind {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Picture => "picture",
+            Self::Snapshot => "snapshot",
+        }
+    }
+}
+
 /// A new link (its token) for `user` to upload one picture into `folder` by, named `name` unless
-/// the upload names it. `Ok(Err)`: refused (they may not add there, or have too many links open).
-pub fn new_upload_link(db: &Db, user: i64, folder: Option<i64>, name: &str) -> Result<std::result::Result<String, Refused>> {
-    if !place_role(db, user, folder)?.is_some_and(Role::can_edit) {
+/// the upload names it, or one page snapshot. `Ok(Err)`: refused (they may not add there, or
+/// have too many links open).
+pub fn new_upload_link(db: &Db, user: i64, folder: Option<i64>, name: &str, kind: LinkKind) -> Result<std::result::Result<String, Refused>> {
+    if kind == LinkKind::Picture && !place_role(db, user, folder)?.is_some_and(Role::can_edit) {
         return Ok(Err("You can't add assets here."));
     }
     let now = crate::secret::now();
@@ -223,7 +247,7 @@ pub fn new_upload_link(db: &Db, user: i64, folder: Option<i64>, name: &str) -> R
     }
     let token = crate::secret::token()?;
     let name = crate::db::clean_name(name).unwrap_or_default();
-    db.add_upload_link(&crate::secret::hash(&token), user, folder, &name, now + UPLOAD_LINK_SECS)?;
+    db.add_upload_link(&crate::secret::hash(&token), user, folder, &name, kind.id(), now + UPLOAD_LINK_SECS)?;
     Ok(Ok(token))
 }
 
@@ -231,6 +255,8 @@ pub fn new_upload_link(db: &Db, user: i64, folder: Option<i64>, name: &str) -> R
 #[derive(Debug)]
 pub enum LinkUpload {
     Kept(AssetRow),
+    /// A page snapshot, by the id `import_dom` takes as `upload`.
+    Snapshot(String),
     /// The link doesn't exist, was used, or ran out.
     Gone,
     Refused(Refused),
@@ -246,6 +272,9 @@ pub fn upload_link(db: &Db, token: &str) -> Result<Option<crate::db::UploadLink>
 /// The person who made the link must still be able to add assets where it points.
 pub fn upload_by_link(db: &Db, blobs: &dyn Blobs, token: &str, file_name: &str, bytes: &[u8]) -> Result<LinkUpload> {
     let Some(link) = upload_link(db, token)? else { return Ok(LinkUpload::Gone) };
+    if link.kind == LinkKind::Snapshot.id() {
+        return snapshot_by_link(db, blobs, token, link.user, bytes);
+    }
     let name = if !link.name.is_empty() {
         link.name.clone()
     } else if !file_name.trim().is_empty() {
@@ -264,6 +293,41 @@ pub fn upload_by_link(db: &Db, blobs: &dyn Blobs, token: &str, file_name: &str, 
         return Ok(LinkUpload::Gone);
     }
     Ok(LinkUpload::Kept(a))
+}
+
+/// Keep a page snapshot uploaded through link `token` (made by `user`) for `import_dom`.
+fn snapshot_by_link(db: &Db, blobs: &dyn Blobs, token: &str, user: i64, bytes: &[u8]) -> Result<LinkUpload> {
+    if bytes.len() > MAX_DOM_UPLOAD {
+        return Ok(LinkUpload::Refused("The snapshot is larger than 30 MB."));
+    }
+    let snapshot_like = serde_json::from_slice::<serde_json::Value>(bytes).is_ok_and(|v| v.get("root").is_some_and(serde_json::Value::is_object));
+    if !snapshot_like {
+        return Ok(LinkUpload::Refused("This link takes the page snapshot dom_snapshot_script's script returns (JSON with a root)."));
+    }
+    let id = new_id()?;
+    let key = crate::db::dom_upload_key(&id);
+    blobs.put(&key, bytes)?;
+    let now = crate::secret::now();
+    if !db.use_upload_link(&crate::secret::hash(token), &id, now)? {
+        blobs.delete(&key)?;
+        return Ok(LinkUpload::Gone);
+    }
+    let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+    if let Err(e) = db.add_dom_upload(&id, user, size, now + DOM_UPLOAD_SECS) {
+        let _ = blobs.delete(&key);
+        return Err(e);
+    }
+    Ok(LinkUpload::Snapshot(id))
+}
+
+/// A page snapshot `user` uploaded through a link (`import_dom {upload}`): None when there is no
+/// such upload of theirs, or it has run out.
+pub fn dom_upload(db: &Db, blobs: &dyn Blobs, user: i64, id: &str) -> Result<Option<Vec<u8>>> {
+    let ok = db.dom_upload(id)?.is_some_and(|(by, expires)| by == user && expires > crate::secret::now());
+    if !ok {
+        return Ok(None);
+    }
+    blobs.get(&crate::db::dom_upload_key(id))
 }
 
 /// Delete every asset of `folder` (it is being deleted for good).

@@ -154,22 +154,47 @@ test("an agent connects with OAuth, edits a file live, and stops when disconnect
   const site = await page.context().newPage();
   await site.setViewportSize({ width: 800, height: 600 });
   await site.setContent(
-    `<body style="margin:0;font-family:sans-serif"><header style="background:#1e40af;color:#fff;padding:24px;margin:16px;border-radius:12px;box-shadow:0 4px 6px rgba(0,0,0,.1)">` +
-      `<h1 style="margin:0;font-size:32px">Imported ${run}</h1></header><p style="margin:16px">A paragraph under it</p></body>`,
+    `<body style="margin:0;font-family:sans-serif">` +
+      // First in the page but fixed over it; its colour in oklch, as Tailwind v4 writes them.
+      `<nav style="position:fixed;top:0;left:0;right:0;height:48px;z-index:50;background:oklch(0.62 0.21 259.8)"></nav>` +
+      `<header style="background:#1e40af;color:#fff;padding:24px;margin:64px 16px 16px;border-radius:12px;box-shadow:0 4px 6px rgba(0,0,0,.1)">` +
+      `<h1 style="margin:0;font-size:32px">Imported ${run}</h1></header>` +
+      `<section style="height:160px;margin:16px;background-image:linear-gradient(to right,#2563eb,#9333ea)">` +
+      `<span style="font-size:28px;background-image:linear-gradient(90deg,#f59e0b,#ef4444);-webkit-background-clip:text;background-clip:text;color:transparent">Gradient ${run}</span></section>` +
+      `<p style="margin:16px;padding:8px 0;border-bottom:1px solid lab(90 0 -5)">A paragraph under it 🙂</p>` +
+      `<a aria-label="WhatsApp" href="#" style="position:fixed;right:16px;bottom:16px;width:56px;height:56px;border-radius:28px;background:#22c55e;z-index:60"></a>` +
+      `</body>`,
   );
   const snapshot = await site.evaluate(script);
   await site.close();
   const imported = await tool(request, token, session, "import_dom", { snapshot, x: 400, y: 0 });
-  expect(imported.layers).toBeGreaterThanOrEqual(3);
+  expect(imported.layers).toBeGreaterThanOrEqual(5);
   expect(imported.width).toBeGreaterThanOrEqual(800);
+  // The small floating button is left out, by name; the bar across the window stays.
+  expect(imported.fixedLeftOut.layers).toEqual(["WhatsApp"]);
+  expect(imported.leftOut).toBeUndefined();
   await expect.poll(async () => docText(editor)).toContain(`Imported ${run}`);
-  const header = await tool(request, token, session, "find_nodes", { name: "header" });
+  const header = await tool(request, token, session, "find_nodes", { name: "Header" });
   const heading = await tool(request, token, session, "find_nodes", { text: `Imported ${run}` });
   const [hb, tb] = [header.layers[0].bounds, heading.layers[0].bounds];
   // The heading sits inside the header, as on the page.
   expect(tb.x).toBeGreaterThan(hb.x);
   expect(tb.y).toBeGreaterThan(hb.y);
   expect(tb.x + tb.width).toBeLessThan(hb.x + hb.width);
+  const layer = async (find: object, fields: string[]) => {
+    const found = await tool(request, token, session, "find_nodes", find);
+    expect(found.layers.length, JSON.stringify(find)).toBeGreaterThan(0);
+    return JSON.stringify(await tool(request, token, session, "get_node", { id: found.layers[0].id, fields })).toLowerCase();
+  };
+  // The fixed bar is a layer with its oklch colour, stacked over what came after it in the page.
+  expect(await layer({ name: "Navigation" }, ["fills"])).not.toContain('"fills":[]');
+  const frames = (await tool(request, token, session, "find_nodes", { type: "FRAME" })).layers.map((l: { name: string }) => l.name);
+  expect(frames.indexOf("Navigation")).toBeGreaterThan(frames.indexOf("Header"));
+  // Gradients: the section's background, and the text clipped to one.
+  expect(await layer({ name: "Section" }, ["fills"])).toContain("linear");
+  expect(await layer({ text: `Gradient ${run}` }, ["fills"])).toContain("linear");
+  // A border on the bottom only stays there.
+  expect(await layer({ name: "Paragraph" }, ["strokeSides"])).toMatch(/"strokesides":\[0,0,1,0\]/);
 
   // Disconnecting the app: the agent leaves the file and its token stops working.
   await page.goto("/account/apps");

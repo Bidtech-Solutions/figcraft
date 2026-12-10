@@ -11,6 +11,11 @@ use crate::roles::{Grant, Object, Principal, Role, Subject, effective};
 use crate::secret::{self, now};
 
 /// The schema, one entry per version: a database at version n runs the entries after n.
+/// The blob a page snapshot uploaded through a link is kept as.
+pub fn dom_upload_key(id: &str) -> String {
+    format!("dom/{id}")
+}
+
 const MIGRATIONS: &[&str] = &[
     r"
 CREATE TABLE users (
@@ -222,6 +227,17 @@ CREATE TABLE snapshots (
 );
 CREATE INDEX snapshots_file ON snapshots(file_id, created);
 ",
+    // 8: upload links for a page snapshot (`import_dom`) as well as a picture, and the snapshots
+    // uploaded by one, kept a day as the blob `dom/<id>`.
+    r"
+ALTER TABLE upload_links ADD COLUMN kind TEXT NOT NULL DEFAULT 'picture';
+CREATE TABLE dom_uploads (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    bytes INTEGER NOT NULL,
+    expires INTEGER NOT NULL
+);
+",
 ];
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -360,6 +376,8 @@ pub struct UploadLink {
     pub expires: i64,
     /// The asset it made, once used.
     pub asset: Option<String>,
+    /// What it takes: `picture` (an asset) or `snapshot` (a page snapshot for `import_dom`).
+    pub kind: String,
 }
 
 /// A font file in the organisation's library ([`crate::fonts`]); its bytes are the blob
@@ -912,11 +930,11 @@ impl Db {
         self.c().execute("DELETE FROM assets WHERE id = ?1", [id]).map_err(sql).map(|_| ())
     }
 
-    pub fn add_upload_link(&self, hash: &str, user: i64, folder: Option<i64>, name: &str, expires: i64) -> Result<()> {
+    pub fn add_upload_link(&self, hash: &str, user: i64, folder: Option<i64>, name: &str, kind: &str, expires: i64) -> Result<()> {
         self.c()
             .execute(
-                "INSERT INTO upload_links (hash, user_id, folder_id, name, expires) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![hash, user, folder, name, expires],
+                "INSERT INTO upload_links (hash, user_id, folder_id, name, kind, expires) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![hash, user, folder, name, kind, expires],
             )
             .map_err(sql)
             .map(|_| ())
@@ -924,8 +942,8 @@ impl Db {
 
     pub fn upload_link(&self, hash: &str) -> Result<Option<UploadLink>> {
         self.c()
-            .query_row("SELECT user_id, folder_id, name, expires, asset_id FROM upload_links WHERE hash = ?1", [hash], |r| {
-                Ok(UploadLink { user: r.get(0)?, folder: r.get(1)?, name: r.get(2)?, expires: r.get(3)?, asset: r.get(4)? })
+            .query_row("SELECT user_id, folder_id, name, expires, asset_id, kind FROM upload_links WHERE hash = ?1", [hash], |r| {
+                Ok(UploadLink { user: r.get(0)?, folder: r.get(1)?, name: r.get(2)?, expires: r.get(3)?, asset: r.get(4)?, kind: r.get(5)? })
             })
             .optional()
             .map_err(sql)
@@ -1041,7 +1059,30 @@ impl Db {
             .map_err(sql)?;
         c.execute("DELETE FROM exports WHERE expires <= ?1", [now]).map_err(sql)?;
         c.execute("DELETE FROM upload_links WHERE expires <= ?1", [now]).map_err(sql)?;
+        let mut blobs = blobs;
+        let snapshots = c
+            .prepare("SELECT id FROM dom_uploads WHERE expires <= ?1")
+            .map_err(sql)?
+            .query_map([now], |r| r.get::<_, String>(0))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(sql)?;
+        blobs.extend(snapshots.iter().map(|id| dom_upload_key(id)));
+        c.execute("DELETE FROM dom_uploads WHERE expires <= ?1", [now]).map_err(sql)?;
         Ok(blobs)
+    }
+
+    /// A page snapshot uploaded by `user` through a link, kept until `expires`.
+    pub fn add_dom_upload(&self, id: &str, user: i64, bytes: i64, expires: i64) -> Result<()> {
+        self.c()
+            .execute("INSERT INTO dom_uploads (id, user_id, bytes, expires) VALUES (?1, ?2, ?3, ?4)", params![id, user, bytes, expires])
+            .map_err(sql)
+            .map(|_| ())
+    }
+
+    /// Who uploaded page snapshot `id`, and until when it is kept.
+    pub fn dom_upload(&self, id: &str) -> Result<Option<(i64, i64)>> {
+        self.c().query_row("SELECT user_id, expires FROM dom_uploads WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(sql)
     }
 
     /// `user` opened `file` now (the home page's Recents).

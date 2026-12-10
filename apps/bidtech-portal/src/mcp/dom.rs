@@ -1,7 +1,8 @@
 //! A web page as layers (`import_dom`): the agent runs [`SNAPSHOT_SCRIPT`] in a browser it
-//! controls (Playwright, Chrome DevTools) and passes what it returns; the portal turns that tree of
-//! boxes and computed styles into frames, text and pictures in one undo step. The server has no
-//! browser of its own, so it never loads a page itself.
+//! controls (Playwright, Chrome DevTools) and passes what it returns, or uploads it through a
+//! `create_upload {kind: "snapshot"}` link when it is too big for an argument; the portal turns that
+//! tree of boxes and computed styles into frames, text and pictures in one undo step. The server
+//! has no browser of its own, so it never loads a page itself.
 //!
 //! The script is JavaScript the agent runs in its own browser, kept here as text: a departure
 //! from AGENTS.md rule 11 like the Playwright tests (docs/bidtech/progres.md).
@@ -9,6 +10,7 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+use figcraft_engine::doc::color::Color;
 use serde_json::{Map, Value, json};
 
 use super::{Worker, annotations, op_id_schema};
@@ -20,36 +22,80 @@ const MAX_IMAGES: usize = 50;
 /// How long fetching an import's pictures may take in all.
 const IMAGE_TIME: Duration = Duration::from_secs(90);
 /// The largest snapshot taken, in bytes of JSON.
-const MAX_SNAPSHOT: usize = 30 * 1024 * 1024;
+const MAX_SNAPSHOT: usize = crate::assets::MAX_DOM_UPLOAD;
 /// The largest inline SVG kept.
 const MAX_INLINE_SVG: usize = 256 * 1024;
 /// How deep the tree may go.
 const MAX_DEPTH: usize = 200;
+/// The most left-out fixed elements an answer names.
+const MAX_LISTED: usize = 20;
 
 pub(super) const TOOLS: &[&str] = &["import_dom", "dom_snapshot_script"];
 
 /// Run in the page (as an expression: it returns the snapshot as JSON text). It walks the visible
-/// elements of the body: each one's box on the page, the computed styles a design keeps, its
-/// text runs with their own boxes, pictures and inline SVG.
+/// elements of the body: each one's box on the page, the computed styles a design keeps (every
+/// colour as `rgba()`, read back from a canvas, so `lab()`, `oklch()` and `color-mix()` arrive as
+/// sRGB), its stacking (`position`, `z-index`), its text runs with their own boxes, pictures and
+/// inline SVG, and a readable name (its label, else what it is).
 pub(super) const SNAPSHOT_SCRIPT: &str = r##"(() => {
   const MAX = 5000, MAX_SVG = 256 * 1024;
   let count = 0;
   const sx = window.scrollX, sy = window.scrollY;
   const px = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
   const box = (r) => ({ x: r.left + sx, y: r.top + sy, w: r.width, h: r.height });
+  const cv = document.createElement("canvas"); cv.width = 1; cv.height = 1;
+  const g = cv.getContext("2d", { willReadFrequently: true });
+  const seen = new Map();
+  const rgba = (c) => {
+    if (!c || c === "none" || c === "transparent" || /^rgba?\([^()]*\)$/.test(c)) return c;
+    if (seen.has(c)) return seen.get(c);
+    let out = c;
+    if (g) {
+      g.fillStyle = "#010203"; g.fillStyle = c;
+      if (g.fillStyle !== "#010203" || c.toLowerCase() === "#010203") {
+        g.clearRect(0, 0, 1, 1); g.fillRect(0, 0, 1, 1);
+        const d = g.getImageData(0, 0, 1, 1).data;
+        out = d[3] === 0 ? "rgba(0, 0, 0, 0)" : "rgba(" + d[0] + ", " + d[1] + ", " + d[2] + ", " + +(d[3] / 255).toFixed(3) + ")";
+      }
+    }
+    seen.set(c, out);
+    return out;
+  };
+  const FN = /(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix|color)\((?:[^()]|\([^()]*\))*\)/g;
+  const colours = (s) => (s && s !== "none") ? s.replace(FN, (m) => m.startsWith("rgb") ? m : rgba(m)) : s;
+  const NAMES = { header: "Header", nav: "Navigation", footer: "Footer", main: "Main", section: "Section", article: "Article",
+    aside: "Sidebar", form: "Form", button: "Button", a: "Link", ul: "List", ol: "List", li: "Item", img: "Image", picture: "Image",
+    svg: "Icon", video: "Video", input: "Input", textarea: "Text field", select: "Select", label: "Label", table: "Table",
+    p: "Paragraph", body: "Page", figure: "Figure", blockquote: "Quote", dialog: "Dialog" };
+  const SAYS = ["button", "a", "h1", "h2", "h3", "h4", "h5", "h6", "label", "li"];
+  const nameOf = (el, tag) => {
+    const label = (el.getAttribute("aria-label") || el.getAttribute("alt") || el.getAttribute("title") || "").trim();
+    if (label) return label.slice(0, 60);
+    const role = el.getAttribute("role");
+    const base = NAMES[tag] || (/^h[1-6]$/.test(tag) ? "Heading" : role ? role[0].toUpperCase() + role.slice(1) : "Frame");
+    if (SAYS.includes(tag)) {
+      const t = (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 30);
+      if (t) return base + " “" + t + "”";
+    }
+    if (el.id && /^[A-Za-z][\w-]*$/.test(el.id)) return base + " #" + el.id;
+    return base;
+  };
   const font = (cs) => ({
     family: cs.fontFamily, size: px(cs.fontSize), weight: parseInt(cs.fontWeight, 10) || 400, style: cs.fontStyle,
     lineHeight: cs.lineHeight, letterSpacing: cs.letterSpacing, align: cs.textAlign, transform: cs.textTransform,
-    decoration: cs.textDecorationLine, color: cs.color, whiteSpace: cs.whiteSpace,
+    decoration: cs.textDecorationLine, color: rgba(cs.webkitTextFillColor || cs.color), whiteSpace: cs.whiteSpace,
   });
+  const SIDES = ["Top", "Right", "Bottom", "Left"];
   const look = (cs) => ({
-    background: cs.backgroundColor, backgroundImage: cs.backgroundImage, opacity: px(cs.opacity),
+    background: rgba(cs.backgroundColor), backgroundImage: colours(cs.backgroundImage),
+    backgroundClip: (cs.backgroundClip === "text" || cs.webkitBackgroundClip === "text") ? "text" : cs.backgroundClip,
+    opacity: px(cs.opacity),
     radius: [cs.borderTopLeftRadius, cs.borderTopRightRadius, cs.borderBottomRightRadius, cs.borderBottomLeftRadius].map(px),
-    border: { width: Math.max(px(cs.borderTopWidth), px(cs.borderRightWidth), px(cs.borderBottomWidth), px(cs.borderLeftWidth)),
-      color: cs.borderTopStyle !== "none" ? cs.borderTopColor : cs.borderBottomColor },
-    shadow: cs.boxShadow, overflow: cs.overflow, objectFit: cs.objectFit,
+    border: { widths: SIDES.map((s) => ["none", "hidden"].includes(cs["border" + s + "Style"]) ? 0 : px(cs["border" + s + "Width"])),
+      colors: SIDES.map((s) => rgba(cs["border" + s + "Color"])) },
+    shadow: colours(cs.boxShadow), overflow: cs.overflow, objectFit: cs.objectFit, position: cs.position, zIndex: cs.zIndex,
   });
-  const textOf = (node, cs) => {
+  const textOf = (node, cs, clip) => {
     const raw = node.textContent || "";
     const text = cs.whiteSpace.startsWith("pre") ? raw : raw.replace(/\s+/g, " ").trim();
     if (!text) return null;
@@ -58,16 +104,20 @@ pub(super) const SNAPSHOT_SCRIPT: &str = r##"(() => {
     const r = range.getBoundingClientRect();
     if (r.width === 0 || r.height === 0) return null;
     count++;
-    return { tag: "#text", text, box: box(r), style: font(cs) };
+    const style = font(cs);
+    if (clip) { style.gradient = clip.image; style.gradientBox = clip.box; }
+    return { tag: "#text", text, box: box(r), style };
   };
-  const walk = (el) => {
+  const walk = (el, clip) => {
     if (count >= MAX) return null;
     const cs = getComputedStyle(el);
     if (cs.display === "none" || cs.visibility === "hidden" || px(cs.opacity) === 0) return null;
     const r = el.getBoundingClientRect();
     const tag = el.tagName.toLowerCase();
     count++;
-    const node = { tag, name: tag + (el.id ? "#" + el.id : el.classList.length ? "." + el.classList[0] : ""), box: box(r), style: look(cs), children: [] };
+    const style = look(cs);
+    if (style.backgroundClip === "text" && style.backgroundImage && style.backgroundImage !== "none") clip = { image: style.backgroundImage, box: box(r) };
+    const node = { tag, name: nameOf(el, tag), box: box(r), style, children: [] };
     if (tag === "img") { node.img = el.currentSrc || el.src; return node; }
     if (tag === "svg") { const s = el.outerHTML; if (s.length <= MAX_SVG) node.svg = s; return node; }
     if (tag === "input" || tag === "textarea" || tag === "select") {
@@ -75,22 +125,22 @@ pub(super) const SNAPSHOT_SCRIPT: &str = r##"(() => {
       if (value && el.type !== "password" && el.type !== "hidden") {
         const pl = px(cs.paddingLeft) + px(cs.borderLeftWidth), pt = px(cs.paddingTop) + px(cs.borderTopWidth);
         node.children.push({ tag: "#text", text: String(value), box: { x: r.left + sx + pl, y: r.top + sy + pt, w: Math.max(1, r.width - 2 * pl), h: Math.max(1, r.height - 2 * pt) },
-          style: Object.assign(font(cs), el.value ? {} : { color: getComputedStyle(el, "::placeholder").color }) });
+          style: Object.assign(font(cs), el.value ? {} : { color: rgba(getComputedStyle(el, "::placeholder").color) }) });
       }
       return node;
     }
     for (const c of el.childNodes) {
       if (count >= MAX) break;
-      if (c.nodeType === Node.TEXT_NODE) { const t = textOf(c, cs); if (t) node.children.push(t); }
+      if (c.nodeType === Node.TEXT_NODE) { const t = textOf(c, cs, clip); if (t) node.children.push(t); }
       else if (c.nodeType === Node.ELEMENT_NODE && !["script", "style", "noscript", "template", "head"].includes(c.tagName.toLowerCase())) {
-        const k = walk(c); if (k) node.children.push(k);
+        const k = walk(c, clip); if (k) node.children.push(k);
       }
     }
     if ((r.width === 0 || r.height === 0) && node.children.length === 0) { count--; return null; }
     return node;
   };
-  const root = walk(document.body);
-  return JSON.stringify({ version: 1, url: location.href, title: document.title, viewport: { width: innerWidth, height: innerHeight },
+  const root = walk(document.body, null);
+  return JSON.stringify({ version: 2, url: location.href, title: document.title, viewport: { width: innerWidth, height: innerHeight },
     page: { width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight }, truncated: count >= MAX, root });
 })()"##;
 
@@ -99,23 +149,27 @@ pub(super) fn tools() -> Vec<Value> {
         json!({
             "name": "dom_snapshot_script",
             "title": "Get the page snapshot script",
-            "description": "The JavaScript to run in a web page (in a browser you control: Playwright page.evaluate, Chrome DevTools) to take the snapshot import_dom turns into layers. It returns JSON text: pass it to import_dom as `snapshot`. The server can't load pages itself.",
+            "description": "The JavaScript to run in a web page (in a browser you control: Playwright page.evaluate, Chrome DevTools) to take the snapshot import_dom turns into layers. It returns JSON text: pass it to import_dom as `snapshot`, or upload it (create_upload {kind: \"snapshot\"}) when it is large. Set the browser's width first: a 390 px wide page makes a mobile frame, 1440 px a desktop one. The server can't load pages itself.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "annotations": annotations("Get the page snapshot script", true, true),
         }),
         json!({
             "name": "import_dom",
             "title": "Import a web page",
-            "description": "Turn a web page snapshot (from dom_snapshot_script) into layers of the open file, in one undo step: a frame per element with a background, border, shadow or clipping, text with its font, size, weight, colour, line height and alignment, and pictures (fetched from their public https address; inline SVG as vectors). At most 5000 elements and 50 pictures. Returns the new frame's id.",
+            "description": "Turn a web page snapshot (from dom_snapshot_script) into layers of the open file, in one undo step: a frame per element with a background (colours and linear or radial gradients), border (each side its own width), shadow or clipping, stacked as the page stacks them (z-index), text with its font, size, weight, colour or gradient, line height and alignment, and pictures (fetched from their public https address; inline SVG as vectors). Layers are named by what they are (Header, Button “Sign up”). At most 5000 elements and 50 pictures. Import the same page at another width for another frame (mobile, desktop). Returns the new frame's id, and what was left out.",
             "inputSchema": {"type": "object", "properties": {
                 "snapshot": {"description": "what the script returned (JSON text, or the object)"},
+                "upload": {"type": "string", "description": "instead of `snapshot`: the id an upload through a create_upload {kind: \"snapshot\"} link answered with"},
                 "parent": {"type": "integer", "description": "the frame to put it in (default the page)"},
                 "x": {"type": "number"}, "y": {"type": "number"},
                 "scale": {"type": "number", "description": "e.g. 0.5 for half size (default 1)"},
                 "name": {"type": "string"},
                 "images": {"type": "boolean", "description": "fetch pictures (default true); false leaves grey boxes"},
+                "range": {"type": "object", "properties": {"y0": {"type": "number"}, "y1": {"type": "number"}}, "description": "only this band of the page, in page pixels from its top (e.g. {y0: 0, y1: 900} for the first screen); the frame is that tall"},
+                "skipOffscreen": {"type": "boolean", "description": "leave out elements wholly outside the page's width, such as closed side menus (default true)"},
+                "fixed": {"type": "string", "enum": ["auto", "keep", "skip"], "description": "elements fixed to the window (position: fixed): auto (default) keeps bars at least half the window wide and leaves out small floating ones such as chat buttons, naming them; keep or skip all"},
                 "opId": op_id_schema(),
-            }, "required": ["snapshot"], "additionalProperties": false},
+            }, "additionalProperties": false},
             "annotations": {"title": "Import a web page", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true},
         }),
     ]
@@ -137,6 +191,44 @@ fn colour(css: Option<&Value>) -> Option<String> {
         }
     }
     Some(s.to_string())
+}
+
+/// A colour the engine reads: CSS it parses as it is; `lab()` and `oklab()` (which older
+/// snapshots, taken without the canvas step, may hold) through their polar forms. None: unknown
+/// (`color-mix()` and the like).
+fn engine_colour(s: &str) -> Option<String> {
+    if let Some(c) = Color::parse_css(s) {
+        return Some(c.to_css_hex());
+    }
+    let t = s.trim().to_ascii_lowercase();
+    let (inner, ok, l_scale, ab_scale) = match (t.strip_prefix("oklab("), t.strip_prefix("lab(")) {
+        (Some(i), _) => (i, true, 1.0, 0.4),
+        (None, Some(i)) => (i, false, 100.0, 125.0),
+        (None, None) => return None,
+    };
+    let inner = inner.strip_suffix(')')?;
+    let (channels, alpha) = match inner.split_once('/') {
+        Some((c, a)) => (c, Some(a.trim())),
+        None => (inner, None),
+    };
+    let part = |p: &str, of: f64| -> Option<f64> {
+        if p == "none" {
+            return Some(0.0);
+        }
+        match p.strip_suffix('%') {
+            Some(v) => v.parse::<f64>().ok().map(|v| v / 100.0 * of),
+            None => p.parse().ok(),
+        }
+    };
+    let v: Vec<&str> = channels.split_whitespace().collect();
+    if v.len() != 3 {
+        return None;
+    }
+    let (l, a, b) = (part(v[0], l_scale)?, part(v[1], ab_scale)?, part(v[2], ab_scale)?);
+    let (c, h) = (a.hypot(b), b.atan2(a).to_degrees().rem_euclid(360.0));
+    let alpha = alpha.map(|a| format!(" / {a}")).unwrap_or_default();
+    let polar = if ok { format!("oklch({l} {c} {h}{alpha})") } else { format!("lch({l} {c} {h}{alpha})") };
+    Color::parse_css(&polar).map(|c| c.to_css_hex())
 }
 
 fn num(v: Option<&Value>) -> f64 {
@@ -170,34 +262,242 @@ fn top_level(s: &str) -> Vec<&str> {
     out
 }
 
-/// A computed `box-shadow` as effects.
-fn shadows(css: Option<&Value>) -> Vec<Value> {
-    let Some(s) = css.and_then(Value::as_str).filter(|s| *s != "none") else { return Vec::new() };
-    top_level(s)
-        .into_iter()
-        .filter_map(|one| {
-            let inset = one.contains("inset");
-            let (colour_part, rest) = match one.find(')') {
-                Some(end) if one.starts_with("rgb") => (&one[..=end], &one[end + 1..]),
-                _ => ("rgba(0, 0, 0, 0.25)", one),
-            };
-            let n: Vec<f64> = rest
-                .split_whitespace()
-                .filter_map(|t| t.strip_suffix("px").and_then(|v| v.parse().ok()).or(if t == "0" { Some(0.0) } else { None }))
-                .collect();
-            if n.len() < 2 {
-                return None;
+/// The colour a stop or shadow starts or ends with (a function such as `rgba(…)`, a hex or a
+/// name), and the rest of it.
+fn split_colour(s: &str) -> (Option<&str>, String) {
+    let s = s.trim();
+    // A function anywhere in it (Chrome puts a shadow's colour first, others last).
+    if let Some(open) = s.find('(') {
+        let start = s[..open].rfind(char::is_whitespace).map_or(0, |i| i + 1);
+        let mut depth = 0;
+        for (i, c) in s[open..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let end = open + i + 1;
+                        return (Some(&s[start..end]), format!("{} {}", &s[..start], &s[end..]));
+                    }
+                }
+                _ => {}
             }
-            colour(Some(&json!(colour_part)))?;
-            Some(json!({
-                "type": if inset { "innerShadow" } else { "dropShadow" },
-                "color": colour_part,
-                "offset": [n[0], n[1]],
-                "radius": n.get(2).copied().unwrap_or(0.0),
-                "spread": n.get(3).copied().unwrap_or(0.0),
-            }))
+        }
+        return (None, s.to_string());
+    }
+    let words: Vec<&str> = s.split_whitespace().collect();
+    match words.iter().position(|w| Color::parse_css(w).is_some()) {
+        Some(i) => (Some(words[i]), words.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, w)| *w).collect::<Vec<_>>().join(" ")),
+        None => (None, s.to_string()),
+    }
+}
+
+/// A box on the page: x, y, width, height.
+type Rect = (f64, f64, f64, f64);
+
+fn rect_of(b: Option<&Map<String, Value>>) -> Option<Rect> {
+    let b = b?;
+    Some((num(b.get("x")), num(b.get("y")), num(b.get("w")), num(b.get("h"))))
+}
+
+/// A CSS gradient painted over `area` (page pixels): its stops (CSS colour text) and its handles
+/// in page pixels.
+#[derive(Debug, Clone, PartialEq)]
+struct Gradient {
+    kind: &'static str,
+    stops: Vec<(f64, String)>,
+    from: (f64, f64),
+    to: (f64, f64),
+    width: (f64, f64),
+}
+
+impl Gradient {
+    /// As a paint for a layer whose box is `on`: handles as fractions of it.
+    fn paint(&self, on: Rect) -> Value {
+        let (x, y, w, h) = on;
+        let f = |p: (f64, f64)| json!([(p.0 - x) / w.max(1e-6), (p.1 - y) / h.max(1e-6)]);
+        json!({
+            "type": self.kind,
+            "stops": self.stops.iter().map(|(p, c)| json!({"position": p, "color": c})).collect::<Vec<_>>(),
+            "from": f(self.from), "to": f(self.to), "width": f(self.width),
         })
-        .collect()
+    }
+}
+
+/// Where a position keyword or percentage puts a point along a side `len` long.
+fn place_along(word: &str, len: f64) -> Option<f64> {
+    match word {
+        "left" | "top" => Some(0.0),
+        "center" => Some(len / 2.0),
+        "right" | "bottom" => Some(len),
+        w => w
+            .strip_suffix('%')
+            .and_then(|p| p.parse::<f64>().ok())
+            .map(|p| p / 100.0 * len)
+            .or_else(|| w.strip_suffix("px").and_then(|p| p.parse().ok())),
+    }
+}
+
+/// An angle (`45deg`, `0.25turn`, `1rad`, `100grad`) in degrees.
+fn angle(s: &str) -> Option<f64> {
+    let s = s.trim();
+    let n = |suffix: &str| s.strip_suffix(suffix).and_then(|v| v.trim().parse::<f64>().ok());
+    n("deg").or_else(|| n("grad").map(|g| g * 0.9)).or_else(|| n("rad").map(f64::to_degrees)).or_else(|| n("turn").map(|t| t * 360.0))
+}
+
+/// One computed `linear-gradient(…)` or `radial-gradient(…)` over `area`, its colours read by
+/// `colour_of`. None: another kind (repeating, conic) or one it can't read.
+fn gradient(css: &str, area: Rect, colour_of: &mut dyn FnMut(&str) -> Option<String>) -> Option<Gradient> {
+    let css = css.trim();
+    let (kind, inner) = match (css.strip_prefix("linear-gradient("), css.strip_prefix("radial-gradient(")) {
+        (Some(i), _) => ("linearGradient", i),
+        (None, Some(i)) => ("radialGradient", i),
+        (None, None) => return None,
+    };
+    let args = top_level(inner.strip_suffix(')')?);
+    let (x, y, w, h) = area;
+    let (w, h) = (w.max(1.0), h.max(1.0));
+    let first = args.first()?.to_ascii_lowercase();
+    let starts_with_colour = split_colour(&first).0.is_some_and(|c| colour_of(c).is_some() || c == "transparent");
+    let stops_from = usize::from(!starts_with_colour);
+    // The gradient line, in pixels from the area's top left, and its length.
+    let (from, to, width, len) = if kind == "linearGradient" {
+        let (dx, dy) = if starts_with_colour {
+            (0.0, 1.0)
+        } else if let Some(sides) = first.strip_prefix("to ") {
+            let words: Vec<&str> = sides.split_whitespace().collect();
+            let sx = if words.contains(&"left") {
+                -1.0
+            } else if words.contains(&"right") {
+                1.0
+            } else {
+                0.0
+            };
+            let sy = if words.contains(&"top") {
+                -1.0
+            } else if words.contains(&"bottom") {
+                1.0
+            } else {
+                0.0
+            };
+            // A corner: square to the diagonal through the other two corners (CSS's "magic corners").
+            let (dx, dy) = if sx != 0.0 && sy != 0.0 { (sx * h, sy * w) } else { (sx, sy) };
+            let n = dx.hypot(dy).max(1e-9);
+            (dx / n, dy / n)
+        } else {
+            let a = angle(&first)?.to_radians();
+            (a.sin(), -a.cos())
+        };
+        let len = (w * dx).abs() + (h * dy).abs();
+        let (cx, cy) = (w / 2.0, h / 2.0);
+        let from = (cx - dx * len / 2.0, cy - dy * len / 2.0);
+        let to = (cx + dx * len / 2.0, cy + dy * len / 2.0);
+        // The width handle square to the line, so the bands stay square to it on a wide box.
+        (from, to, (from.0 - (to.1 - from.1), from.1 + (to.0 - from.0)), len)
+    } else {
+        let (mut cx, mut cy) = (w / 2.0, h / 2.0);
+        if !starts_with_colour && let Some((_, at)) = first.split_once("at ") {
+            let words: Vec<&str> = at.split_whitespace().collect();
+            let (mut px, mut py) = (None, None);
+            for word in &words {
+                match *word {
+                    "left" | "right" => px = place_along(word, w),
+                    "top" | "bottom" => py = place_along(word, h),
+                    _ if px.is_none() => px = place_along(word, w),
+                    _ => py = place_along(word, h),
+                }
+            }
+            cx = px.unwrap_or(cx);
+            cy = py.unwrap_or(cy);
+        }
+        let (far_x, far_y) = (cx.max(w - cx), cy.max(h - cy));
+        let (rx, ry) = if first.contains("circle") {
+            let r = far_x.hypot(far_y);
+            (r, r)
+        } else {
+            (far_x * std::f64::consts::SQRT_2, far_y * std::f64::consts::SQRT_2)
+        };
+        ((cx, cy), (cx, cy + ry), (cx + rx, cy), ry)
+    };
+    // The stops: a colour and up to two positions; positions left out are spread evenly.
+    let mut stops: Vec<(Option<f64>, String)> = Vec::new();
+    for arg in args.iter().skip(stops_from) {
+        let (c, rest) = split_colour(arg);
+        let Some(c) = c else { continue };
+        let c = if c.eq_ignore_ascii_case("transparent") { "#00000000".to_string() } else { colour_of(c)? };
+        let positions: Vec<f64> = rest
+            .split_whitespace()
+            .filter_map(|p| match p.strip_suffix('%') {
+                Some(v) => v.parse::<f64>().ok().map(|v| v / 100.0),
+                None => p.strip_suffix("px").and_then(|v| v.parse::<f64>().ok()).map(|v| v / len.max(1e-6)),
+            })
+            .collect();
+        match positions.as_slice() {
+            [] => stops.push((None, c)),
+            [p] => stops.push((Some(*p), c)),
+            [p, q, ..] => {
+                stops.push((Some(*p), c.clone()));
+                stops.push((Some(*q), c));
+            }
+        }
+    }
+    if stops.len() < 2 {
+        return None;
+    }
+    let n = stops.len();
+    if stops[0].0.is_none() {
+        stops[0].0 = Some(0.0);
+    }
+    if stops[n - 1].0.is_none() {
+        stops[n - 1].0 = Some(1.0);
+    }
+    let mut out: Vec<(f64, String)> = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        if let Some(p) = stops[i].0 {
+            let p = out.last().map_or(p, |(prev, _)| p.max(*prev));
+            out.push((p, stops[i].1.clone()));
+            i += 1;
+            continue;
+        }
+        // A run of stops without positions, between two that have them.
+        let before = out.last().map_or(0.0, |(p, _)| *p);
+        let end = (i..n).find(|&j| stops[j].0.is_some()).unwrap_or(n - 1);
+        let after = stops[end].0.unwrap_or(1.0).max(before);
+        let gaps = (end - i + 1) as f64;
+        for (k, s) in stops.iter().enumerate().take(end).skip(i) {
+            out.push((before + (after - before) * (k - i + 1) as f64 / gaps, s.1.clone()));
+        }
+        i = end;
+    }
+    // The engine takes stops within the line.
+    for s in &mut out {
+        s.0 = s.0.clamp(0.0, 1.0);
+    }
+    let page = |p: (f64, f64)| (x + p.0, y + p.1);
+    Some(Gradient { kind, stops: out, from: page(from), to: page(to), width: page(width) })
+}
+
+/// Where an element stacks among its siblings: CSS paints negative z-index first, then what isn't
+/// positioned, then positioned elements without a z-index, then positive z-index; DOM order within.
+fn stack_key(el: &Value) -> (i32, i64) {
+    let st = el.get("style");
+    let positioned = st.and_then(|s| s.get("position")).and_then(Value::as_str).is_some_and(|p| p != "static");
+    let z = st.and_then(|s| s.get("zIndex")).and_then(|z| z.as_i64().or_else(|| z.as_str().and_then(|s| s.parse().ok())));
+    match (positioned, z) {
+        (true, Some(z)) if z < 0 => (0, z),
+        (true, Some(z)) if z > 0 => (3, z),
+        (true, _) => (2, 0),
+        _ => (1, 0),
+    }
+}
+
+/// Whether an element forms its own stacking context (a positioned one with a z-index).
+fn own_context(el: &Value) -> bool {
+    let st = el.get("style");
+    let positioned = st.and_then(|s| s.get("position")).and_then(Value::as_str).is_some_and(|p| p != "static");
+    let z = st.and_then(|s| s.get("zIndex")).is_some_and(|z| z.is_i64() || z.as_str().is_some_and(|s| s.parse::<i64>().is_ok()));
+    positioned && z
 }
 
 const GENERIC: &[&str] = &[
@@ -240,11 +540,31 @@ fn style_name(weight: i64, italic: bool) -> String {
     }
 }
 
-/// A picture to fetch and put on a layer the batch made.
+/// A picture to fetch and put on a layer the batch made, and the fills that go over it (CSS
+/// background layers listed before it).
 struct Picture {
     target: String,
     src: String,
     fit: &'static str,
+    above: Vec<Value>,
+}
+
+/// What elements fixed to the window become.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fixed {
+    Auto,
+    Keep,
+    Skip,
+}
+
+/// What an element becomes.
+enum Role {
+    /// Left out.
+    Skip,
+    /// Nothing of its own: what is inside it goes into its parent.
+    Through,
+    /// A layer.
+    Layer,
 }
 
 /// What a snapshot becomes: the batch's steps, and the pictures to put on its layers after.
@@ -255,9 +575,35 @@ struct Plan<'a> {
     scale: f64,
     fonts: &'a HashSet<String>,
     skipped: usize,
+    /// The part of the page imported (page pixels): what lies wholly outside is left out.
+    region: Rect,
+    fixed: Fixed,
+    viewport_width: f64,
+    /// Fixed elements left out, by name.
+    fixed_left_out: Vec<String>,
+    /// Colours and gradients the engine can't read, left out.
+    bad_colours: usize,
+    bad_gradients: usize,
 }
 
 impl Plan<'_> {
+    fn new(fonts: &HashSet<String>, scale: f64, region: Rect) -> Plan<'_> {
+        Plan {
+            steps: Vec::new(),
+            pictures: Vec::new(),
+            svgs: 0,
+            scale,
+            fonts,
+            skipped: 0,
+            region,
+            fixed: Fixed::Auto,
+            viewport_width: 0.0,
+            fixed_left_out: Vec::new(),
+            bad_colours: 0,
+            bad_gradients: 0,
+        }
+    }
+
     fn add(&mut self, command: &str, as_: &str, params: Value) -> bool {
         if self.steps.len() >= MAX_NODES {
             self.skipped += 1;
@@ -265,6 +611,146 @@ impl Plan<'_> {
         }
         self.steps.push(json!({"command": command, "as": as_, "params": params}));
         true
+    }
+
+    /// A colour of the snapshot as the engine reads it; None when it draws nothing, or it can't be
+    /// read (counted).
+    fn paint(&mut self, css: Option<&Value>) -> Option<String> {
+        let s = colour(css)?;
+        let out = engine_colour(&s);
+        if out.is_none() {
+            self.bad_colours += 1;
+        }
+        out
+    }
+
+    fn gradient(&mut self, css: &str, area: Rect) -> Option<Gradient> {
+        let g = gradient(css, area, &mut engine_colour);
+        if g.is_none() {
+            self.bad_gradients += 1;
+        }
+        g
+    }
+
+    /// A computed `box-shadow` as effects.
+    fn shadows(&mut self, css: Option<&Value>) -> Vec<Value> {
+        let Some(s) = css.and_then(Value::as_str).filter(|s| *s != "none") else { return Vec::new() };
+        let mut out = Vec::new();
+        for one in top_level(s) {
+            let inset = one.contains("inset");
+            let (c, rest) = split_colour(one);
+            let n: Vec<f64> = rest
+                .split_whitespace()
+                .filter_map(|t| t.strip_suffix("px").and_then(|v| v.parse().ok()).or(if t == "0" { Some(0.0) } else { None }))
+                .collect();
+            if n.len() < 2 {
+                continue;
+            }
+            let Some(c) = self.paint(Some(&json!(c.unwrap_or("rgba(0, 0, 0, 0.25)")))) else { continue };
+            out.push(json!({
+                "type": if inset { "innerShadow" } else { "dropShadow" },
+                "color": c,
+                "offset": [n[0] * self.scale, n[1] * self.scale],
+                "radius": n.get(2).copied().unwrap_or(0.0) * self.scale,
+                "spread": n.get(3).copied().unwrap_or(0.0) * self.scale,
+            }));
+        }
+        out
+    }
+
+    /// Whether box `b` reaches into the part of the page imported.
+    fn inside(&self, b: Rect) -> bool {
+        let (rx, ry, rw, rh) = self.region;
+        b.0 < rx + rw && b.0 + b.2.max(0.0) > rx && b.1 < ry + rh && b.1 + b.3.max(0.0) > ry
+    }
+
+    fn role(&mut self, el: &Value) -> Role {
+        let Some(b) = rect_of(el.get("box").and_then(Value::as_object)) else { return Role::Skip };
+        let text = el.get("tag").and_then(Value::as_str) == Some("#text");
+        let kids = el.get("children").and_then(Value::as_array).map_or(0, Vec::len);
+        if !text && el.pointer("/style/position").and_then(Value::as_str) == Some("fixed") {
+            let keep = match self.fixed {
+                Fixed::Keep => true,
+                Fixed::Skip => false,
+                Fixed::Auto => b.2 >= self.viewport_width * 0.5,
+            };
+            if !keep {
+                if self.fixed_left_out.len() < MAX_LISTED {
+                    self.fixed_left_out.push(el.get("name").and_then(Value::as_str).unwrap_or("Element").chars().take(60).collect());
+                }
+                return Role::Skip;
+            }
+        }
+        if !self.inside(b) {
+            return if kids == 0 || text { Role::Skip } else { Role::Through };
+        }
+        if text {
+            return Role::Layer;
+        }
+        if !self.shows(el) && kids < 2 { Role::Through } else { Role::Layer }
+    }
+
+    /// Whether an element draws anything of its own.
+    fn shows(&self, el: &Value) -> bool {
+        let st = el.get("style").cloned().unwrap_or(json!({}));
+        let clip_text = st.get("backgroundClip").and_then(Value::as_str) == Some("text");
+        let fill = !clip_text && colour(st.get("background")).is_some();
+        let bg = !clip_text && st.get("backgroundImage").and_then(Value::as_str).is_some_and(|s| s != "none" && !s.is_empty());
+        let border = border_of(&st).is_some_and(|(w, c)| w.iter().any(|w| *w > 0.0) && colour(Some(&json!(c))).is_some());
+        let shadow = st.get("shadow").and_then(Value::as_str).is_some_and(|s| s != "none" && !s.is_empty());
+        let kids = el.get("children").and_then(Value::as_array).is_some_and(|k| !k.is_empty());
+        let clips = st.get("overflow").and_then(Value::as_str).is_some_and(|o| o.contains("hidden") || o.contains("clip"));
+        let opacity = st.get("opacity").and_then(Value::as_f64).is_some_and(|o| o < 1.0);
+        fill || bg || border || shadow || (clips && kids) || el.get("img").is_some() || el.get("svg").is_some() || opacity
+    }
+
+    /// The layers `kids` become under one parent, in the order they stack: elements that draw
+    /// nothing of their own hand theirs up, keeping their place in the stack.
+    /// `inherited`: the place in the stack of the element they were handed up from, and whether
+    /// it holds all of them (a stacking context) or only those not positioned.
+    fn collect<'v>(&mut self, kids: &'v [Value], inherited: Option<((i32, i64), bool)>, depth: usize, out: &mut Vec<((i32, i64), &'v Value)>) {
+        if depth > MAX_DEPTH {
+            self.skipped += 1;
+            return;
+        }
+        for k in kids {
+            let own = stack_key(k);
+            let key = match inherited {
+                Some((up, true)) => up,
+                Some((up, false)) if own == (1, 0) => up,
+                _ => own,
+            };
+            match self.role(k) {
+                Role::Skip => {}
+                Role::Layer => out.push((key, k)),
+                Role::Through => {
+                    let grand = k.get("children").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+                    // A stacking context keeps all of its own together; a positioned element its
+                    // unpositioned ones.
+                    let pass = match inherited {
+                        Some((_, true)) => inherited,
+                        _ if own_context(k) => Some((key, true)),
+                        _ if own != (1, 0) => Some((key, false)),
+                        _ => inherited,
+                    };
+                    self.collect(grand, pass, depth + 1, out);
+                }
+            }
+        }
+    }
+
+    /// The layers of `kids` under `parent` (whose top left on the page is `origin`).
+    fn children(&mut self, kids: &[Value], parent: &str, origin: (f64, f64), depth: usize) {
+        let mut layers = Vec::new();
+        self.collect(kids, None, depth, &mut layers);
+        layers.sort_by_key(|(key, _)| *key);
+        for (_, el) in layers {
+            if el.get("tag").and_then(Value::as_str) == Some("#text") {
+                self.text(el, parent, origin);
+            } else {
+                self.element(el, parent, origin, depth + 1);
+            }
+        }
     }
 
     /// Position `b` (page coordinates) inside a parent whose top left is `origin`.
@@ -313,9 +799,19 @@ impl Plan<'_> {
         if st.get("decoration").and_then(Value::as_str).is_some_and(|d| d.contains("underline")) {
             props["textDecoration"] = json!("underline");
         }
-        props["fills"] = match colour(st.get("color")) {
-            Some(c) => json!([c]),
-            None => json!([]),
+        // Text clipped to its element's gradient (background-clip: text with a transparent fill):
+        // the gradient is its fill, laid over the element as the page lays it.
+        let own = rect_of(Some(b)).unwrap_or_default();
+        let gradient_fill = match (colour(st.get("color")), st.get("gradient").and_then(Value::as_str)) {
+            (None, Some(image)) => {
+                let area = rect_of(st.get("gradientBox").and_then(Value::as_object)).unwrap_or(own);
+                top_level(image).into_iter().find_map(|layer| self.gradient(layer, area)).map(|g| g.paint(own))
+            }
+            _ => None,
+        };
+        props["fills"] = match gradient_fill {
+            Some(g) => json!([g]),
+            None => self.paint(st.get("color")).map_or(json!([]), |c| json!([c])),
         };
         // One line in the page: let it set on one line here too (a font a little wider than the
         // browser's mustn't wrap it); more: wrap at the page's width.
@@ -334,49 +830,68 @@ impl Plan<'_> {
         self.add("node.create", &id, p);
     }
 
-    /// Element `el` and what is inside it, under `parent` (its top left on the page is `origin`).
+    /// Element `el` as a layer under `parent` (its top left on the page is `origin`), and what is
+    /// inside it.
     fn element(&mut self, el: &Value, parent: &str, origin: (f64, f64), depth: usize) {
         if depth > MAX_DEPTH {
             self.skipped += 1;
             return;
         }
-        if el.get("tag").and_then(Value::as_str) == Some("#text") {
-            self.text(el, parent, origin);
-            return;
-        }
         let Some(b) = el.get("box").and_then(Value::as_object) else { return };
+        let area = rect_of(Some(b)).unwrap_or_default();
         let st = el.get("style").cloned().unwrap_or(json!({}));
-        let name = el.get("name").and_then(Value::as_str).unwrap_or("Element").chars().take(60).collect::<String>();
+        let name = el.get("name").and_then(Value::as_str).unwrap_or("Frame").chars().take(60).collect::<String>();
         let kids = el.get("children").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-        let fill = colour(st.get("background"));
-        let border = num(st.pointer("/border/width"));
-        let border_colour = colour(st.pointer("/border/color")).filter(|_| border > 0.0);
-        let effects = shadows(st.get("shadow"));
+        // background-clip: text paints the backgrounds in the text only (see `text`).
+        let clip_text = st.get("backgroundClip").and_then(Value::as_str) == Some("text");
+        let mut fills: Vec<Value> = Vec::new();
+        if !clip_text && let Some(c) = self.paint(st.get("background")) {
+            fills.push(json!(c));
+        }
+        // Background layers, the first on top: gradients become fills, the topmost url(…) the
+        // picture; those above the picture go over it.
+        let mut picture: Option<String> = el.get("img").and_then(Value::as_str).map(str::to_string);
+        let mut above: Vec<Value> = Vec::new();
+        if !clip_text && let Some(image) = st.get("backgroundImage").and_then(Value::as_str).filter(|s| *s != "none") {
+            let layers = top_level(image);
+            let url_at = layers.iter().position(|l| l.starts_with("url("));
+            for (i, layer) in layers.iter().enumerate().rev() {
+                if let Some(src) = layer.strip_prefix("url(").and_then(|s| s.strip_suffix(')')) {
+                    if Some(i) == url_at && picture.is_none() {
+                        picture = Some(src.trim().trim_matches(['"', '\'']).to_string());
+                    }
+                    continue;
+                }
+                let Some(g) = self.gradient(layer, area) else { continue };
+                match url_at {
+                    Some(u) if i < u && picture.is_some() => above.push(g.paint(area)),
+                    _ => fills.push(g.paint(area)),
+                }
+            }
+        }
+        let effects = self.shadows(st.get("shadow"));
         let clips = st.get("overflow").and_then(Value::as_str).is_some_and(|o| o.contains("hidden") || o.contains("clip"));
-        let bg_image = st.get("backgroundImage").and_then(Value::as_str).and_then(|s| s.strip_prefix("url(")).and_then(|s| s.strip_suffix(')'));
-        let picture = el.get("img").and_then(Value::as_str).or(bg_image.map(|s| s.trim_matches(['"', '\''])));
         let svg = el.get("svg").and_then(Value::as_str).filter(|s| s.len() <= MAX_INLINE_SVG);
         let opacity = st.get("opacity").and_then(Value::as_f64).filter(|o| *o < 1.0);
-        let shows =
-            fill.is_some() || border_colour.is_some() || !effects.is_empty() || (clips && !kids.is_empty()) || picture.is_some() || opacity.is_some();
-        if !shows && svg.is_none() && kids.len() < 2 {
-            // Nothing of its own to draw: what is inside goes straight into the parent.
-            for k in kids {
-                self.element(k, parent, origin, depth + 1);
-            }
-            return;
-        }
         let id = format!("n{}", self.steps.len());
-        let mut props = json!({"fills": fill.map_or(json!([]), |f| json!([f])), "clip": clips});
+        let mut props = json!({"fills": fills, "clip": clips});
         let radius: Vec<f64> =
             st.get("radius").and_then(Value::as_array).map(|r| r.iter().map(|v| num(Some(v)) * self.scale).collect()).unwrap_or_default();
         if radius.iter().any(|r| *r > 0.0) {
             props["cornerRadius"] = if radius.windows(2).all(|w| w[0] == w[1]) { json!(radius[0]) } else { json!(radius) };
         }
-        if let Some(c) = border_colour {
-            props["strokes"] = json!([c]);
-            props["strokeWeight"] = json!(border * self.scale);
-            props["strokeAlign"] = json!("inside");
+        if let Some((widths, c)) = border_of(&st)
+            && let Some(c) = self.paint(Some(&json!(c)))
+        {
+            let widest = widths.iter().copied().fold(0.0, f64::max);
+            if widest > 0.0 {
+                props["strokes"] = json!([c]);
+                props["strokeWeight"] = json!(widest * self.scale);
+                props["strokeAlign"] = json!("inside");
+                if widths.iter().any(|w| *w != widest) {
+                    props["strokeSides"] = json!(widths.iter().map(|w| w * self.scale).collect::<Vec<_>>());
+                }
+            }
         }
         if !effects.is_empty() {
             props["effects"] = json!(effects);
@@ -402,13 +917,27 @@ impl Plan<'_> {
                 Some("fill") => "fill",
                 _ => "crop",
             };
-            self.pictures.push(Picture { target: id.clone(), src: src.to_string(), fit });
+            self.pictures.push(Picture { target: id.clone(), src, fit, above });
         }
-        let here = (num(b.get("x")), num(b.get("y")));
-        for k in kids {
-            self.element(k, &id, here, depth + 1);
-        }
+        self.children(kids, &id, (area.0, area.1), depth);
     }
+}
+
+/// An element's border: the width of each side (top, right, bottom, left) and the colour of the
+/// widest. Snapshots of the first script version give one width.
+fn border_of(st: &Value) -> Option<(Vec<f64>, String)> {
+    let b = st.get("border")?;
+    if let Some(widths) = b.get("widths").and_then(Value::as_array) {
+        let widths: Vec<f64> = widths.iter().map(|w| num(Some(w)).max(0.0)).collect();
+        if widths.len() != 4 {
+            return None;
+        }
+        let widest = widths.iter().enumerate().fold(0, |best, (i, w)| if *w > widths[best] { i } else { best });
+        let c = b.get("colors").and_then(|c| c.get(widest)).and_then(Value::as_str)?;
+        return Some((widths, c.to_string()));
+    }
+    let w = num(b.get("width"));
+    Some((vec![w; 4], b.get("color").and_then(Value::as_str)?.to_string()))
 }
 
 impl Worker {
@@ -416,29 +945,46 @@ impl Worker {
         match name {
             "dom_snapshot_script" => Ok(json!({
                 "script": SNAPSHOT_SCRIPT,
-                "how": "Run it as an expression in the page, after it has loaded and at the width you want (e.g. Playwright: const snapshot = await page.evaluate(script)). Pass the JSON text it returns to import_dom as `snapshot`.",
+                "how": "Set the browser to the width you want (390 for a phone, 1440 for a desktop), load the page, scroll it through once if it loads pictures lazily, then run the script as an expression (e.g. Playwright: const snapshot = await page.evaluate(script)). Pass the JSON text it returns to import_dom as `snapshot`; when it is larger than a few MB, upload it instead: create_upload {kind: \"snapshot\"}, `curl -T snapshot.json <url>`, then import_dom {upload: id}.",
             })),
             "import_dom" => self.import_dom(args),
             other => Err(format!("unknown tool `{other}`")),
         }
     }
 
-    fn import_dom(&mut self, args: &Value) -> Result<Value, String> {
-        let snap: Value = match args.get("snapshot") {
-            Some(Value::String(s)) => {
-                if s.len() > MAX_SNAPSHOT {
-                    return Err(format!("the snapshot is larger than {} MB", MAX_SNAPSHOT / (1024 * 1024)));
-                }
-                serde_json::from_str(s).map_err(|e| format!("`snapshot` isn't the script's JSON: {e}"))?
+    /// The snapshot `import_dom` was given, inline or by upload.
+    fn dom_snapshot(&self, args: &Value) -> Result<Value, String> {
+        let text = match (args.get("snapshot"), args.get("upload").and_then(Value::as_str)) {
+            (Some(Value::Object(_)), None) => return Ok(args["snapshot"].clone()),
+            (Some(Value::String(s)), None) => s.clone(),
+            (None, Some(id)) => {
+                let bytes = crate::assets::dom_upload(&self.app.db, self.app.blobs.as_ref(), self.user, id)?.ok_or(
+                    "no such snapshot upload of yours (they are kept a day): upload it again through a create_upload {kind: \"snapshot\"} link",
+                )?;
+                String::from_utf8(bytes).map_err(|_| "the uploaded snapshot isn't text")?
             }
-            Some(v @ Value::Object(_)) => v.clone(),
-            _ => return Err("`snapshot` must be what dom_snapshot_script's script returned".into()),
+            (Some(_), Some(_)) => return Err("give `snapshot` or `upload`, not both".into()),
+            _ => return Err("`snapshot` must be what dom_snapshot_script's script returned (or `upload`: an uploaded snapshot's id)".into()),
         };
+        if text.len() > MAX_SNAPSHOT {
+            return Err(format!("the snapshot is larger than {} MB", MAX_SNAPSHOT / (1024 * 1024)));
+        }
+        serde_json::from_str(&text).map_err(|e| format!("`snapshot` isn't the script's JSON: {e}"))
+    }
+
+    fn import_dom(&mut self, args: &Value) -> Result<Value, String> {
+        let snap = self.dom_snapshot(args)?;
         if snap.get("url").and_then(Value::as_str).is_some() && snap.get("root").is_none() {
             return Err("the snapshot has no page in it: run the script after the page has loaded".into());
         }
         let root = snap.get("root").filter(|r| r.is_object()).ok_or("the snapshot has no `root`: take it with dom_snapshot_script's script (a page address alone can't be imported: the server has no browser)")?;
         let scale = args.get("scale").and_then(Value::as_f64).filter(|s| *s > 0.0 && *s <= 10.0).unwrap_or(1.0);
+        let fixed = match args.get("fixed").and_then(Value::as_str) {
+            None | Some("auto") => Fixed::Auto,
+            Some("keep") => Fixed::Keep,
+            Some("skip") => Fixed::Skip,
+            Some(other) => return Err(format!("`fixed` is auto, keep or skip, not `{other}`")),
+        };
         let fonts: HashSet<String> = self
             .exec("text.fonts", &json!({}))
             .ok()
@@ -447,36 +993,59 @@ impl Worker {
             .iter()
             .filter_map(|f| f.as_str().or_else(|| f.get("family").and_then(Value::as_str)).map(str::to_lowercase))
             .collect();
-        let mut plan = Plan { steps: Vec::new(), pictures: Vec::new(), svgs: 0, scale, fonts: &fonts, skipped: 0 };
-        // The root frame, at the place asked, holds the page.
-        let rb = root.get("box").and_then(Value::as_object).cloned().unwrap_or_default();
-        let title = args
-            .get("name")
-            .and_then(Value::as_str)
-            .or(snap.get("title").and_then(Value::as_str))
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or("Imported page");
+        // The part of the page imported: the whole page for a snapshot of the body; the root's own
+        // box for one of an element (a script changed to start at a section); a band of it with
+        // `range`. Its top left is the new frame's.
+        let rb = rect_of(root.get("box").and_then(Value::as_object)).unwrap_or_default();
+        let whole_page = matches!(root.get("tag").and_then(Value::as_str), Some("body" | "html") | None);
+        let (page_w, page_h) = (num(snap.pointer("/page/width")), num(snap.pointer("/page/height")));
+        let (mut x0, mut y0, mut x1, mut y1) =
+            if whole_page { (0.0, 0.0, rb.2.max(page_w), (rb.1 + rb.3).max(page_h)) } else { (rb.0, rb.1, rb.0 + rb.2, rb.1 + rb.3) };
+        if let Some(range) = args.get("range").filter(|r| !r.is_null()) {
+            let top = range.get("y0").and_then(Value::as_f64).unwrap_or(y0).max(y0);
+            let bottom = range.get("y1").and_then(Value::as_f64).unwrap_or(y1).min(y1);
+            if bottom.is_nan() || top.is_nan() || bottom <= top {
+                return Err(format!("`range` must have y0 below y1, within the page (0 to {y1})"));
+            }
+            (y0, y1) = (top, bottom);
+        }
+        let frame = (x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0));
+        if args.get("skipOffscreen").and_then(Value::as_bool) == Some(false) {
+            (x0, x1) = (f64::MIN / 4.0, f64::MAX / 4.0);
+        }
+        let mut plan = Plan::new(&fonts, scale, (x0, y0, x1 - x0, y1 - y0));
+        plan.fixed = fixed;
+        plan.viewport_width = num(snap.pointer("/viewport/width")).max(1.0);
+        // The root frame, at the place asked, holds the page; its name says the width it was taken
+        // at, so a phone and a desktop import of one page tell apart.
+        let title = args.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| {
+            let t = snap.get("title").and_then(Value::as_str).filter(|t| !t.trim().is_empty()).unwrap_or("Imported page");
+            let vw = num(snap.pointer("/viewport/width"));
+            if vw > 0.0 { format!("{t} · {vw:.0}px") } else { t.to_string() }
+        });
         let mut top = json!({
             "type": "frame", "name": title.chars().take(80).collect::<String>(),
             "x": num(args.get("x")), "y": num(args.get("y")),
-            "width": (num(rb.get("w")).max(num(snap.pointer("/page/width"))) * scale).max(1.0),
-            "height": (num(rb.get("h")).max(num(snap.pointer("/page/height"))) * scale).max(1.0),
+            "width": (frame.2 * scale).max(1.0),
+            "height": (frame.3 * scale).max(1.0),
             "props": {"fills": ["#FFFFFF"], "clip": true},
         });
         if let Some(p) = args.get("parent").filter(|p| !p.is_null()) {
             top["parent"] = p.clone();
         }
         plan.steps.push(json!({"command": "node.create", "as": "page", "params": top}));
-        let origin = (0.0, 0.0);
         let body = {
             let mut b = root.clone();
-            // The body's own box is placed in the page frame like any element.
-            b["name"] = json!("body");
+            if whole_page {
+                b["name"] = json!("Page");
+            }
             b
         };
-        plan.element(&body, "page", origin, 1);
-        let (mut steps, pictures, svgs, skipped) = (plan.steps, plan.pictures, plan.svgs, plan.skipped);
-        let layers = steps.len();
+        plan.children(std::slice::from_ref(&body), "page", (frame.0, frame.1), 1);
+        let layers = plan.steps.len();
+        let (fixed_left_out, bad_colours, bad_gradients, skipped, svgs) =
+            (std::mem::take(&mut plan.fixed_left_out), plan.bad_colours, plan.bad_gradients, plan.skipped, plan.svgs);
+        let (mut steps, pictures) = (plan.steps, plan.pictures);
         // Pictures first (each one a fetch, at most MAX_IMAGES in IMAGE_TIME), so they go into the
         // same batch: the import is one undo step.
         let (mut placed, mut failed) = (0, Vec::new());
@@ -484,20 +1053,22 @@ impl Worker {
         let fetch = args.get("images").and_then(Value::as_bool) != Some(false);
         let start = Instant::now();
         for (i, pic) in pictures.iter().enumerate() {
-            if !fetch {
-                failed.push(json!({"src": short(&pic.src), "why": "images: false"}));
-                continue;
-            }
-            if i >= MAX_IMAGES || start.elapsed() > IMAGE_TIME {
-                failed.push(json!({"src": short(&pic.src), "why": "too many pictures, or they took too long"}));
-                continue;
-            }
-            match picture_bytes(&pic.src).and_then(|b| picture_data(&b)) {
+            let got = if !fetch {
+                Err("images: false".to_string())
+            } else if i >= MAX_IMAGES || start.elapsed() > IMAGE_TIME {
+                Err("too many pictures, or they took too long".to_string())
+            } else {
+                picture_bytes(&pic.src).and_then(|b| picture_data(&b))
+            };
+            match got {
                 Ok(data) => {
                     steps.push(json!({"command": "image.place", "params": {"data": data, "target": {"$ref": pic.target}, "mode": pic.fit}}));
                     placed += 1;
                 }
                 Err(e) => failed.push(json!({"src": short(&pic.src), "why": e})),
+            }
+            for paint in &pic.above {
+                steps.push(json!({"command": "fill.add", "params": {"ids": [{"$ref": pic.target}], "paint": paint}}));
             }
         }
         let done = self.exec("command.batch", &json!({"commands": steps, "label": "Import page"}))?;
@@ -509,6 +1080,16 @@ impl Worker {
         });
         if skipped > 0 || snap.get("truncated").and_then(Value::as_bool) == Some(true) {
             out["truncated"] = json!(format!("the page has more than {MAX_NODES} elements: the rest were left out"));
+        }
+        if !fixed_left_out.is_empty() {
+            out["fixedLeftOut"] = json!({
+                "layers": fixed_left_out,
+                "why": "small elements fixed to the window (chat buttons, cookie notes) were left out; import again with fixed: \"keep\" to have them",
+            });
+        }
+        if bad_colours > 0 || bad_gradients > 0 {
+            out["leftOut"] = json!({"colours": bad_colours, "gradients": bad_gradients,
+                "why": "colours or backgrounds the engine can't read (conic or repeating gradients, colours of a script older than this one's)"});
         }
         Ok(out)
     }
@@ -541,6 +1122,14 @@ fn picture_data(bytes: &[u8]) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    fn plan(fonts: &HashSet<String>) -> Plan<'_> {
+        Plan::new(fonts, 1.0, (0.0, 0.0, 1000.0, 1000.0))
+    }
+
+    fn read(c: &str) -> Option<String> {
+        engine_colour(c)
+    }
+
     #[test]
     fn colours_that_draw_nothing_are_left_out() {
         assert_eq!(colour(Some(&json!("rgba(0, 0, 0, 0)"))), None);
@@ -551,13 +1140,141 @@ mod tests {
     }
 
     #[test]
+    fn lab_and_oklab_colours_read_as_the_same_colour_in_their_polar_forms() {
+        // White and a blue, each written both ways.
+        assert_eq!(engine_colour("oklab(1 0 0)"), engine_colour("#ffffff"));
+        assert_eq!(engine_colour("lab(100 0 0)"), engine_colour("#ffffff"));
+        assert_eq!(engine_colour("oklab(0.5 0.1 -0.1)"), engine_colour("oklch(0.5 0.14142 315)"));
+        assert_eq!(engine_colour("lab(40% 20 -60 / 0.5)"), engine_colour("lch(40 63.2456 288.435 / 0.5)"));
+        assert_eq!(engine_colour("color-mix(in oklab, red, blue)"), None);
+    }
+
+    #[test]
     fn a_box_shadow_list_becomes_shadow_effects() {
-        let s = shadows(Some(&json!("rgba(0, 0, 0, 0.1) 0px 4px 6px -1px, rgba(0, 0, 0, 0.06) 0px 2px 4px 0px inset")));
+        let fonts = HashSet::new();
+        let mut p = plan(&fonts);
+        let s = p.shadows(Some(&json!("rgba(0, 0, 0, 0.1) 0px 4px 6px -1px, rgba(0, 0, 0, 0.06) 0px 2px 4px 0px inset")));
         assert_eq!(s.len(), 2);
         assert_eq!(s[0]["type"], "dropShadow");
         assert_eq!(s[1]["type"], "innerShadow");
         assert_eq!(s[0]["offset"], json!([0.0, 4.0]));
-        assert!(shadows(Some(&json!("none"))).is_empty());
+        assert!(p.shadows(Some(&json!("none"))).is_empty());
+        // The colour may come last.
+        assert_eq!(p.shadows(Some(&json!("0px 1px 2px rgba(0, 0, 0, 0.5)"))).len(), 1);
+    }
+
+    #[test]
+    fn a_linear_gradient_runs_the_way_css_draws_it() {
+        let area = (100.0, 50.0, 200.0, 100.0);
+        // The default runs top to bottom, through the middle.
+        let down = gradient("linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))", area, &mut read).unwrap();
+        assert!(down.to.1 > down.from.1 && (down.to.0 - down.from.0).abs() < 1e-9);
+        assert_eq!(down.stops.len(), 2);
+        // 90deg and "to right" run left to right across the box.
+        let right = gradient("linear-gradient(90deg, rgb(255, 0, 0) 0%, rgb(0, 0, 255) 100%)", area, &mut read).unwrap();
+        let to_right = gradient("linear-gradient(to right, rgb(255, 0, 0), rgb(0, 0, 255))", area, &mut read).unwrap();
+        assert_eq!((&right.stops, right.from, right.to), (&to_right.stops, to_right.from, to_right.to));
+        assert!(right.from.0 <= area.0 + 1e-9 && right.to.0 >= area.0 + area.2 - 1e-9);
+        // A corner: the line goes toward it, square to the other diagonal.
+        let corner = gradient("linear-gradient(to top right, red, blue)", area, &mut read).unwrap();
+        let (dx, dy) = (corner.to.0 - corner.from.0, corner.to.1 - corner.from.1);
+        assert!(dx > 0.0 && dy < 0.0);
+        assert!((dx * area.2 + dy * area.3).abs() < 1e-6, "square to the top-left/bottom-right diagonal");
+        // Stops without positions spread between those with them.
+        let mid = gradient("linear-gradient(red, lime, blue 50%, white)", area, &mut read).unwrap();
+        let pos: Vec<f64> = mid.stops.iter().map(|s| s.0).collect();
+        assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
+        assert!(pos[1] > 0.0 && pos[1] < 0.5);
+    }
+
+    #[test]
+    fn a_gradient_it_cant_read_is_left_out_whole() {
+        let area = (0.0, 0.0, 10.0, 10.0);
+        assert!(gradient("conic-gradient(red, blue)", area, &mut read).is_none());
+        assert!(gradient("linear-gradient(red, color-mix(in oklab, red, blue))", area, &mut read).is_none());
+        let fonts = HashSet::new();
+        let mut p = plan(&fonts);
+        let el = json!({"tag": "div", "name": "Hero", "box": {"x": 0, "y": 0, "w": 10, "h": 10},
+            "style": {"backgroundImage": "conic-gradient(red, blue), linear-gradient(red, blue)"}, "children": []});
+        p.element(&el, "page", (0.0, 0.0), 1);
+        assert_eq!(p.steps[0]["params"]["props"]["fills"].as_array().map(Vec::len), Some(1));
+        assert_eq!(p.bad_gradients, 1);
+    }
+
+    #[test]
+    fn layers_stack_by_z_index_then_page_order() {
+        let fonts = HashSet::new();
+        let mut p = plan(&fonts);
+        let el = |name: &str, pos: &str, z: &str| {
+            json!({"tag": "div", "name": name, "box": {"x": 0, "y": 0, "w": 10, "h": 10},
+                "style": {"background": "rgb(1, 2, 3)", "position": pos, "zIndex": z}, "children": []})
+        };
+        let kids = vec![el("nav", "fixed", "50"), el("hero", "relative", "auto"), el("text", "static", "auto"), el("under", "absolute", "-1")];
+        p.viewport_width = 10.0;
+        p.children(&kids, "page", (0.0, 0.0), 1);
+        let order: Vec<&str> = p.steps.iter().filter_map(|s| s["params"]["name"].as_str()).collect();
+        assert_eq!(order, ["under", "text", "hero", "nav"]);
+    }
+
+    #[test]
+    fn small_fixed_elements_are_left_out_and_named() {
+        let fonts = HashSet::new();
+        let mut p = plan(&fonts);
+        p.viewport_width = 400.0;
+        let fixed = |name: &str, w: f64| {
+            json!({"tag": "a", "name": name, "box": {"x": 0, "y": 0, "w": w, "h": 50},
+                "style": {"background": "rgb(1, 2, 3)", "position": "fixed", "zIndex": "10"}, "children": []})
+        };
+        p.children(&[fixed("Link “WhatsApp”", 56.0), fixed("Navigation", 400.0)], "page", (0.0, 0.0), 1);
+        assert_eq!(p.steps.len(), 1);
+        assert_eq!(p.fixed_left_out, ["Link “WhatsApp”"]);
+    }
+
+    #[test]
+    fn a_border_on_one_side_stays_on_that_side() {
+        let fonts = HashSet::new();
+        let mut p = plan(&fonts);
+        let el = json!({"tag": "div", "name": "Row", "box": {"x": 0, "y": 0, "w": 100, "h": 40},
+            "style": {"border": {"widths": [1, 0, 0, 0], "colors": ["rgb(200, 200, 200)", "rgb(0, 0, 0)", "rgb(0, 0, 0)", "rgb(0, 0, 0)"]}}, "children": []});
+        p.element(&el, "page", (0.0, 0.0), 1);
+        let props = &p.steps[0]["params"]["props"];
+        assert_eq!(props["strokeSides"], json!([1.0, 0.0, 0.0, 0.0]));
+        assert_eq!(props["strokes"], json!(["#C8C8C8"]));
+    }
+
+    #[test]
+    fn text_clipped_to_a_gradient_takes_it_as_its_fill_and_its_box_paints_none() {
+        let fonts = HashSet::new();
+        let mut p = plan(&fonts);
+        let gradient = "linear-gradient(to right, rgb(37, 99, 235), rgb(147, 51, 234))";
+        let el = json!({"tag": "span", "name": "Heading", "box": {"x": 0, "y": 0, "w": 200, "h": 40},
+        "style": {"backgroundImage": gradient, "backgroundClip": "text", "background": "rgba(0, 0, 0, 0)"},
+        "children": [
+            {"tag": "#text", "text": "Hi", "box": {"x": 0, "y": 0, "w": 200, "h": 40},
+             "style": {"size": 32, "color": "rgba(0, 0, 0, 0)", "gradient": gradient, "gradientBox": {"x": 0, "y": 0, "w": 200, "h": 40}}},
+            {"tag": "#text", "text": "there", "box": {"x": 0, "y": 0, "w": 200, "h": 40}, "style": {"size": 32, "color": "rgba(0, 0, 0, 0)"}}
+        ]});
+        p.element(&el, "page", (0.0, 0.0), 1);
+        assert_eq!(p.steps[0]["params"]["props"]["fills"], json!([]));
+        let text = &p.steps[1]["params"]["props"]["fills"];
+        assert_eq!(text[0]["type"], "linearGradient", "{text}");
+        assert_eq!(text[0]["from"], json!([0.0, 0.5]));
+    }
+
+    #[test]
+    fn a_snapshot_of_one_element_starts_at_its_top_left() {
+        let fonts = HashSet::new();
+        let mut p = Plan::new(&fonts, 1.0, (0.0, 2000.0, 800.0, 600.0));
+        let section = json!({"tag": "section", "name": "Section", "box": {"x": 0, "y": 2000, "w": 800, "h": 600},
+        "style": {"background": "rgb(1, 2, 3)"}, "children": [
+            {"tag": "div", "name": "Card", "box": {"x": 40, "y": 2040, "w": 100, "h": 100}, "style": {"background": "rgb(9, 9, 9)"}, "children": []},
+            {"tag": "div", "name": "Far", "box": {"x": 40, "y": 100, "w": 100, "h": 100}, "style": {"background": "rgb(9, 9, 9)"}, "children": []}
+        ]});
+        p.children(std::slice::from_ref(&section), "page", (0.0, 2000.0), 1);
+        let names: Vec<&str> = p.steps.iter().filter_map(|s| s["params"]["name"].as_str()).collect();
+        assert_eq!(names, ["Section", "Card"], "what lies outside the part imported is left out");
+        assert_eq!(p.steps[0]["params"]["y"], json!(0.0));
+        assert_eq!(p.steps[1]["params"]["y"], json!(40.0));
     }
 
     #[test]

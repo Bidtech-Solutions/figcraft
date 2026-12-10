@@ -212,8 +212,9 @@ fn portal_tools() -> Vec<Value> {
         json!({
             "name": "create_upload",
             "title": "Create upload link",
-            "description": "Make a link to upload one picture to the portal as an asset, when the picture is on the user's computer or in your sandbox. It works once, for 10 minutes. From a shell: `curl -T picture.png <url>` answers with the asset's id; a person can open the link in a browser and pick the file. Then list_assets and place_asset.",
+            "description": "Make a link to upload one picture to the portal as an asset, when the picture is on the user's computer or in your sandbox. It works once, for 10 minutes. From a shell: `curl -T picture.png <url>` answers with the asset's id; a person can open the link in a browser and pick the file. Then list_assets and place_asset. With kind: \"snapshot\" it takes a page snapshot instead (dom_snapshot_script's JSON, up to 30 MB, too big to pass as an argument): `curl -T snapshot.json <url>` answers {\"snapshot\": id}; then import_dom {upload: id} (kept a day).",
             "inputSchema": {"type": "object", "properties": {
+                "kind": {"type": "string", "enum": ["picture", "snapshot"], "description": "what the link takes (default picture)"},
                 "folder": {"type": "integer", "description": "where the asset goes (default the open file's folder)"},
                 "name": {"type": "string", "description": "the asset's name (default the uploaded file's)"},
                 "opId": op_id_schema(),
@@ -755,9 +756,25 @@ impl Worker {
     }
 
     fn create_upload(&mut self, args: &Value) -> Result<Value, String> {
+        use crate::assets::LinkKind;
+        let kind = match args.get("kind").and_then(Value::as_str) {
+            None | Some("picture") => LinkKind::Picture,
+            Some("snapshot") => LinkKind::Snapshot,
+            Some(other) => return Err(format!("`kind` is picture or snapshot, not `{other}`")),
+        };
+        if kind == LinkKind::Snapshot {
+            let token = crate::assets::new_upload_link(&self.app.db, self.user, None, "", kind)?.map_err(str::to_string)?;
+            let url = format!("{}/u/{token}", self.app.cfg.public_url);
+            return Ok(json!({
+                "url": url,
+                "expiresInSeconds": crate::assets::UPLOAD_LINK_SECS,
+                "upload": format!("curl -T snapshot.json {url}"),
+                "then": "import_dom {upload: <the snapshot id the upload answers with>}",
+            }));
+        }
         let folder = self.asset_folder(args)?;
         let name = args.get("name").and_then(Value::as_str).unwrap_or("");
-        let token = crate::assets::new_upload_link(&self.app.db, self.user, folder, name)?.map_err(str::to_string)?;
+        let token = crate::assets::new_upload_link(&self.app.db, self.user, folder, name, kind)?.map_err(str::to_string)?;
         let url = format!("{}/u/{token}", self.app.cfg.public_url);
         Ok(json!({
             "url": url,
@@ -882,7 +899,8 @@ impl Worker {
         let doc = h.session.doc().map_err(|e| e.to_string())?;
         let n = doc.node(NodeId(id)).ok_or("`target` isn't a layer of this file")?;
         let all = serde_json::to_value(&n.fills).map_err(|e| e.to_string())?;
-        let kept: Vec<Value> = all.as_array().into_iter().flatten().filter(|f| f.get("type").and_then(Value::as_str) != Some("image")).cloned().collect();
+        let kept: Vec<Value> =
+            all.as_array().into_iter().flatten().filter(|f| f.get("type").and_then(Value::as_str) != Some("image")).cloned().collect();
         Ok(Value::Array(kept))
     }
 

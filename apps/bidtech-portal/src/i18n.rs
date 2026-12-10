@@ -329,6 +329,17 @@ fn indonesian(en: &str) -> Option<&'static str> {
         "Picture uploaded" => "Gambar terunggah",
         "“{}” is kept as an asset. Tell the AI app it is done." => "“{}” disimpan sebagai aset. Beri tahu aplikasi AI bahwa sudah selesai.",
         "Asset ID" => "ID aset",
+        "Upload a page snapshot" => "Unggah snapshot halaman",
+        "An AI app asked for this page snapshot (the JSON its page script made). It is kept for a day; this link works once." => {
+            "Aplikasi AI meminta snapshot halaman ini (JSON dari skrip halamannya). Disimpan selama sehari; link ini hanya bisa dipakai sekali."
+        }
+        "Choose the snapshot file" => "Pilih file snapshot",
+        "Snapshot uploaded" => "Snapshot terunggah",
+        "Tell the AI app it is done. Snapshot ID" => "Beri tahu aplikasi AI bahwa sudah selesai. ID snapshot",
+        "The snapshot is larger than 30 MB." => "Snapshot lebih besar dari 30 MB.",
+        "This link takes the page snapshot dom_snapshot_script's script returns (JSON with a root)." => {
+            "Link ini menerima snapshot halaman dari skrip dom_snapshot_script (JSON yang berisi root)."
+        }
         "This upload link was used already or has run out. Ask the AI app for a new one." => {
             "Link unggah ini sudah dipakai atau sudah kedaluwarsa. Minta link baru ke aplikasi AI."
         }
