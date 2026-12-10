@@ -28,9 +28,71 @@ pub fn web() -> Web {
     web_with(&[], None)
 }
 
+/// A relay between the portal and its hub that can hold back what the portal sends (a slow or
+/// stalled connection); what the hub sends back always passes.
+pub struct Relay {
+    pub addr: std::net::SocketAddr,
+    hold: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Relay {
+    fn start(to: std::net::SocketAddr) -> Relay {
+        use std::io::{Read, Write};
+        use std::sync::atomic::Ordering;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hold = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let held = hold.clone();
+        std::thread::spawn(move || {
+            for client in listener.incoming().flatten() {
+                let Ok(hub) = std::net::TcpStream::connect(to) else { continue };
+                let (mut c_in, mut h_out, mut h_in, mut c_out) = (client.try_clone().unwrap(), hub.try_clone().unwrap(), hub, client);
+                let held = held.clone();
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 16 * 1024];
+                    while let Ok(n) = c_in.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        while held.load(Ordering::SeqCst) {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        if h_out.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = h_out.shutdown(std::net::Shutdown::Write);
+                });
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut h_in, &mut c_out);
+                    let _ = c_out.shutdown(std::net::Shutdown::Write);
+                });
+            }
+        });
+        Relay { addr, hold }
+    }
+
+    /// Hold back (true) or let through (false) what the portal sends the hub.
+    pub fn hold(&self, on: bool) {
+        self.hold.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// [`web`] with the hub reached through a [`Relay`].
+pub fn web_through_relay() -> (Web, Relay) {
+    let (w, relay) = web_built(&[], None, true);
+    (w, relay.expect("a relay"))
+}
+
 /// [`web`] with more settings (`env`) and an outbox for its mail.
 pub fn web_with(env: &[(&str, &str)], mail: Option<Arc<dyn bidtech_portal::mail::Outbox>>) -> Web {
+    web_built(env, mail, false).0
+}
+
+fn web_built(env: &[(&str, &str)], mail: Option<Arc<dyn bidtech_portal::mail::Outbox>>, relayed: bool) -> (Web, Option<Relay>) {
     let f = Fixture::new();
+    let relay = relayed.then(|| Relay::start(f.hub.client.addr()));
+    let hub = relay.as_ref().map_or_else(|| f.hub.client.clone(), |r| f.hub.client.through(r.addr));
     let site = tempfile::tempdir().unwrap();
     std::fs::write(site.path().join("index.html"), "<html><head><title>FigCraft</title></head><body></body></html>").unwrap();
     std::fs::write(site.path().join("figcraft-web-0123abcd_bg.wasm"), b"\0asm").unwrap();
@@ -42,14 +104,14 @@ pub fn web_with(env: &[(&str, &str)], mail: Option<Arc<dyn bidtech_portal::mail:
         k => env.iter().find(|(name, _)| *name == k).map(|(_, v)| (*v).to_string()),
     })
     .unwrap();
-    let mut app = App::new(cfg, f.db.clone(), f.hub.client.clone(), std::fs::read_to_string(site.path().join("index.html")).unwrap()).unwrap();
+    let mut app = App::new(cfg, f.db.clone(), hub, std::fs::read_to_string(site.path().join("index.html")).unwrap()).unwrap();
     app.mail = mail;
     let app = Arc::new(app);
     // The page names the public address; the test joins the hub on loopback (see `link_here`).
     for u in [f.owner, f.viewer, f.stranger] {
         f.db.set_password(u, &hash_password(PASSWORD).unwrap()).unwrap();
     }
-    Web { f, app, _site: site }
+    (Web { f, app, _site: site }, relay)
 }
 
 impl Web {
@@ -57,7 +119,7 @@ impl Web {
     /// revoked at the hub and forgotten, so they can't come back with them.
     pub fn cut_off(&self, file: &str) {
         for t in self.app.db.admitted_tickets().unwrap().into_iter().filter(|t| t.file == file) {
-            self.app.hub.revoke(&t.file, &t.link()).unwrap();
+            self.f.hub.client.revoke(&t.file, &t.link()).unwrap();
             self.app.db.delete_ticket(t.id).unwrap();
         }
     }

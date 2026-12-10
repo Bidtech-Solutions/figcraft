@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::util::{join, live, pump};
-use crate::web::{SITE, Web, location, text, web};
+use crate::web::{SITE, Web, location, text, web, web_through_relay};
 
 const REDIRECT: &str = "http://localhost:4567/callback";
 const VERIFIER: &str = "a-verifier-of-enough-length-0123456789abcdefghijk";
@@ -686,6 +686,75 @@ async fn an_agent_cut_off_from_its_file_is_joined_again_by_its_next_call() {
     assert_eq!(found["total"], json!(1), "{found}");
     // What was there before is still there: the file, not a fresh one.
     assert_eq!(payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "Before"})).await)["total"], json!(1));
+}
+
+/// Where an answer says the agent's changes stand (its `saved` block), if it says.
+fn saved_of(v: &Value) -> Option<Value> {
+    v["result"]["content"]
+        .as_array()?
+        .iter()
+        .filter_map(|c| serde_json::from_str::<Value>(c["text"].as_str()?).ok())
+        .find_map(|b| b.get("saved").cloned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_server_doesnt_hold_up_the_next_call_and_the_changes_arrive_in_order() {
+    let (w, relay) = web_through_relay();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let make = |name: &str| json!({"commands": [{"command": "node.create", "params": {"type": "frame", "name": name, "width": 10, "height": 10}}]});
+    // The server stops hearing from the agent: A and B are answered without waiting for it.
+    relay.hold(true);
+    let t = std::time::Instant::now();
+    let a = tool(&w, &ada, &s, "batch", make("Change A")).await;
+    let b = tool(&w, &ada, &s, "batch", make("Change B")).await;
+    let waited = t.elapsed();
+    assert!(!failed(&a) && !failed(&b), "{a} {b}");
+    assert_eq!(saved_of(&a), Some(json!("pending")), "{a}");
+    assert_eq!(saved_of(&b), Some(json!("pending")), "{b}");
+    assert!(waited < std::time::Duration::from_secs(5), "two answers in {waited:?}: neither waited for the server");
+    // The server hears again: a later answer, even of a tool that only reads, says they are saved.
+    relay.hold(false);
+    let mut later = Value::Null;
+    for _ in 0..100 {
+        later = tool(&w, &ada, &s, "find_nodes", json!({"name": "Change"})).await;
+        if saved_of(&later) == Some(json!(true)) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(saved_of(&later), Some(json!(true)), "{later}");
+    // Someone opening the file has both, A before B.
+    let s2 = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s2, "open_file", json!({"file": w.f.file})).await));
+    let found = payload(&tool(&w, &ada, &s2, "find_nodes", json!({"name": "Change"})).await);
+    let names: Vec<&str> = found["layers"].as_array().unwrap().iter().filter_map(|l| l["name"].as_str()).collect();
+    assert_eq!(names, ["Change A", "Change B"], "{found}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_lost_with_a_connection_are_reported_as_failed() {
+    let (w, relay) = web_through_relay();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    relay.hold(true);
+    let a = tool(
+        &w,
+        &ada,
+        &s,
+        "batch",
+        json!({"commands": [{"command": "node.create", "params": {"type": "frame", "name": "Never arrives", "width": 10, "height": 10}}]}),
+    )
+    .await;
+    assert_eq!(saved_of(&a), Some(json!("pending")), "{a}");
+    // The connection ends for good before the server had it.
+    w.cut_off(&w.f.file);
+    relay.hold(false);
+    let next = tool(&w, &ada, &s, "find_nodes", json!({"name": "Never arrives"})).await;
+    assert_eq!(saved_of(&next), Some(json!("failed")), "the next answer says so: {next}");
+    assert!(next.to_string().contains("redo"), "and what to do: {next}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

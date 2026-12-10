@@ -238,6 +238,12 @@ impl HubClient {
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
+
+    /// The same hub reached at `addr` instead: a relay in between that forwards to [`Self::addr`]
+    /// (the tests' slow connection).
+    pub fn through(&self, addr: SocketAddr) -> Self {
+        Self { addr, key: self.key.clone(), limits: self.limits }
+    }
 }
 
 /// Disconnect every session whose ticket no longer lets it in with the role it joined with (a

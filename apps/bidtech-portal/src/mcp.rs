@@ -39,7 +39,9 @@ const IDLE: Duration = Duration::from_secs(30 * 60);
 /// How long a worker's ticket to a file works (opening the file again makes a new one).
 const TICKET_SECS: i64 = 12 * 3600;
 /// How long a tool call waits for the server to confirm the agent's changes.
-const CONFIRM: Duration = Duration::from_secs(15);
+/// How long a call that changed the design waits for the server to confirm it before it answers
+/// `saved: "pending"` (the changes keep going; later answers say when they are saved).
+const SAVE_WAIT: Duration = Duration::from_secs(1);
 /// How long joining a file may take.
 const JOIN_WAIT: Duration = Duration::from_secs(30);
 /// How long the engine's own reconnect gets before a call joins the file again.
@@ -374,8 +376,10 @@ call list_files, then open_file with a file's id (or create_file) before using t
 the person who connected you; people in the file see your edits live. Paths on disk, other servers and UI input are not \
 available.\n\
 - Staying in the file: if the connection to it ends while you think, your next call joins it again first and its answer says `rejoined`; open_file again only when a call says joining failed.
-- Saving: changes save to the portal automatically. A call that changes the design ends with `{\"saved\": true}` once the \
-server has them; `saved: false` with a `stage` means they are still on their way.\n\
+- Saving: changes save to the portal automatically. A call that changes the design ends with `{\"saved\": true}` when the \
+server has them within a second; `saved: \"pending\"` means they are on their way in order while you carry on (don't wait \
+or redo them): a later answer, of any tool, says when they are saved, or `saved: \"failed\"` with why if some never got \
+there.\n\
 - Retrying: give a call that changes the design an `opId` (any unique text). If the answer is lost (a dropped connection, \
 a gateway error), call again with the same `opId`: when the first call already ran, you get its answer and nothing runs \
 twice.\n\
@@ -462,6 +466,14 @@ struct Worker {
     measurer: Option<Session>,
     /// The current call joined the file again first (its answer says so).
     rejoined: bool,
+    /// Changes not yet confirmed by the server when the last answer was given: the next answer
+    /// says where they got.
+    unsaved: bool,
+    /// Why changes were lost (a connection that ended before the server had them), for the next
+    /// answer.
+    lost: Option<String>,
+    /// The current call's answer says where the changes stand already.
+    status_given: bool,
 }
 
 /// Takes a worker's session off the open ones when its thread ends, however it ends.
@@ -532,6 +544,9 @@ impl Worker {
             renders: render::Jobs::new(),
             measurer: None,
             rejoined: false,
+            unsaved: false,
+            lost: None,
+            status_given: false,
         }
     }
 
@@ -584,7 +599,19 @@ impl Worker {
             again["id"] = id.clone();
             return again;
         }
+        self.status_given = false;
         let mut r = self.run_tool(id, &name, args, &mut msg);
+        // Changes an earlier answer left pending (or lost): this one says where they are now.
+        if !self.status_given
+            && (self.unsaved || self.lost.is_some())
+            && let Some(content) = r.pointer_mut("/result/content").and_then(Value::as_array_mut)
+        {
+            let status = {
+                self.poll();
+                self.save_status()
+            };
+            content.push(json!({"type": "text", "text": status.to_string()}));
+        }
         if std::mem::take(&mut self.rejoined)
             && let Some(content) = r.pointer_mut("/result/content").and_then(Value::as_array_mut)
         {
@@ -708,6 +735,7 @@ impl Worker {
         let saved = self.confirm();
         if let Some(content) = r.pointer_mut("/result/content").and_then(Value::as_array_mut) {
             content.push(json!({"type": "text", "text": saved.to_string()}));
+            self.status_given = true;
         }
         if r.pointer("/result/isError") != Some(&json!(true)) {
             self.point_at(name, args, &r);
@@ -1016,27 +1044,48 @@ impl Worker {
         h.session.live().status == figcraft_engine::live::Status::Live
     }
 
-    /// Wait (a while) until the server has confirmed the agent's changes: `{"saved": true}`, or
-    /// `{"saved": false, "stage": …}` with how far they got.
+    /// Wait at most [`SAVE_WAIT`] for the server to confirm the agent's changes, then say where
+    /// they stand ([`Worker::save_status`]). The next call doesn't wait for them: they keep going
+    /// to the server in order while it runs.
     fn confirm(&mut self) -> Value {
         let start = Instant::now();
         loop {
             self.poll();
-            let upload = self.headless.borrow().session.live_summary().get("upload").cloned();
-            let stage = upload.as_ref().and_then(|u| u.get("stage")).and_then(Value::as_str);
-            if matches!(stage, None | Some("saved")) {
-                return json!({"saved": true});
-            }
-            if !self.live() || start.elapsed() >= CONFIRM {
-                let mut v = upload.unwrap_or(Value::Null);
-                v["saved"] = json!(false);
-                if !self.live() {
-                    v["note"] = json!("you left the file before the server confirmed these changes: call open_file again and check them");
-                }
-                return v;
+            let status = self.save_status();
+            if status["saved"] != json!("pending") || start.elapsed() >= SAVE_WAIT {
+                return status;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Where the agent's changes stand: `{"saved": true}` (the server has them all),
+    /// `{"saved": "pending", "stage", "changes"?}` (on their way), or `{"saved": "failed", "why"}`
+    /// (the server won't get some: what and why). Remembers whether some are still pending, so the
+    /// next answer, of any tool, says where they got.
+    fn save_status(&mut self) -> Value {
+        if let Some(why) = self.lost.take() {
+            self.unsaved = false;
+            return json!({"saved": "failed", "why": why});
+        }
+        let upload = self.headless.borrow().session.live_summary().get("upload").cloned();
+        let stage = upload.as_ref().and_then(|u| u.get("stage")).and_then(Value::as_str).map(str::to_string);
+        let status = match stage.as_deref() {
+            None | Some("saved") => json!({"saved": true}),
+            Some("failed") => {
+                let reason = upload.as_ref().and_then(|u| u.get("reason")).and_then(Value::as_str).unwrap_or("the connection stopped");
+                json!({"saved": "failed", "why": format!("{reason}: the changes the server hadn't confirmed aren't on it; check the design and redo them")})
+            }
+            Some(stage) => {
+                let mut v = json!({"saved": "pending", "stage": stage});
+                if let Some(n) = upload.as_ref().and_then(|u| u.get("changes")) {
+                    v["changes"] = n.clone();
+                }
+                v
+            }
+        };
+        self.unsaved = status["saved"] == json!("pending");
+        status
     }
 
     fn poll(&mut self) {
@@ -1091,6 +1140,13 @@ impl Worker {
         let name = db.file(file)?.map(|f| f.name).unwrap_or_default();
         let person = db.user(self.user)?.map(|u| u.name).unwrap_or_default();
         let token = db.create_mcp_ticket(file, self.user, link, self.grant, TICKET_SECS)?;
+        // Changes the server never confirmed go with the old connection: the next answer says so.
+        if self.file.is_some() {
+            let stage = self.headless.borrow().session.live_summary().pointer("/upload/stage").and_then(Value::as_str).map(str::to_string);
+            if stage.as_deref().is_some_and(|s| s != "saved") {
+                self.lost = Some("the connection to the file ended before the server had all your changes: those since the last `saved: true` were lost; check the design and redo them".into());
+            }
+        }
         self.leave();
         // A fresh engine session per file: nothing of the last one lingers.
         let mut session = Session::new();
