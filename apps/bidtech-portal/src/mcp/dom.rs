@@ -7,7 +7,7 @@
 //! The script is JavaScript the agent runs in its own browser, kept here as text: a departure
 //! from AGENTS.md rule 11 like the Playwright tests (docs/bidtech/progres.md).
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use figcraft_engine::doc::color::Color;
@@ -29,6 +29,14 @@ const MAX_INLINE_SVG: usize = 256 * 1024;
 const MAX_DEPTH: usize = 200;
 /// The most left-out fixed elements an answer names.
 const MAX_LISTED: usize = 20;
+/// The largest side of a background drawn as a picture (repeating or tiled gradients).
+const MAX_RASTER: f64 = 2048.0;
+/// How much wider than in the browser a text box that wraps is made: the server's font may set a
+/// little wider, and the text mustn't wrap earlier than on the page.
+const TEXT_ROOM: f64 = 1.03;
+
+/// The server's font families: lower case to the name as the server has it.
+type Fonts = HashMap<String, String>;
 
 pub(super) const TOOLS: &[&str] = &["import_dom", "dom_snapshot_script"];
 
@@ -43,7 +51,8 @@ pub(super) const SNAPSHOT_SCRIPT: &str = r##"(() => {
   let count = 0;
   const sx = window.scrollX, sy = window.scrollY;
   const px = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; };
-  const box = (r) => ({ x: r.left + sx, y: r.top + sy, w: r.width, h: r.height });
+  // `sh`: how far a rotated ancestor's translation moves what is measured with its turn undone.
+  const box = (r, sh) => ({ x: r.left + sx + (sh ? sh.x : 0), y: r.top + sy + (sh ? sh.y : 0), w: r.width, h: r.height });
   const cv = document.createElement("canvas"); cv.width = 1; cv.height = 1;
   const g = cv.getContext("2d", { willReadFrequently: true });
   const seen = new Map();
@@ -61,6 +70,14 @@ pub(super) const SNAPSHOT_SCRIPT: &str = r##"(() => {
     }
     seen.set(c, out);
     return out;
+  };
+  // An rgba() colour as #rrggbb and its alpha, for SVG attributes.
+  const hex = (c) => {
+    const m = /rgba?\(([^()]*)\)/.exec(rgba(c) || "");
+    if (!m) return null;
+    const p = m[1].split(/[ ,\/]+/).filter(Boolean).map(Number);
+    const h = "#" + p.slice(0, 3).map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+    return [h, p.length > 3 ? p[3] : 1];
   };
   const FN = /(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix|color)\((?:[^()]|\([^()]*\))*\)/g;
   const colours = (s) => (s && s !== "none") ? s.replace(FN, (m) => m.startsWith("rgb") ? m : rgba(m)) : s;
@@ -93,13 +110,58 @@ pub(super) const SNAPSHOT_SCRIPT: &str = r##"(() => {
     opacity: px(cs.opacity),
     radius: [cs.borderTopLeftRadius, cs.borderTopRightRadius, cs.borderBottomRightRadius, cs.borderBottomLeftRadius].map(px),
     border: { widths: SIDES.map((s) => ["none", "hidden"].includes(cs["border" + s + "Style"]) ? 0 : px(cs["border" + s + "Width"])),
-      colors: SIDES.map((s) => rgba(cs["border" + s + "Color"])) },
+      colors: SIDES.map((s) => rgba(cs["border" + s + "Color"])), styles: SIDES.map((s) => cs["border" + s + "Style"]) },
+    backgroundSize: cs.backgroundSize, backgroundRepeat: cs.backgroundRepeat, backgroundPosition: cs.backgroundPosition,
     shadow: colours(cs.boxShadow), overflow: cs.overflow, objectFit: cs.objectFit, position: cs.position, zIndex: cs.zIndex,
     layout: /flex|grid/.test(cs.display) ? { display: cs.display, direction: cs.flexDirection, wrap: cs.flexWrap,
       gap: [px(cs.rowGap), px(cs.columnGap)], padding: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].map(px),
       columns: cs.gridTemplateColumns, rows: cs.gridTemplateRows } : undefined,
   });
-  const textOf = (node, cs, clip) => {
+  // An inline SVG as the page draws it: as large as its box, and each shape's paint resolved
+  // (CSS classes and currentColor don't travel with the markup); <use> of a sprite inlined.
+  const svgOf = (el, r) => {
+    const copy = el.cloneNode(true);
+    copy.setAttribute("width", String(r.width));
+    copy.setAttribute("height", String(r.height));
+    if (!copy.getAttribute("viewBox") && el.viewBox && el.viewBox.baseVal && el.viewBox.baseVal.width) {
+      const v = el.viewBox.baseVal; copy.setAttribute("viewBox", [v.x, v.y, v.width, v.height].join(" "));
+    }
+    const from = [el, ...el.querySelectorAll("*")], to = [copy, ...copy.querySelectorAll("*")];
+    from.forEach((s, i) => {
+      const d = to[i];
+      if (!d || !(s instanceof SVGElement)) return;
+      const c = getComputedStyle(s);
+      for (const [prop, attr] of [["fill", "fill"], ["stroke", "stroke"]]) {
+        const v = c[prop];
+        if (!v) continue;
+        if (v === "none" || v.startsWith("url(")) { d.setAttribute(attr, v); continue; }
+        const h = hex(v);
+        if (h) { d.setAttribute(attr, h[0]); if (h[1] < 1) d.setAttribute(attr + "-opacity", String(h[1])); }
+      }
+      if (c.strokeWidth) d.setAttribute("stroke-width", String(px(c.strokeWidth)));
+    });
+    for (const u of [...copy.querySelectorAll("use")]) {
+      const ref = (u.getAttribute("href") || u.getAttribute("xlink:href") || "").trim();
+      const target = ref.startsWith("#") ? document.getElementById(ref.slice(1)) : null;
+      if (!target) continue;
+      const gEl = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      for (const k of target.childNodes) gEl.appendChild(k.cloneNode(true));
+      u.replaceWith(gEl);
+    }
+    return copy.outerHTML;
+  };
+  // A picture's address: a lazy one not loaded yet keeps it in data-src or srcset.
+  const imgOf = (el) => {
+    let src = el.currentSrc || el.src || "";
+    const unloaded = !el.complete || el.naturalWidth <= 2;
+    if (unloaded || !src || src.startsWith("data:")) {
+      const set = (el.getAttribute("data-srcset") || el.getAttribute("srcset") || "").split(",")[0].trim().split(/\s+/)[0];
+      const alt = el.getAttribute("data-src") || el.getAttribute("data-lazy-src") || el.getAttribute("data-original") || set;
+      if (alt) { try { src = new URL(alt, location.href).href; } catch (e) {} }
+    }
+    return { src, unloaded };
+  };
+  const textOf = (node, cs, clip, sh) => {
     const raw = node.textContent || "";
     const text = cs.whiteSpace.startsWith("pre") ? raw : raw.replace(/\s+/g, " ").trim();
     if (!text) return null;
@@ -110,41 +172,63 @@ pub(super) const SNAPSHOT_SCRIPT: &str = r##"(() => {
     count++;
     const style = font(cs);
     if (clip) { style.gradient = clip.image; style.gradientBox = clip.box; }
-    return { tag: "#text", text, box: box(r), style };
+    return { tag: "#text", text, box: box(r, sh), style };
   };
-  const walk = (el, clip) => {
+  const walk = (el, clip, sh) => {
     if (count >= MAX) return null;
     const cs = getComputedStyle(el);
     if (cs.display === "none" || cs.visibility === "hidden" || px(cs.opacity) === 0) return null;
+    // A turned element is measured with its turn undone (so it and what is inside keep their own
+    // size and place), and the turn is kept to put back.
+    let turn = 0, undo = null;
+    if (cs.transform && cs.transform !== "none" && typeof DOMMatrixReadOnly === "function") {
+      const m = new DOMMatrixReadOnly(cs.transform);
+      const a = Math.atan2(m.b, m.a) * 180 / Math.PI;
+      if (Math.abs(a) > 0.5) {
+        turn = a;
+        undo = el.style.getPropertyValue("transform");
+        el.style.setProperty("transform", "none");
+        sh = { x: (sh ? sh.x : 0) + m.e, y: (sh ? sh.y : 0) + m.f };
+      }
+    }
+    const done = (n) => { if (undo !== null) { if (undo) el.style.setProperty("transform", undo); else el.style.removeProperty("transform"); } return n; };
     const r = el.getBoundingClientRect();
     const tag = el.tagName.toLowerCase();
     count++;
     const style = look(cs);
-    if (style.backgroundClip === "text" && style.backgroundImage && style.backgroundImage !== "none") clip = { image: style.backgroundImage, box: box(r) };
-    const node = { tag, name: nameOf(el, tag), box: box(r), style, children: [] };
-    if (tag === "img") { node.img = el.currentSrc || el.src; return node; }
-    if (tag === "svg") { const s = el.outerHTML; if (s.length <= MAX_SVG) node.svg = s; return node; }
+    if (style.backgroundClip === "text" && style.backgroundImage && style.backgroundImage !== "none") clip = { image: style.backgroundImage, box: box(r, sh) };
+    const node = { tag, name: nameOf(el, tag), box: box(r, sh), style, children: [] };
+    if (turn) node.rotate = turn;
+    if (tag === "img") { const i = imgOf(el); node.img = i.src; if (i.unloaded) node.lazy = true; return done(node); }
+    if (tag === "svg") { const s = svgOf(el, r); if (s.length <= MAX_SVG) node.svg = s; return done(node); }
+    if (tag === "iframe" || tag === "embed" || tag === "object" || tag === "video" || tag === "canvas") {
+      let host = "";
+      try { host = new URL(el.src || el.data || "", location.href).hostname; } catch (e) {}
+      node.embed = { kind: tag, host };
+      return done(node);
+    }
     if (tag === "input" || tag === "textarea" || tag === "select") {
       const value = tag === "select" ? (el.selectedOptions[0] || {}).text : el.value || el.placeholder;
       if (value && el.type !== "password" && el.type !== "hidden") {
         const pl = px(cs.paddingLeft) + px(cs.borderLeftWidth), pt = px(cs.paddingTop) + px(cs.borderTopWidth);
-        node.children.push({ tag: "#text", text: String(value), box: { x: r.left + sx + pl, y: r.top + sy + pt, w: Math.max(1, r.width - 2 * pl), h: Math.max(1, r.height - 2 * pt) },
+        const b = box(r, sh);
+        node.children.push({ tag: "#text", text: String(value), box: { x: b.x + pl, y: b.y + pt, w: Math.max(1, r.width - 2 * pl), h: Math.max(1, r.height - 2 * pt) },
           style: Object.assign(font(cs), el.value ? {} : { color: rgba(getComputedStyle(el, "::placeholder").color) }) });
       }
-      return node;
+      return done(node);
     }
     for (const c of el.childNodes) {
       if (count >= MAX) break;
-      if (c.nodeType === Node.TEXT_NODE) { const t = textOf(c, cs, clip); if (t) node.children.push(t); }
+      if (c.nodeType === Node.TEXT_NODE) { const t = textOf(c, cs, clip, sh); if (t) node.children.push(t); }
       else if (c.nodeType === Node.ELEMENT_NODE && !["script", "style", "noscript", "template", "head"].includes(c.tagName.toLowerCase())) {
-        const k = walk(c, clip); if (k) node.children.push(k);
+        const k = walk(c, clip, sh); if (k) node.children.push(k);
       }
     }
-    if ((r.width === 0 || r.height === 0) && node.children.length === 0) { count--; return null; }
-    return node;
+    if ((r.width === 0 || r.height === 0) && node.children.length === 0) { count--; return done(null); }
+    return done(node);
   };
-  const root = walk(document.body, null);
-  return JSON.stringify({ version: 2, url: location.href, title: document.title, viewport: { width: innerWidth, height: innerHeight },
+  const root = walk(document.body, null, null);
+  return JSON.stringify({ version: 3, url: location.href, title: document.title, viewport: { width: innerWidth, height: innerHeight },
     page: { width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight }, truncated: count >= MAX, root });
 })()"##;
 
@@ -309,6 +393,8 @@ fn rect_of(b: Option<&Map<String, Value>>) -> Option<Rect> {
 #[derive(Debug, Clone, PartialEq)]
 struct Gradient {
     kind: &'static str,
+    /// A repeating gradient: the stops repeat along the line (drawn as a picture).
+    repeating: bool,
     stops: Vec<(f64, String)>,
     from: (f64, f64),
     to: (f64, f64),
@@ -326,6 +412,94 @@ impl Gradient {
             "from": f(self.from), "to": f(self.to), "width": f(self.width),
         })
     }
+}
+
+/// A computed `background-size` (`40px 40px`, `50% auto`, `auto`, `cover`) as a tile of a box
+/// `w` × `h`.
+fn tile_size(css: &str, w: f64, h: f64) -> (f64, f64) {
+    let parts: Vec<&str> = css.split_whitespace().collect();
+    let one = |v: Option<&&str>, of: f64| -> Option<f64> {
+        let v = v?;
+        v.strip_suffix("px")
+            .and_then(|n| n.parse::<f64>().ok())
+            .or_else(|| v.strip_suffix('%').and_then(|n| n.parse::<f64>().ok()).map(|p| p / 100.0 * of))
+            .filter(|n| *n >= 1.0)
+    };
+    match parts.as_slice() {
+        ["cover" | "contain"] | [] => (w, h),
+        _ => (one(parts.first(), w).unwrap_or(w), one(parts.get(1), h).unwrap_or(h)),
+    }
+}
+
+/// `#RRGGBB[AA]` as RGBA from 0 to 1.
+fn rgba_of_hex(c: &str) -> [f32; 4] {
+    let byte = |i: usize| c.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()).map_or(0.0, |b| f32::from(b) / 255.0);
+    [byte(1), byte(3), byte(5), if c.len() >= 9 { byte(7) } else { 1.0 }]
+}
+
+/// Gradient layers (the first on top), each over its tile and repeated across or not, drawn into
+/// a PNG `w` × `h` pixels (`scale` pixels to a CSS pixel; at most [`MAX_RASTER`] a side, the
+/// layer stretches it back).
+fn raster(layers: &[(Gradient, (f64, f64), bool)], w: f64, h: f64, scale: f64) -> Option<Vec<u8>> {
+    let shrink = (MAX_RASTER / w.max(h)).min(1.0);
+    let (pw, ph) = ((w * shrink).round().max(1.0) as u32, (h * shrink).round().max(1.0) as u32);
+    let per_css = scale * shrink;
+    let stops: Vec<Vec<(f64, [f32; 4])>> = layers.iter().map(|(g, _, _)| g.stops.iter().map(|(p, c)| (*p, rgba_of_hex(c))).collect()).collect();
+    let sample = |s: &[(f64, [f32; 4])], t: f64| -> [f32; 4] {
+        let (first, last) = (s.first().map_or(0.0, |x| x.0), s.last().map_or(1.0, |x| x.0));
+        if s.is_empty() {
+            return [0.0; 4];
+        }
+        if t <= first {
+            return s[0].1;
+        }
+        if t >= last {
+            return s[s.len() - 1].1;
+        }
+        let k = s.windows(2).position(|p| t >= p[0].0 && t <= p[1].0).unwrap_or(0);
+        let (a, b) = (s[k], s[k + 1]);
+        let f = if b.0 > a.0 { ((t - a.0) / (b.0 - a.0)) as f32 } else { 1.0 };
+        [0, 1, 2, 3].map(|i| a.1[i] + (b.1[i] - a.1[i]) * f)
+    };
+    let mut img = image::RgbaImage::new(pw, ph);
+    for (px, py, out) in img.enumerate_pixels_mut() {
+        let (x, y) = ((f64::from(px) + 0.5) / per_css, (f64::from(py) + 0.5) / per_css);
+        let mut acc = [0.0f32; 4];
+        for ((g, tile, repeat), s) in layers.iter().zip(&stops).rev() {
+            if !repeat && (x >= tile.0 || y >= tile.1) {
+                continue;
+            }
+            let (lx, ly) = (x.rem_euclid(tile.0.max(1.0)), y.rem_euclid(tile.1.max(1.0)));
+            let mut t = if g.kind == "linearGradient" {
+                let (dx, dy) = (g.to.0 - g.from.0, g.to.1 - g.from.1);
+                let len2 = dx * dx + dy * dy;
+                if len2 > 0.0 { ((lx - g.from.0) * dx + (ly - g.from.1) * dy) / len2 } else { 0.0 }
+            } else {
+                let rx = (g.width.0 - g.from.0).hypot(g.width.1 - g.from.1).max(1e-6);
+                let ry = (g.to.0 - g.from.0).hypot(g.to.1 - g.from.1).max(1e-6);
+                ((lx - g.from.0) / rx).hypot((ly - g.from.1) / ry)
+            };
+            if g.repeating
+                && let (Some(a), Some(b)) = (s.first(), s.last())
+                && b.0 - a.0 > 1e-6
+            {
+                t = a.0 + (t - a.0).rem_euclid(b.0 - a.0);
+            }
+            let c = sample(s, t);
+            // Over what is under it.
+            let a = c[3] + acc[3] * (1.0 - c[3]);
+            if a > 0.0 {
+                for i in 0..3 {
+                    acc[i] = (c[i] * c[3] + acc[i] * acc[3] * (1.0 - c[3])) / a;
+                }
+            }
+            acc[3] = a;
+        }
+        *out = image::Rgba(acc.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
+    }
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut bytes, image::ImageFormat::Png).ok()?;
+    Some(bytes.into_inner())
 }
 
 /// Where a position keyword or percentage puts a point along a side `len` long.
@@ -349,10 +523,14 @@ fn angle(s: &str) -> Option<f64> {
     n("deg").or_else(|| n("grad").map(|g| g * 0.9)).or_else(|| n("rad").map(f64::to_degrees)).or_else(|| n("turn").map(|t| t * 360.0))
 }
 
-/// One computed `linear-gradient(…)` or `radial-gradient(…)` over `area`, its colours read by
-/// `colour_of`. None: another kind (repeating, conic) or one it can't read.
+/// One computed `linear-gradient(…)` or `radial-gradient(…)` (or a repeating one) over `area`,
+/// its colours read by `colour_of`. None: another kind (conic) or one it can't read.
 fn gradient(css: &str, area: Rect, colour_of: &mut dyn FnMut(&str) -> Option<String>) -> Option<Gradient> {
     let css = css.trim();
+    let (repeating, css) = match css.strip_prefix("repeating-") {
+        Some(rest) => (true, rest),
+        None => (false, css),
+    };
     let (kind, inner) = match (css.strip_prefix("linear-gradient("), css.strip_prefix("radial-gradient(")) {
         (Some(i), _) => ("linearGradient", i),
         (None, Some(i)) => ("radialGradient", i),
@@ -474,12 +652,40 @@ fn gradient(css: &str, area: Rect, colour_of: &mut dyn FnMut(&str) -> Option<Str
         }
         i = end;
     }
-    // The engine takes stops within the line.
-    for s in &mut out {
-        s.0 = s.0.clamp(0.0, 1.0);
+    // The engine takes stops within the line (a repeating gradient's go on past it).
+    if !repeating {
+        for s in &mut out {
+            s.0 = s.0.clamp(0.0, 1.0);
+        }
     }
     let page = |p: (f64, f64)| (x + p.0, y + p.1);
-    Some(Gradient { kind, stops: out, from: page(from), to: page(to), width: page(width) })
+    Some(Gradient { kind, repeating, stops: clear_stops(out), from: page(from), to: page(to), width: page(width) })
+}
+
+/// Stops that are fully transparent take the colour of the stops beside them (alpha kept at 0),
+/// as browsers blend: "white to transparent" fades white instead of greying through black. One
+/// between two colours becomes two stops, one of each.
+fn clear_stops(stops: Vec<(f64, String)>) -> Vec<(f64, String)> {
+    let clear = |c: &str| c.len() == 9 && c.ends_with("00");
+    let rgb = |c: &str| c.get(..7).unwrap_or(c).to_string();
+    let mut out = Vec::with_capacity(stops.len() + 2);
+    for (i, (p, c)) in stops.iter().enumerate() {
+        if !clear(c) {
+            out.push((*p, c.clone()));
+            continue;
+        }
+        let before = stops[..i].iter().rev().find(|s| !clear(&s.1)).map(|s| rgb(&s.1));
+        let after = stops[i + 1..].iter().find(|s| !clear(&s.1)).map(|s| rgb(&s.1));
+        match (before, after) {
+            (Some(a), Some(b)) if a != b => {
+                out.push((*p, format!("{a}00")));
+                out.push((*p, format!("{b}00")));
+            }
+            (Some(a), _) | (None, Some(a)) => out.push((*p, format!("{a}00"))),
+            (None, None) => out.push((*p, c.clone())),
+        }
+    }
+    out
 }
 
 /// Where an element stacks among its siblings: CSS paints negative z-index first, then what isn't
@@ -520,9 +726,53 @@ const GENERIC: &[&str] = &[
 
 /// The family to set text in: the first of the CSS list the server has, else the first that isn't
 /// generic (another font stands in), else None (the default).
-fn family(css: &str, have: &HashSet<String>) -> Option<String> {
+fn family(css: &str, have: &Fonts) -> Option<String> {
     let names: Vec<String> = top_level(css).into_iter().map(|f| f.trim_matches(['"', '\'']).trim().to_string()).filter(|f| !f.is_empty()).collect();
-    names.iter().find(|f| have.contains(&f.to_lowercase())).or_else(|| names.iter().find(|f| !GENERIC.contains(&f.to_lowercase().as_str()))).cloned()
+    for n in &names {
+        if let Some(f) = have.get(&n.to_lowercase()).or_else(|| have.get(&humanize(n).to_lowercase())) {
+            return Some(f.clone());
+        }
+    }
+    names
+        .iter()
+        .filter(|n| !GENERIC.contains(&n.to_lowercase().as_str()) && !n.to_lowercase().ends_with("fallback"))
+        .map(|n| humanize(n))
+        .find(|n| !n.is_empty())
+}
+
+/// A family name as a person writes it, from the names sites give fonts in their CSS:
+/// `plusJakartaSans`, `__Plus_Jakarta_Sans_a1b2c3` and `plus-jakarta-sans` are all
+/// `Plus Jakarta Sans`; metric fallbacks (`… Fallback`) are the font they stand in for.
+fn humanize(name: &str) -> String {
+    let mut n = name.trim().trim_start_matches('_').to_string();
+    if let Some((head, tail)) = n.rsplit_once('_')
+        && tail.len() >= 5
+        && tail.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        n = head.to_string();
+    }
+    let mut spaced = String::new();
+    let mut prev: Option<char> = None;
+    for c in n.chars() {
+        let c = if c == '_' || c == '-' { ' ' } else { c };
+        if c.is_uppercase() && prev.is_some_and(|p| p.is_lowercase() || p.is_ascii_digit()) {
+            spaced.push(' ');
+        }
+        spaced.push(c);
+        prev = Some(c);
+    }
+    let words: Vec<String> = spaced
+        .split_whitespace()
+        .map(|w| {
+            let mut cs = w.chars();
+            cs.next().map(|f| f.to_uppercase().collect::<String>() + cs.as_str()).unwrap_or_default()
+        })
+        .collect();
+    let mut out = words.join(" ");
+    if out.to_lowercase().ends_with(" fallback") {
+        out.truncate(out.len() - " fallback".len());
+    }
+    out
 }
 
 fn style_name(weight: i64, italic: bool) -> String {
@@ -577,7 +827,7 @@ struct Plan<'a> {
     pictures: Vec<Picture>,
     svgs: usize,
     scale: f64,
-    fonts: &'a HashSet<String>,
+    fonts: &'a Fonts,
     skipped: usize,
     /// The part of the page imported (page pixels): what lies wholly outside is left out.
     region: Rect,
@@ -593,7 +843,7 @@ struct Plan<'a> {
 }
 
 impl Plan<'_> {
-    fn new(fonts: &HashSet<String>, scale: f64, region: Rect) -> Plan<'_> {
+    fn new(fonts: &Fonts, scale: f64, region: Rect) -> Plan<'_> {
         Plan {
             steps: Vec::new(),
             pictures: Vec::new(),
@@ -637,6 +887,98 @@ impl Plan<'_> {
             self.bad_gradients += 1;
         }
         g
+    }
+
+    /// An element's backgrounds: its fills (colour and gradients, bottom first), the picture to
+    /// put on it (an `<img>`, the topmost `url(…)`, or a pattern drawn as a picture) and the fills
+    /// that go over that picture.
+    fn backgrounds(&mut self, el: &Value, st: &Value, area: Rect) -> (Vec<Value>, Option<String>, Vec<Value>) {
+        // background-clip: text paints the backgrounds in the text only (see `text`).
+        let clip_text = st.get("backgroundClip").and_then(Value::as_str) == Some("text");
+        let mut fills: Vec<Value> = Vec::new();
+        if !clip_text && let Some(c) = self.paint(st.get("background")) {
+            fills.push(json!(c));
+        }
+        // Background layers, the first on top: gradients become fills, the topmost url(…) the
+        // picture; those above the picture go over it.
+        let mut picture: Option<String> = el.get("img").and_then(Value::as_str).map(str::to_string);
+        let mut above: Vec<Value> = Vec::new();
+        // Repeating gradients and gradients tiled by background-size (grid and dot patterns): drawn
+        // as a picture of the whole box, as the engine's gradients neither repeat nor tile.
+        let image_css = st.get("backgroundImage").and_then(Value::as_str).filter(|s| *s != "none" && !clip_text);
+        let pattern = image_css.filter(|i| !i.contains("url(")).and_then(|i| self.pattern(i, st, area));
+        if let Some(png) = pattern {
+            picture = Some(png);
+        } else if let Some(image) = image_css {
+            let layers = top_level(image);
+            let url_at = layers.iter().position(|l| l.starts_with("url("));
+            for (i, layer) in layers.iter().enumerate().rev() {
+                if let Some(src) = layer.strip_prefix("url(").and_then(|s| s.strip_suffix(')')) {
+                    if Some(i) == url_at && picture.is_none() {
+                        picture = Some(src.trim().trim_matches(['"', '\'']).to_string());
+                    }
+                    continue;
+                }
+                let Some(g) = self.gradient(layer, area) else { continue };
+                match url_at {
+                    Some(u) if i < u && picture.is_some() => above.push(g.paint(area)),
+                    _ => fills.push(g.paint(area)),
+                }
+            }
+        }
+        (fills, picture, above)
+    }
+
+    /// An element's border as the frame's stroke: inside, each side its own width when they
+    /// differ, dashed or dotted as the page draws it.
+    fn outline(&mut self, st: &Value, props: &mut Value) {
+        if let Some((widths, c)) = border_of(st)
+            && let Some(c) = self.paint(Some(&json!(c)))
+        {
+            let widest = widths.iter().copied().fold(0.0, f64::max);
+            if widest > 0.0 {
+                props["strokes"] = json!([c]);
+                props["strokeWeight"] = json!(widest * self.scale);
+                props["strokeAlign"] = json!("inside");
+                if widths.iter().any(|w| *w != widest) {
+                    props["strokeSides"] = json!(widths.iter().map(|w| w * self.scale).collect::<Vec<_>>());
+                }
+                // Dashed and dotted borders (the widest side's).
+                let widest_side = widths.iter().position(|w| *w == widest).unwrap_or(0);
+                let w = widest * self.scale;
+                match st.pointer(&format!("/border/styles/{widest_side}")).and_then(Value::as_str) {
+                    Some("dashed") => props["dashes"] = json!([w * 3.0, w * 2.0]),
+                    Some("dotted") => props["dashes"] = json!([w, w]),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// The background `image` (gradients only) of an element as a picture (a `data:` address)
+    /// when it repeats or tiles (repeating gradients, a background-size smaller than the box);
+    /// None when the engine's gradient fills draw it.
+    fn pattern(&mut self, image: &str, st: &Value, area: Rect) -> Option<String> {
+        let layers = top_level(image);
+        let sizes: Vec<&str> = st.get("backgroundSize").and_then(Value::as_str).map(top_level).unwrap_or_default();
+        let repeats: Vec<&str> = st.get("backgroundRepeat").and_then(Value::as_str).map(top_level).unwrap_or_default();
+        let (w, h) = (area.2.max(1.0), area.3.max(1.0));
+        let mut tiled = false;
+        let mut drawn = Vec::new();
+        for (i, layer) in layers.iter().enumerate() {
+            let size = sizes.get(i).or(sizes.last()).copied().unwrap_or("auto");
+            let tile = tile_size(size, w, h);
+            let repeat = !repeats.get(i).or(repeats.last()).is_some_and(|r| r.contains("no-repeat"));
+            let g = gradient(layer, (0.0, 0.0, tile.0, tile.1), &mut engine_colour)?;
+            tiled |= g.repeating || (repeat && (tile.0 < w - 1.0 || tile.1 < h - 1.0));
+            drawn.push((g, tile, repeat));
+        }
+        if !tiled {
+            return None;
+        }
+        let png = raster(&drawn, w * self.scale, h * self.scale, self.scale)?;
+        use base64::Engine as _;
+        Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)))
     }
 
     /// A computed `box-shadow` as effects.
@@ -708,7 +1050,15 @@ impl Plan<'_> {
         let kids = el.get("children").and_then(Value::as_array).is_some_and(|k| !k.is_empty());
         let clips = st.get("overflow").and_then(Value::as_str).is_some_and(|o| o.contains("hidden") || o.contains("clip"));
         let opacity = st.get("opacity").and_then(Value::as_f64).is_some_and(|o| o < 1.0);
-        fill || bg || border || shadow || (clips && kids) || el.get("img").is_some() || el.get("svg").is_some() || opacity
+        fill || bg
+            || border
+            || shadow
+            || (clips && kids)
+            || el.get("img").is_some()
+            || el.get("svg").is_some()
+            || el.get("embed").is_some()
+            || el.get("rotate").is_some()
+            || opacity
     }
 
     /// The layers `kids` become under one parent, in the order they stack: elements that draw
@@ -846,6 +1196,8 @@ impl Plan<'_> {
             o.remove("height");
             if one_line {
                 o.remove("width");
+            } else if let Some(w) = o.get("width").and_then(Value::as_f64) {
+                o.insert("width".into(), json!(w * TEXT_ROOM + 1.0));
             }
         }
         merge(&mut p, extra);
@@ -865,33 +1217,7 @@ impl Plan<'_> {
         let st = el.get("style").cloned().unwrap_or(json!({}));
         let name = el.get("name").and_then(Value::as_str).unwrap_or("Frame").chars().take(60).collect::<String>();
         let kids = el.get("children").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-        // background-clip: text paints the backgrounds in the text only (see `text`).
-        let clip_text = st.get("backgroundClip").and_then(Value::as_str) == Some("text");
-        let mut fills: Vec<Value> = Vec::new();
-        if !clip_text && let Some(c) = self.paint(st.get("background")) {
-            fills.push(json!(c));
-        }
-        // Background layers, the first on top: gradients become fills, the topmost url(…) the
-        // picture; those above the picture go over it.
-        let mut picture: Option<String> = el.get("img").and_then(Value::as_str).map(str::to_string);
-        let mut above: Vec<Value> = Vec::new();
-        if !clip_text && let Some(image) = st.get("backgroundImage").and_then(Value::as_str).filter(|s| *s != "none") {
-            let layers = top_level(image);
-            let url_at = layers.iter().position(|l| l.starts_with("url("));
-            for (i, layer) in layers.iter().enumerate().rev() {
-                if let Some(src) = layer.strip_prefix("url(").and_then(|s| s.strip_suffix(')')) {
-                    if Some(i) == url_at && picture.is_none() {
-                        picture = Some(src.trim().trim_matches(['"', '\'']).to_string());
-                    }
-                    continue;
-                }
-                let Some(g) = self.gradient(layer, area) else { continue };
-                match url_at {
-                    Some(u) if i < u && picture.is_some() => above.push(g.paint(area)),
-                    _ => fills.push(g.paint(area)),
-                }
-            }
-        }
+        let (fills, picture, above) = self.backgrounds(el, &st, area);
         let effects = self.shadows(st.get("shadow"));
         let clips = st.get("overflow").and_then(Value::as_str).is_some_and(|o| o.contains("hidden") || o.contains("clip"));
         let svg = el.get("svg").and_then(Value::as_str).filter(|s| s.len() <= MAX_INLINE_SVG);
@@ -903,18 +1229,20 @@ impl Plan<'_> {
         if radius.iter().any(|r| *r > 0.0) {
             props["cornerRadius"] = if radius.windows(2).all(|w| w[0] == w[1]) { json!(radius[0]) } else { json!(radius) };
         }
-        if let Some((widths, c)) = border_of(&st)
-            && let Some(c) = self.paint(Some(&json!(c)))
-        {
-            let widest = widths.iter().copied().fold(0.0, f64::max);
-            if widest > 0.0 {
-                props["strokes"] = json!([c]);
-                props["strokeWeight"] = json!(widest * self.scale);
-                props["strokeAlign"] = json!("inside");
-                if widths.iter().any(|w| *w != widest) {
-                    props["strokeSides"] = json!(widths.iter().map(|w| w * self.scale).collect::<Vec<_>>());
-                }
-            }
+        self.outline(&st, &mut props);
+        // A turned element: its own size, turned about its centre as the page turns it (the
+        // engine turns counter-clockwise, CSS clockwise).
+        if let Some(turn) = el.get("rotate").and_then(Value::as_f64).filter(|t| t.abs() > 0.01) {
+            props["rotation"] = json!(-turn);
+        }
+        // Something the import can't bring (a map, a video): a labelled placeholder.
+        let embed = el.get("embed").map(|e| {
+            let kind = e.get("kind").and_then(Value::as_str).unwrap_or("embed").to_string();
+            let host = e.get("host").and_then(Value::as_str).unwrap_or("").to_string();
+            (kind, host)
+        });
+        if embed.is_some() && props["fills"].as_array().is_none_or(Vec::is_empty) {
+            props["fills"] = json!(["#E5E7EB"]);
         }
         if !effects.is_empty() {
             props["effects"] = json!(effects);
@@ -942,10 +1270,23 @@ impl Plan<'_> {
             }
             self.layouts += 1;
         }
+        let name = match &embed {
+            Some((kind, host)) if !host.is_empty() => format!("Embedded {kind}: {host}"),
+            Some((kind, _)) => format!("Embedded {kind}"),
+            None => name,
+        };
         let mut p = json!({"type": "frame", "name": name, "parent": {"$ref": parent}, "props": props});
         self.place(&mut p, b, origin);
         merge(&mut p, extra);
         if !self.add("node.create", &id, p) {
+            return;
+        }
+        if let Some((kind, host)) = &embed {
+            let label =
+                if host.is_empty() { format!("Embedded {kind} (not imported)") } else { format!("Embedded {kind} from {host} (not imported)") };
+            let text = json!({"type": "text", "text": label, "name": "Placeholder", "parent": {"$ref": &id}, "x": 16, "y": 16,
+                "props": {"fontSize": 14.0 * self.scale, "fills": ["#6B7280"], "textAutoResize": "widthAndHeight"}});
+            self.add("node.create", &format!("{id}label"), text);
             return;
         }
         if let Some(svg) = svg {
@@ -1244,13 +1585,13 @@ impl Worker {
             Some("skip") => Fixed::Skip,
             Some(other) => return Err(format!("`fixed` is auto, keep or skip, not `{other}`")),
         };
-        let fonts: HashSet<String> = self
+        let fonts: Fonts = self
             .exec("text.fonts", &json!({}))
             .ok()
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default()
             .iter()
-            .filter_map(|f| f.as_str().or_else(|| f.get("family").and_then(Value::as_str)).map(str::to_lowercase))
+            .filter_map(|f| f.as_str().or_else(|| f.get("family").and_then(Value::as_str)).map(|n| (n.to_lowercase(), n.to_string())))
             .collect();
         // The part of the page imported: the whole page for a snapshot of the body; the root's own
         // box for one of an element (a script changed to start at a section); a band of it with
@@ -1376,6 +1717,9 @@ fn picture_data(bytes: &[u8]) -> Result<String, String> {
     if pic.mime == "image/svg+xml" {
         return Err("SVG pictures by address aren't placed: inline SVG is".into());
     }
+    if pic.width <= 2 && pic.height <= 2 {
+        return Err("a placeholder (a picture of a pixel or two): the page loads its pictures as they scroll into view; scroll the page to the bottom and back before taking the snapshot".into());
+    }
     use base64::Engine as _;
     Ok(base64::engine::general_purpose::STANDARD.encode(&pic.bytes))
 }
@@ -1384,7 +1728,7 @@ fn picture_data(bytes: &[u8]) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    fn plan(fonts: &HashSet<String>) -> Plan<'_> {
+    fn plan(fonts: &Fonts) -> Plan<'_> {
         Plan::new(fonts, 1.0, (0.0, 0.0, 1000.0, 1000.0))
     }
 
@@ -1413,7 +1757,7 @@ mod tests {
 
     #[test]
     fn a_box_shadow_list_becomes_shadow_effects() {
-        let fonts = HashSet::new();
+        let fonts = Fonts::new();
         let mut p = plan(&fonts);
         let s = p.shadows(Some(&json!("rgba(0, 0, 0, 0.1) 0px 4px 6px -1px, rgba(0, 0, 0, 0.06) 0px 2px 4px 0px inset")));
         assert_eq!(s.len(), 2);
@@ -1454,7 +1798,7 @@ mod tests {
         let area = (0.0, 0.0, 10.0, 10.0);
         assert!(gradient("conic-gradient(red, blue)", area, &mut read).is_none());
         assert!(gradient("linear-gradient(red, color-mix(in oklab, red, blue))", area, &mut read).is_none());
-        let fonts = HashSet::new();
+        let fonts = Fonts::new();
         let mut p = plan(&fonts);
         let el = json!({"tag": "div", "name": "Hero", "box": {"x": 0, "y": 0, "w": 10, "h": 10},
             "style": {"backgroundImage": "conic-gradient(red, blue), linear-gradient(red, blue)"}, "children": []});
@@ -1465,7 +1809,7 @@ mod tests {
 
     #[test]
     fn layers_stack_by_z_index_then_page_order() {
-        let fonts = HashSet::new();
+        let fonts = Fonts::new();
         let mut p = plan(&fonts);
         let el = |name: &str, pos: &str, z: &str| {
             json!({"tag": "div", "name": name, "box": {"x": 0, "y": 0, "w": 10, "h": 10},
@@ -1480,7 +1824,7 @@ mod tests {
 
     #[test]
     fn small_fixed_elements_are_left_out_and_named() {
-        let fonts = HashSet::new();
+        let fonts = Fonts::new();
         let mut p = plan(&fonts);
         p.viewport_width = 400.0;
         let fixed = |name: &str, w: f64| {
@@ -1494,7 +1838,7 @@ mod tests {
 
     #[test]
     fn a_border_on_one_side_stays_on_that_side() {
-        let fonts = HashSet::new();
+        let fonts = Fonts::new();
         let mut p = plan(&fonts);
         let el = json!({"tag": "div", "name": "Row", "box": {"x": 0, "y": 0, "w": 100, "h": 40},
             "style": {"border": {"widths": [1, 0, 0, 0], "colors": ["rgb(200, 200, 200)", "rgb(0, 0, 0)", "rgb(0, 0, 0)", "rgb(0, 0, 0)"]}}, "children": []});
@@ -1506,7 +1850,7 @@ mod tests {
 
     #[test]
     fn text_clipped_to_a_gradient_takes_it_as_its_fill_and_its_box_paints_none() {
-        let fonts = HashSet::new();
+        let fonts = Fonts::new();
         let mut p = plan(&fonts);
         let gradient = "linear-gradient(to right, rgb(37, 99, 235), rgb(147, 51, 234))";
         let el = json!({"tag": "span", "name": "Heading", "box": {"x": 0, "y": 0, "w": 200, "h": 40},
@@ -1525,7 +1869,7 @@ mod tests {
 
     #[test]
     fn a_snapshot_of_one_element_starts_at_its_top_left() {
-        let fonts = HashSet::new();
+        let fonts = Fonts::new();
         let mut p = Plan::new(&fonts, 1.0, (0.0, 2000.0, 800.0, 600.0));
         let section = json!({"tag": "section", "name": "Section", "box": {"x": 0, "y": 2000, "w": 800, "h": 600},
         "style": {"background": "rgb(1, 2, 3)"}, "children": [
@@ -1611,8 +1955,46 @@ mod tests {
     }
 
     #[test]
+    fn css_font_names_read_as_the_family_they_stand_for() {
+        assert_eq!(humanize("plusJakartaSans"), "Plus Jakarta Sans");
+        assert_eq!(humanize("__Plus_Jakarta_Sans_0f1e2d"), "Plus Jakarta Sans");
+        assert_eq!(humanize("__Plus_Jakarta_Sans_Fallback_0f1e2d"), "Plus Jakarta Sans");
+        assert_eq!(humanize("plus-jakarta-sans"), "Plus Jakarta Sans");
+        assert_eq!(humanize("IBM Plex Sans"), "IBM Plex Sans");
+        let have: Fonts = [("plus jakarta sans".to_string(), "Plus Jakarta Sans".to_string())].into();
+        assert_eq!(family("plusJakartaSans, \"plusJakartaSans Fallback\"", &have).as_deref(), Some("Plus Jakarta Sans"));
+    }
+
+    #[test]
+    fn a_transparent_stop_takes_its_neighbours_colour() {
+        let stops = clear_stops(vec![(0.0, "#FFFFFF".into()), (1.0, "#00000000".into())]);
+        assert_eq!(stops, vec![(0.0, "#FFFFFF".to_string()), (1.0, "#FFFFFF00".to_string())], "white fading out, not grey");
+        let between = clear_stops(vec![(0.0, "#FF0000".into()), (0.5, "#00000000".into()), (1.0, "#0000FF".into())]);
+        assert_eq!(between.len(), 4, "{between:?}");
+    }
+
+    #[test]
+    fn a_tiled_pattern_repeats_across_its_box() {
+        let g = gradient("linear-gradient(to right, rgb(0, 0, 0) 1px, rgba(0, 0, 0, 0) 1px)", (0.0, 0.0, 10.0, 10.0), &mut engine_colour).unwrap();
+        let png = raster(&[(g, (10.0, 10.0), true)], 40.0, 10.0, 1.0).expect("drawn");
+        let img = image::load_from_memory(&png).unwrap().to_rgba8();
+        // A line at the start of every tile, clear between.
+        for x in [0, 10, 20, 30] {
+            assert!(img.get_pixel(x, 5)[3] > 200, "a line at {x}");
+        }
+        assert!(img.get_pixel(5, 5)[3] < 20, "clear between");
+        let r = gradient(
+            "repeating-linear-gradient(90deg, rgb(0, 0, 0) 0px, rgb(0, 0, 0) 2px, rgba(0, 0, 0, 0) 2px, rgba(0, 0, 0, 0) 10px)",
+            (0.0, 0.0, 100.0, 10.0),
+            &mut engine_colour,
+        )
+        .unwrap();
+        assert!(r.repeating);
+    }
+
+    #[test]
     fn text_takes_the_first_family_the_server_has() {
-        let have: HashSet<String> = ["inter".to_string()].into();
+        let have: Fonts = [("inter".to_string(), "Inter".to_string())].into();
         assert_eq!(family("\"Brand Sans\", Inter, sans-serif", &have).as_deref(), Some("Inter"));
         assert_eq!(family("\"Brand Sans\", sans-serif", &have).as_deref(), Some("Brand Sans"));
         assert_eq!(family("system-ui, sans-serif", &have), None);
