@@ -207,10 +207,35 @@ test("an agent connects with OAuth, edits a file live, and stops when disconnect
   // A border on the bottom only stays there.
   expect(await layer({ name: "Paragraph" }, ["strokeSides"])).toMatch(/"strokesides":\[0,0,1,0\]/);
 
+  // A second agent session of the same person, with a name of its own, works beside the first.
+  const init2 = await rpc(request, token, null, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: AGENT, version: "1" } },
+  });
+  const second = init2.headers()["mcp-session-id"];
+  await rpc(request, token, second, { jsonrpc: "2.0", method: "notifications/initialized" });
+  await tool(request, token, second, "open_file", { file: fileId, as: "Builder-2" });
+  await expect.poll(async () => JSON.stringify(await peers(editor))).toContain(`Builder-2 · ${AGENT} (${ADMIN.name})`);
+  // It places an icon from the server's library (downloaded when the portal started) without
+  // writing any SVG; the open editor shows it.
+  await expect
+    .poll(
+      async () => {
+        const r = await rpc(request, token, second, { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "place_icon", arguments: { name: "bell", size: 32, x: 40, y: 140 } } });
+        return (await answer(r)).result?.isError ? "not yet" : "placed";
+      },
+      { timeout: 90_000, intervals: [2_000] },
+    )
+    .toBe("placed");
+  await expect.poll(async () => docText(editor)).toContain("bell");
+
   // Disconnecting the app: the agent leaves the file and its token stops working.
   await page.goto("/account/apps");
   await page.getByRole("button", { name: `Disconnect ${AGENT}` }).click();
   await expect.poll(async () => JSON.stringify(await peers(editor))).not.toContain(`${AGENT} (${ADMIN.name})`);
   expect((await rpc(request, token, session, { jsonrpc: "2.0", id: 5, method: "tools/list" })).status()).toBe(401);
+  expect((await rpc(request, token, second, { jsonrpc: "2.0", id: 5, method: "tools/list" })).status()).toBe(401);
   expect(await docText(editor)).toContain(shapeName);
 });
