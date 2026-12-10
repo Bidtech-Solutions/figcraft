@@ -94,6 +94,9 @@ Diisi di Settings › Secrets and variables › Actions › **Variables**.
 | `BACKUP_DIR` | tidak | `/opt/figcraft/backups` |
 | `BACKUP_KEEP` | tidak | `14` |
 | `PORTAL_SESSION_DAYS` | tidak | `14`: berapa hari orang tetap masuk |
+| `PORTAL_ICONS` | tidak | `1`: unduh pustaka ikon untuk agen saat portal start; `0` mematikannya |
+| `PORTAL_MCP_PER_USER` | tidak | `16`: sesi agen per orang |
+| `PORTAL_MCP_SESSIONS` | tidak | `64`: sesi agen di server |
 | `PORTAL_BOOTSTRAP_ADMIN_EMAIL` | tidak | Lihat "Administrator pertama" |
 | `GHCR_PULL_USER` | tidak | Akun GitHub pemilik `GHCR_PULL_TOKEN`, bila secret itu diisi (bawaan: akun yang menjalankan workflow) |
 | `SMTP_HOST` | untuk email undangan | `mx.bidtech.co.id` (kosong: link undangan ditampilkan untuk disalin, lupa password tidak tersedia) |
