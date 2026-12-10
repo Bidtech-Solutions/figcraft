@@ -141,11 +141,23 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: bidtech-check
+      # The portal's tests measure and draw text with the fonts the image is built with (the font
+      # library, measure_text, import_dom): the same craft-fonts commit as the build below.
+      - name: Check out craft-fonts
+        uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: ${{ env.FONTS_REF }}
       - name: Format
         run: cargo fmt --all --check
       - name: Lint the server and the portal
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: "1"
         run: cargo clippy -p figcraft-server -p bidtech-portal --all-targets --locked -- -D warnings
       - name: Test the server and the portal
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: "1"
         run: cargo test -p figcraft-server -p bidtech-portal --locked
 
   build-portal:
