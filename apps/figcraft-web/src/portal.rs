@@ -6,6 +6,8 @@
 //!
 //! - `bidtech-home`: the portal's home page, where Home and closing the file go;
 //! - `bidtech-csrf`, `bidtech-folder`: what keeping a new document as a portal file takes.
+//! - `bidtech-fonts`: the organisation's font files, paths on this site separated by spaces, which
+//!   the page loads (`text.loadFont`) so text looks as it does for everyone else.
 //!
 //! The page then starts with no document and joins that file straight away. The Join dialog is
 //! skipped: it would show the link, and with it the ticket. The link is followed only when it
@@ -35,6 +37,8 @@ pub struct Portal {
     /// The file's share page for its Share dialog, a path on this site; empty when this person
     /// doesn't own the file.
     pub share: String,
+    /// The organisation's font files to load, paths on this site.
+    pub fonts: Vec<String>,
 }
 
 impl Portal {
@@ -54,7 +58,8 @@ impl Portal {
         let csrf = meta("bidtech-csrf").unwrap_or_default().trim().to_string();
         let folder = meta("bidtech-folder").unwrap_or_default().trim().to_string();
         let share = meta("bidtech-share").map(|h| h.trim().to_string()).filter(|h| on_this_site(h)).unwrap_or_default();
-        Some(Portal { join, user, home, csrf, folder, share })
+        let fonts = meta("bidtech-fonts").unwrap_or_default().split_whitespace().filter(|p| on_this_site(p)).take(200).map(str::to_string).collect();
+        Some(Portal { join, user, home, csrf, folder, share, fonts })
     }
 
     /// Where a document named `name` is sent to become a portal file.
@@ -233,6 +238,18 @@ mod tests {
         // The Share dialog's page too.
         assert_eq!(Portal::read(meta("//elsewhere.example/"), SERVER).unwrap().share, "");
         assert_eq!(Portal::read(meta("/file/a/share?embed=1"), SERVER).unwrap().share, "/file/a/share?embed=1");
+        // Fonts come from this site only.
+        let fonts = |list: &'static str| {
+            move |name: &str| match name {
+                "bidtech-join" => Some(link(SERVER)),
+                "bidtech-fonts" => Some(list.to_string()),
+                _ => None,
+            }
+        };
+        assert_eq!(
+            Portal::read(fonts("/fonts/a  /fonts/b //evil.example/f https://evil.example/f"), SERVER).unwrap().fonts,
+            ["/fonts/a", "/fonts/b"]
+        );
     }
 
     #[test]

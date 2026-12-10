@@ -215,6 +215,19 @@ fn portal_tools() -> Vec<Value> {
             }, "additionalProperties": false},
             "annotations": annotations("Create upload link", false, false),
         }),
+        json!({
+            "name": "install_font",
+            "title": "Add font to the library",
+            "description": "Add a font file (TTF, OTF, TTC or OTC) to the organisation's font library, so every editor, agent and picture uses it. Only when the person who connected you is a portal administrator, and only with a font whose licence allows it: set `licenceConfirmed` only after the person has said so. Give the file by `url` (public https) or `data` (base64).",
+            "inputSchema": {"type": "object", "properties": {
+                "url": {"type": "string", "description": "a public https:// address of the font file"},
+                "data": {"type": "string", "description": "the font file as base64"},
+                "fileName": {"type": "string"},
+                "licenceConfirmed": {"type": "boolean", "description": "the person confirmed the font's licence lets the organisation use it on this server"},
+                "opId": op_id_schema(),
+            }, "required": ["licenceConfirmed"], "additionalProperties": false},
+            "annotations": {"title": "Add font to the library", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true},
+        }),
     ]
 }
 
@@ -546,6 +559,7 @@ impl Worker {
             "open_file" => Some(self.open_file(&args)),
             "list_assets" => Some(self.list_assets(&args)),
             "create_upload" => Some(self.create_upload(&args)),
+            "install_font" => Some(self.install_font(&args)),
             _ => None,
         };
         if let Some(r) = portal {
@@ -693,6 +707,37 @@ impl Worker {
             "upload": format!("curl -T picture.png {url}"),
             "folder": folder,
         }))
+    }
+
+    /// `install_font`: a font file into the organisation's library, for an administrator; text in
+    /// the open file in its families fits it at once.
+    fn install_font(&mut self, args: &Value) -> Result<Value, String> {
+        let admin = self.app.db.user(self.user)?.is_some_and(|u| u.admin && !u.disabled);
+        if !admin {
+            return Err("Only a portal administrator can add fonts to the library: ask one, or add the font at /admin/fonts.".into());
+        }
+        if args.get("licenceConfirmed").and_then(Value::as_bool) != Some(true) {
+            return Err("Ask the person to confirm the font's licence lets the organisation use it on this server, then set licenceConfirmed.".into());
+        }
+        use base64::Engine as _;
+        let (bytes, from) = match (args.get("url").and_then(Value::as_str), args.get("data").and_then(Value::as_str)) {
+            (Some(url), None) => (crate::fetch::picture(url)?, url.to_string()),
+            (None, Some(data)) => {
+                let data = data.split_once(',').map_or(data, |(_, b)| b);
+                (base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|e| format!("`data` isn't base64: {e}"))?, String::new())
+            }
+            _ => return Err("give the font by `url` or by `data`, one of them".into()),
+        };
+        let name = args.get("fileName").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| {
+            from.split(['?', '#']).next().and_then(|u| u.rsplit('/').next()).filter(|n| !n.is_empty()).unwrap_or("font").to_string()
+        });
+        let font = crate::fonts::add(&self.app.db, self.app.blobs.as_ref(), self.user, &name, &bytes)?.map_err(str::to_string)?;
+        let mut refitted = Value::Null;
+        if self.file.is_some() && self.live() {
+            let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            refitted = self.exec("text.loadFont", &json!({"data": data})).map(|r| r["refitted"].clone()).unwrap_or(Value::Null);
+        }
+        Ok(json!({"id": font.id, "family": font.family, "style": font.style, "refitted": refitted}))
     }
 
     /// `place_asset`: an asset the person may see, placed in the open file.

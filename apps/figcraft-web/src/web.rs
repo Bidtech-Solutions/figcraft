@@ -261,7 +261,7 @@ fn fetch_prototype(file: &str) -> (String, figcraft_ui_egui::ReadFuture) {
 }
 
 /// The file at `href` (on this page's site), named `name` in what the user is told.
-async fn fetch_bytes(href: String, name: String) -> Result<Vec<u8>, String> {
+pub(crate) async fn fetch_bytes(href: String, name: String) -> Result<Vec<u8>, String> {
     use wasm_bindgen_futures::JsFuture;
     let failed = |why: &str| figcraft_ui_egui::view_only::not_downloaded(&name, why);
     let js = |e: wasm_bindgen::JsValue| failed(&e.as_string().unwrap_or_else(|| format!("{e:?}")));

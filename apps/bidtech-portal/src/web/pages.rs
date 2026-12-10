@@ -163,6 +163,7 @@ pub fn icon(name: &str) -> Markup {
         "teams" => {
             r#"<circle cx="12" cy="7.5" r="2.6"/><circle cx="6" cy="15" r="2.3"/><circle cx="18" cy="15" r="2.3"/><path d="M10 10l-2.4 3M14 10l2.4 3M8.3 15h7.4"/>"#
         }
+        "type" => r#"<path d="M5 6.5V5h14v1.5"/><path d="M12 5v14"/><path d="M9 19h6"/>"#,
         "log" => r#"<path d="M6 4.5h12v15H6z"/><path d="M9 9h6M9 12h6M9 15h4"/>"#,
         "account" => r#"<circle cx="12" cy="9" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>"#,
         "apps" => {
@@ -286,6 +287,7 @@ pub fn page(lang: Lang, title: &str, who: Option<(&str, &str, bool)>, body: Mark
                                 p.group { (lang.t("Administration")) }
                                 (nav("/admin/people", lang.t("People"), "people", title))
                                 (nav("/admin/teams", lang.t("Teams"), "teams", title))
+                                (nav("/admin/fonts", lang.t("Fonts"), "type", title))
                                 (nav("/admin/audit", lang.t("Audit log"), "log", title))
                             }
                             div.bottom {

@@ -470,3 +470,23 @@ async fn an_export_link_downloads_for_its_person_only_while_they_may_open_the_fi
     w.f.db.set_file_trashed(&w.f.file, true).unwrap();
     assert_eq!(w.get(&path, Some(&ada_web)).await.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_administrator_s_agent_adds_fonts_and_only_with_the_licence_confirmed() {
+    let w = web();
+    let font =
+        base64::engine::general_purpose::STANDARD.encode(figcraft_text::CRAFT_FONTS.first().expect("build the tests with CRAFT_FONTS_DIR").bytes);
+    let bo = token_for(&w, "bo@example.com").await;
+    let s = initialize(&w, &bo).await;
+    let r = tool(&w, &bo, &s, "install_font", json!({"data": font, "licenceConfirmed": true})).await;
+    assert!(failed(&r), "not an administrator: {r}");
+
+    w.f.db.set_user_flags(w.f.owner, true, false).unwrap();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(failed(&tool(&w, &ada, &s, "install_font", json!({"data": font, "licenceConfirmed": false})).await));
+    assert!(w.f.db.fonts().unwrap().is_empty());
+    let r = tool(&w, &ada, &s, "install_font", json!({"data": font, "licenceConfirmed": true, "fileName": "Brand.ttf"})).await;
+    assert!(!failed(&r), "{r}");
+    assert_eq!(w.f.db.fonts().unwrap().len(), 1);
+}

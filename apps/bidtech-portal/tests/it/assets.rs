@@ -102,3 +102,68 @@ async fn editors_download_the_file_as_it_is_now_and_viewers_cannot() {
     assert_eq!(w.get(&format!("/file/{}/download", w.f.file), Some(&bo)).await.status(), StatusCode::FORBIDDEN);
     assert_eq!(w.get(&format!("/file/{}/download", w.f.file), Some(&cy)).await.status(), StatusCode::NOT_FOUND);
 }
+
+/// A font file to add: the first built-in face (the tests are built with CRAFT_FONTS_DIR).
+fn a_font() -> Vec<u8> {
+    figcraft_text::CRAFT_FONTS.first().expect("build the tests with CRAFT_FONTS_DIR (packaging/bidtech/dev/cargo.sh)").bytes.to_vec()
+}
+
+async fn add_font(w: &Web, cookie: &str, csrf: &str, licence: bool, bytes: &[u8]) -> Response {
+    let boundary = "FoNtboundary";
+    let mut body = Vec::new();
+    let mut fields = vec![("csrf", csrf)];
+    if licence {
+        fields.push(("licence", "1"));
+    }
+    for (k, v) in fields {
+        body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes());
+    }
+    body.extend(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"Brand.ttf\"\r\nContent-Type: font/ttf\r\n\r\n")
+            .as_bytes(),
+    );
+    body.extend(bytes);
+    body.extend(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let r = Request::post("/admin/fonts")
+        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+        .header(header::ORIGIN, SITE)
+        .header(header::COOKIE, cookie)
+        .body(Body::from(body))
+        .unwrap();
+    w.send(r).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn administrators_add_fonts_and_every_editor_page_names_them() {
+    let w = web();
+    w.f.db.set_user_flags(w.f.owner, true, false).unwrap();
+    let (ada, csrf) = w.sign_in("ada@example.com").await;
+    let (bo, bo_csrf) = w.sign_in("bo@example.com").await;
+    let font = a_font();
+
+    // Only administrators, only with the licence confirmed, only font files.
+    assert_eq!(add_font(&w, &bo, &bo_csrf, true, &font).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(add_font(&w, &ada, &csrf, false, &font).await.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(add_font(&w, &ada, &csrf, true, b"not a font").await.status(), StatusCode::BAD_REQUEST);
+    assert!(w.f.db.fonts().unwrap().is_empty());
+    let r = add_font(&w, &ada, &csrf, true, &font).await;
+    assert_eq!(r.status(), StatusCode::SEE_OTHER, "{}", text(r).await);
+    assert_eq!(add_font(&w, &ada, &csrf, true, &font).await.status(), StatusCode::BAD_REQUEST, "the same file once");
+    let fonts = w.f.db.fonts().unwrap();
+    assert_eq!(fonts.len(), 1);
+    assert!(!fonts[0].family.is_empty());
+
+    // Bo's editor page names it, and he can fetch it; signed out, nobody can.
+    let page = text(w.get(&format!("/app/?file={}", w.f.file), Some(&bo)).await).await;
+    let path = format!("/fonts/{}", fonts[0].id);
+    assert!(crate::web::meta(&page, "bidtech-fonts").is_some_and(|m| m.split_whitespace().any(|p| p == path)), "{page}");
+    let got = w.get(&path, Some(&bo)).await;
+    assert_eq!(got.status(), StatusCode::OK);
+    assert_eq!(axum::body::to_bytes(got.into_body(), usize::MAX).await.unwrap().to_vec(), font);
+    assert_ne!(w.get(&path, None).await.status(), StatusCode::OK);
+
+    // Deleting it takes it off the pages.
+    let r = w.post(&format!("/admin/font/{}", fonts[0].id), Some(&ada), &[("csrf", &csrf), ("action", "delete")]).await;
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert_eq!(w.get(&path, Some(&bo)).await.status(), StatusCode::NOT_FOUND);
+}

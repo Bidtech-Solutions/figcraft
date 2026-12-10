@@ -176,12 +176,27 @@ pub struct PortalShell {
     retry_at: Option<u64>,
     failed_seen: std::collections::BTreeSet<String>,
     gave_up: bool,
+    /// The organisation's font files fetched and not loaded yet ([`Portal::fonts`]).
+    fonts_in: Rc<RefCell<Vec<Vec<u8>>>>,
 }
 
 impl PortalShell {
     pub fn new(portal: Portal, ctx: egui::Context) -> Self {
         ask_before_leaving();
         let started = js_sys::Date::now().max(0.0) as u64;
+        let fonts_in: Rc<RefCell<Vec<Vec<u8>>>> = Rc::default();
+        for path in &portal.fonts {
+            let (path, into, ctx) = (path.clone(), fonts_in.clone(), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                match crate::web::fetch_bytes(path.clone(), path.clone()).await {
+                    Ok(bytes) => {
+                        into.borrow_mut().push(bytes);
+                        ctx.request_repaint();
+                    }
+                    Err(e) => log::warn!("font {path} not loaded: {e}"),
+                }
+            });
+        }
         PortalShell {
             portal,
             guard: Guard::default(),
@@ -196,6 +211,7 @@ impl PortalShell {
             retry_at: None,
             failed_seen: std::collections::BTreeSet::new(),
             gave_up: false,
+            fonts_in,
         }
     }
 
@@ -246,6 +262,14 @@ impl PortalShell {
                 self.guard.resume();
             }
             None => {}
+        }
+        // Fonts as they arrive: text in their families fits them at once.
+        let fonts: Vec<Vec<u8>> = std::mem::take(&mut *self.fonts_in.borrow_mut());
+        for bytes in fonts {
+            use base64::Engine as _;
+            if let Err(e) = fig.session.execute("text.loadFont", &json!({"data": base64::engine::general_purpose::STANDARD.encode(&bytes)})) {
+                log::warn!("a font of the organisation's library didn't load: {e}");
+            }
         }
         let state = self.track(fig, now);
         self.settle_save(fig, now);

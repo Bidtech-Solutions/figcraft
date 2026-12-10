@@ -25,6 +25,7 @@ mod assets;
 mod downloads;
 mod editor;
 pub(crate) mod files;
+mod fonts;
 mod library;
 mod manage;
 mod mcp;
@@ -72,6 +73,12 @@ impl App {
             Some(s3) => Arc::new(crate::s3::S3::new(s3.clone())),
             None => Arc::new(crate::blobs::Disk::new(&cfg.data)),
         };
+        // The organisation's fonts, for every text this process lays out (agents, pictures).
+        match crate::fonts::load_all(&db, blobs.as_ref()) {
+            Ok(f) if !f.is_empty() => log::info!("font library: {}", f.join(", ")),
+            Ok(_) => {}
+            Err(e) => log::error!("font library not loaded: {e}"),
+        }
         let mail = crate::mail::outbox(cfg.smtp.as_ref())?;
         // Ten wrong passwords per email, fifty per address, in 15 minutes.
         Ok(App {
@@ -147,6 +154,9 @@ pub fn router(app: Shared) -> Router {
         .route("/admin/teams", get(admin::teams).post(admin::add_team))
         .route("/admin/teams/{id}", post(admin::change_team))
         .route("/admin/audit", get(admin::audit))
+        .route("/admin/fonts", get(fonts::list).post(fonts::upload).layer(DefaultBodyLimit::max(crate::fonts::MAX_BYTES.saturating_mul(4))))
+        .route("/admin/font/{id}", post(fonts::change))
+        .route("/fonts/{id}", get(fonts::file))
         .route("/.well-known/oauth-protected-resource", get(oauth::protected_resource))
         .route("/.well-known/oauth-protected-resource/mcp", get(oauth::protected_resource))
         .route("/.well-known/oauth-authorization-server", get(oauth::authorization_server))

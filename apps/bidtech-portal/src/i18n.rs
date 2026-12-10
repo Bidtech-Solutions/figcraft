@@ -340,6 +340,27 @@ fn indonesian(en: &str) -> Option<&'static str> {
         }
         "Only the file's editors and owners can download it." => "Hanya editor dan pemilik file yang bisa mengunduhnya.",
         "The server is busy: try again in a minute." => "Server sedang sibuk: coba lagi sebentar lagi.",
+        // The font library
+        "Fonts" => "Font",
+        "Fonts here are used by everyone's editor, by the AI apps and by the pictures the portal makes, so designs look the same for everyone." => {
+            "Font di sini dipakai editor semua orang, aplikasi AI, dan gambar yang dibuat portal, jadi desain terlihat sama untuk semua orang."
+        }
+        "Add a font" => "Tambah font",
+        "Font files (TTF, OTF, TTC or OTC)" => "File font (TTF, OTF, TTC atau OTC)",
+        "Our licence lets us use these fonts on this server and share them with everyone in the organisation." => {
+            "Lisensi kami mengizinkan font ini dipakai di server ini dan dibagikan ke semua orang di organisasi."
+        }
+        "No fonts in the library yet." => "Belum ada font di library.",
+        "Family" => "Family",
+        "Style" => "Gaya",
+        "Added" => "Ditambahkan",
+        "A deleted font stays in use on the server until it restarts. Text that used it keeps its words and is drawn with another font." => {
+            "Font yang dihapus tetap dipakai server sampai server dimulai ulang. Teks yang memakainya tetap utuh dan digambar dengan font lain."
+        }
+        "The font file is too large." => "File font terlalu besar.",
+        "That isn't a font file (TTF, OTF, TTC or OTC)." => "Itu bukan file font (TTF, OTF, TTC atau OTC).",
+        "That font file is in the library already." => "File font itu sudah ada di library.",
+        "Confirm that your licence allows it." => "Pastikan lisensinya mengizinkan.",
         // An agent's cursor, as people in the file see it
         "Building {}" => "Membangun {}",
         "Adjusting {}" => "Mengatur {}",

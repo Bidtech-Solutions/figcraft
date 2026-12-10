@@ -18,6 +18,11 @@ traefik_ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$network\"
 [[ -n "$traefik_ip" ]] || { echo "error: the local Traefik isn't running (packaging/bidtech/dev/local.sh up)" >&2; exit 1; }
 docker inspect "$portal" >/dev/null 2>&1 || { echo "error: no $portal: deploy a portal release (local.sh deploy <tag>)" >&2; exit 1; }
 
+# fonts.spec.ts adds a font to the library: the brand font the image build downloaded and checked
+# (packaging/bidtech/fonts.lock), not one of the editor's own.
+font="$here/../../dist/bidtech/portal-image/fonts/PlusJakartaSans[wght].ttf"
+if [[ -f "$font" ]]; then mkdir -p "$here/state" && cp "$font" "$here/state/brand-font.ttf"; fi
+
 e2e_run="$(date +%s)"
 playwright() {
   # The lock file is made by the first run (npm install) and used as is afterwards (npm ci).

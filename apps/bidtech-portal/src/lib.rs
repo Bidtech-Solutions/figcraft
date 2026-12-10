@@ -15,6 +15,7 @@ pub mod config;
 pub mod db;
 pub mod exports;
 pub mod fetch;
+pub mod fonts;
 pub mod hub;
 pub mod i18n;
 pub mod mail;

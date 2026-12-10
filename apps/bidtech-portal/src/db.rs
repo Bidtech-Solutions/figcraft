@@ -342,6 +342,35 @@ pub struct UploadLink {
     pub asset: Option<String>,
 }
 
+/// A font file in the organisation's library ([`crate::fonts`]); its bytes are the blob
+/// `fonts/<id>`.
+#[derive(Clone, Debug)]
+pub struct FontRow {
+    pub id: String,
+    pub family: String,
+    pub style: String,
+    pub file_name: String,
+    pub sha256: String,
+    pub bytes: i64,
+    pub added_by: Option<i64>,
+    pub created: i64,
+}
+
+const FONT_COLS: &str = "id, family, style, file_name, sha256, bytes, added_by, created";
+
+fn font_row(r: &Row<'_>) -> rusqlite::Result<FontRow> {
+    Ok(FontRow {
+        id: r.get(0)?,
+        family: r.get(1)?,
+        style: r.get(2)?,
+        file_name: r.get(3)?,
+        sha256: r.get(4)?,
+        bytes: r.get(5)?,
+        added_by: r.get(6)?,
+        created: r.get(7)?,
+    })
+}
+
 /// A rendered export kept for its maker to download (`export_link`).
 #[derive(Clone, Debug)]
 pub struct ExportRow {
@@ -872,6 +901,35 @@ impl Db {
             .execute("UPDATE upload_links SET asset_id = ?2 WHERE hash = ?1 AND asset_id IS NULL AND expires > ?3", params![hash, asset, now])
             .map_err(sql)
             .map(|n| n == 1)
+    }
+
+    pub fn add_font(&self, f: &FontRow) -> Result<()> {
+        self.c()
+            .execute(
+                &format!("INSERT INTO fonts ({FONT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"),
+                params![f.id, f.family, f.style, f.file_name, f.sha256, f.bytes, f.added_by, f.created],
+            )
+            .map_err(sql)
+            .map(|_| ())
+    }
+
+    /// The library's fonts by family and style.
+    pub fn fonts(&self) -> Result<Vec<FontRow>> {
+        let c = self.c();
+        let mut st = c.prepare(&format!("SELECT {FONT_COLS} FROM fonts ORDER BY family, style")).map_err(sql)?;
+        st.query_map([], font_row).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    pub fn font(&self, id: &str) -> Result<Option<FontRow>> {
+        self.c().query_row(&format!("SELECT {FONT_COLS} FROM fonts WHERE id = ?1"), [id], font_row).optional().map_err(sql)
+    }
+
+    pub fn font_by_hash(&self, sha256: &str) -> Result<Option<FontRow>> {
+        self.c().query_row(&format!("SELECT {FONT_COLS} FROM fonts WHERE sha256 = ?1"), [sha256], font_row).optional().map_err(sql)
+    }
+
+    pub fn delete_font(&self, id: &str) -> Result<()> {
+        self.c().execute("DELETE FROM fonts WHERE id = ?1", [id]).map_err(sql).map(|_| ())
     }
 
     pub fn add_export(&self, hash: &str, e: &ExportRow) -> Result<()> {

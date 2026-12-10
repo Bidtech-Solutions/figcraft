@@ -66,11 +66,13 @@ pub async fn page(State(app): State<Shared>, me: Signed, Query(q): Query<FileQue
             Some(f) if super::files::may_add(&a.db, user, Some(f))? => f.to_string(),
             _ => String::new(),
         };
-        Ok(Some((role, row.name, ticket, folder)))
+        // The organisation's fonts, for the page to load (`/fonts/<id>`).
+        let fonts: Vec<String> = a.db.fonts()?.iter().map(|f| format!("/fonts/{}", f.id)).collect();
+        Ok(Some((role, row.name, ticket, folder, fonts.join(" "))))
     })
     .await?
     .map_err(internal)?;
-    let Some((role, name, ticket, folder)) = opened else { return Err(Problem::not_found(lang)) };
+    let Some((role, name, ticket, folder, fonts)) = opened else { return Err(Problem::not_found(lang)) };
     let ws = app.cfg.ws_url();
     let link = join_link(&ws, &file, &ticket).map_err(internal)?;
     let share = if role.can_manage() { format!("/file/{file}/share?embed=1") } else { String::new() };
@@ -91,6 +93,7 @@ pub async fn page(State(app): State<Shared>, me: Signed, Query(q): Query<FileQue
         ("bidtech-folder", folder.as_str()),
         // Owners share from the editor: its Share button opens this page in a dialog.
         ("bidtech-share", share.as_str()),
+        ("bidtech-fonts", fonts.as_str()),
     ];
     let Some(html) = with_metas(&app.index, &metas) else { return Err(internal("the editor's index.html has no </head>".into())) };
     let mut r = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();
