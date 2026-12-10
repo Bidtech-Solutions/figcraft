@@ -39,6 +39,22 @@ services:
     networks:
       - traefik
 
+  # An S3-compatible bucket (RustFS, Apache-2.0) for trying PORTAL_S3_*: only with
+  # `local.sh up s3`. The portal reaches it as http://rustfs:9000; its console is on port 9001.
+  rustfs:
+    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    profiles: [s3]
+    restart: "no"
+    environment:
+      RUSTFS_ACCESS_KEY: ${LOCAL_S3_ACCESS_KEY:-local-figcraft}
+      RUSTFS_SECRET_KEY: ${LOCAL_S3_SECRET_KEY:-local-figcraft-secret}
+    ports:
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - rustfs-data:/data
+    networks:
+      - traefik
+
   registry:
     image: registry:2
     restart: "no"
@@ -57,3 +73,5 @@ networks:
 volumes:
   registry-data:
     name: figcraft-local-registry
+  rustfs-data:
+    name: figcraft-local-rustfs

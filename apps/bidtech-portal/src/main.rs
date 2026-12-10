@@ -24,7 +24,9 @@ fn main() -> ExitCode {
         None | Some("serve") => serve(),
         Some("healthcheck") => healthcheck(),
         Some("invite-admin") => invite_admin(&args[1..]),
-        Some(other) => Err(format!("unknown command {other:?}: use serve, healthcheck or invite-admin EMAIL [NAME]")),
+        Some("migrate-blobs") => migrate_blobs(),
+        Some("create-bucket") => create_bucket(),
+        Some(other) => Err(format!("unknown command {other:?}: use serve, healthcheck, invite-admin EMAIL [NAME], migrate-blobs or create-bucket")),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -84,7 +86,7 @@ fn serve() -> Result<(), String> {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| format!("can't start: {e}"))?;
     let served = rt.block_on(async move {
         let listener = tokio::net::TcpListener::bind(&listen).await.map_err(|e| format!("can't listen on {listen}: {e}"))?;
-        log::info!("portal listening on {listen}");
+        log::info!("portal listening on {listen}; assets, exports and fonts in {}", app.blobs.describe());
         tokio::spawn(housekeeping(app.clone()));
         let service = web::router(app).into_make_service_with_connect_info::<SocketAddr>();
         axum::serve(listener, service).with_graceful_shutdown(stopped()).await.map_err(|e| format!("the portal stopped: {e}"))
@@ -163,6 +165,35 @@ fn healthcheck() -> Result<(), String> {
     answers(&listen)?;
     answers(&hub)?;
     println!("ok");
+    Ok(())
+}
+
+/// Copy the assets, exports and fonts kept in the data folder into the S3 bucket set with
+/// `PORTAL_S3_*`, so the portal can switch to it. The copies on disk stay (delete them once the
+/// portal runs on the bucket). Blobs already in the bucket are copied again.
+fn migrate_blobs() -> Result<(), String> {
+    use bidtech_portal::blobs::{Blobs as _, Disk};
+    let cfg = config()?;
+    let s3 = cfg.s3.clone().ok_or("set PORTAL_S3_ENDPOINT and the other PORTAL_S3_* variables first")?;
+    let (disk, bucket) = (Disk::new(&cfg.data), bidtech_portal::s3::S3::new(s3));
+    let mut n = 0;
+    for prefix in ["assets/", "exports/", "fonts/"] {
+        for key in disk.list(prefix)? {
+            let bytes = disk.get(&key)?.ok_or_else(|| format!("{key} went away while copying"))?;
+            bucket.put(&key, &bytes)?;
+            n += 1;
+        }
+    }
+    log::info!("copied {n} blob(s) from {} to {}", disk.describe(), bucket.describe());
+    Ok(())
+}
+
+/// Make the bucket set with `PORTAL_S3_*` if it isn't there (for a bucket on this machine).
+fn create_bucket() -> Result<(), String> {
+    let cfg = config()?;
+    let s3 = bidtech_portal::s3::S3::new(cfg.s3.ok_or("set PORTAL_S3_ENDPOINT and the other PORTAL_S3_* variables first")?);
+    s3.create_bucket()?;
+    log::info!("bucket ready: {}", bidtech_portal::blobs::Blobs::describe(&s3));
     Ok(())
 }
 

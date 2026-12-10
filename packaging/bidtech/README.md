@@ -135,7 +135,7 @@ Volume `figcraft-data` berisi semua data:
 |---|---|
 | Akun, folder, izin, link share, log aktivitas | `portal.db` (SQLite) |
 | File desain | `store/` |
-| Aset (gambar untuk desain) | `assets/` |
+| Aset, export agen, font (tanpa S3) | `assets/`, `exports/`, `fonts/` |
 
 ## Aset
 
@@ -149,6 +149,16 @@ Halaman **Assets** (sidebar, atau tautan di halaman folder) menyimpan gambar unt
 
 Export dari agen dan link unggah yang kedaluwarsa dihapus saat portal mulai dan setiap jam.
 - SVG dikirim dengan `Content-Security-Policy: sandbox`, jadi skrip di dalamnya tidak berjalan.
+
+### Bucket S3 (opsional)
+
+Aset, export agen dan font bisa disimpan di bucket S3-compatible (RustFS, MinIO, AWS S3, R2), bukan di volume:
+1. Buat bucket privat dan kunci akses yang hanya boleh ke bucket itu.
+2. Isi GitHub Variables `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, `S3_PATH_STYLE` dan Secrets `S3_ACCESS_KEY`, `S3_SECRET_KEY`.
+3. Kalau sudah ada aset di volume, jalankan dulu `docker exec figcraft-figcraft-portal-1 bidtech-portal migrate-blobs` di server. Variabel S3 harus sudah ada di `.env`, misalnya setelah deploy dengan variabel terisi. Salinan di volume tidak dihapus.
+4. Deploy. Log portal saat mulai menyebut tempat penyimpanannya (`assets, exports and fonts in S3 bucket …`).
+
+Bucket tidak pernah dibuka untuk publik: setiap unduhan lewat portal, yang mengecek izinnya. **Isi bucket tidak ikut arsip backup portal**, jadi backup bucket diatur terpisah di penyedianya.
 
 ## Backup
 

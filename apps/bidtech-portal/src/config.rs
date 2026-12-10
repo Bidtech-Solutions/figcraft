@@ -26,6 +26,8 @@ pub struct PortalConfig {
     /// The domains people may invite new accounts from (`bidtech.co.id`); empty: any. Administrators
     /// may always.
     pub invite_domains: Vec<String>,
+    /// An S3-compatible bucket for assets, exports and fonts; None: the data folder.
+    pub s3: Option<crate::s3::S3Config>,
 }
 
 /// How the mail server is reached (`PORTAL_SMTP_*`).
@@ -111,6 +113,7 @@ impl PortalConfig {
             invite_domains: get("PORTAL_INVITE_DOMAINS")
                 .map(|d| d.split(',').map(|s| s.trim().trim_start_matches('@').to_lowercase()).filter(|s| !s.is_empty()).collect())
                 .unwrap_or_default(),
+            s3: crate::s3::S3Config::from_env(get)?,
         })
     }
 

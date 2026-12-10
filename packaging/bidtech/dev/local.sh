@@ -3,7 +3,7 @@
 # "host" container where deploy.sh and backup.sh run from /opt/figcraft-local, as the deploy user
 # would on the server. Nothing here touches the real server.
 #
-#   local.sh up                 start Traefik and the registry
+#   local.sh up [s3]            start Traefik and the registry (s3: also RustFS, a bucket)
 #   local.sh build <tag>        build the images (dev/build-images.sh) and push them to the registry
 #   local.sh install            copy compose.yml and the scripts, write .env
 #   local.sh deploy <tag>       run deploy.sh <tag>
@@ -18,6 +18,8 @@
 # LOCAL_ALLOWLIST overrides IP_ALLOWLIST (default: the private ranges, so this computer gets in).
 # Mail goes to Mailpit (http://localhost:8025/). LOCAL_SMTP_HOST, _PORT, _SECURITY, _USER, _PASSWORD
 # and LOCAL_MAIL_FROM point it at a real server instead, from this shell only: never written here.
+# LOCAL_S3=1 at `install` points the portal at RustFS (start it with `up s3`, then deploy and run
+# `local.sh host docker exec figcraft-figcraft-portal-1 bidtech-portal create-bucket` once).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pkg="$(cd "$here/.." && pwd)"
@@ -46,7 +48,7 @@ cmd="${1:-}"
 shift || true
 case "$cmd" in
   up)
-    local_compose up -d --wait
+    if [[ "${1:-}" == s3 ]]; then local_compose --profile s3 up -d --wait; else local_compose up -d --wait; fi
     ;;
   build)
     tag="${1:?usage: local.sh build <tag>}"
@@ -78,6 +80,15 @@ SMTP_PASSWORD=${LOCAL_SMTP_PASSWORD:-}
 MAIL_FROM=${LOCAL_MAIL_FROM:-FigCraft <noreply@example.com>}
 INVITE_DOMAINS=
 EOF
+    if [[ "${LOCAL_S3:-}" == 1 ]]; then
+      host bash -euc "cat >>.env" <<EOF
+S3_ENDPOINT=http://rustfs:9000
+S3_BUCKET=figcraft
+S3_PATH_STYLE=true
+S3_ACCESS_KEY=${LOCAL_S3_ACCESS_KEY:-local-figcraft}
+S3_SECRET_KEY=${LOCAL_S3_SECRET_KEY:-local-figcraft-secret}
+EOF
+    fi
     echo "installed in $path"
     ;;
   deploy)
@@ -91,13 +102,13 @@ EOF
     ;;
   down)
     host bash -c 'f=compose.yml; [[ -f .deployed-compose.yml ]] && f=.deployed-compose.yml; if [[ -f $f ]]; then COMPOSE_FILE=$f FIGCRAFT_TAG="$(cat .deployed-tag 2>/dev/null || echo none)" docker compose down; fi' || true
-    local_compose down
+    local_compose --profile s3 down
     ;;
   clean)
     host bash -c 'f=compose.yml; [[ -f .deployed-compose.yml ]] && f=.deployed-compose.yml; if [[ -f $f ]]; then COMPOSE_FILE=$f FIGCRAFT_TAG="$(cat .deployed-tag 2>/dev/null || echo none)" docker compose down -v; fi' || true
     host bash -c "rm -rf $path/* $path/.env $path/.deployed-tag $path/.deployed-compose.yml" || true
     MSYS_NO_PATHCONV=1 docker volume rm figcraft-local-registry >/dev/null 2>&1 || true
-    local_compose down -v
+    local_compose --profile s3 down -v
     docker volume rm figcraft-data 2>/dev/null || true
     for repo in figcraft-server figcraft-web figcraft-portal; do
       docker images "$registry/$repo" --format '{{.Repository}}:{{.Tag}}' | xargs -r docker rmi >/dev/null 2>&1 || true
@@ -106,7 +117,7 @@ EOF
     echo "cleaned (the dev build volumes figcraft-dev-* stay: see dev/cargo.sh)"
     ;;
   *)
-    sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

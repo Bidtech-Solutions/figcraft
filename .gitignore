@@ -22,3 +22,6 @@ __pycache__/
 /craft-fonts
 # The Compose settings of a server run from this checkout
 packaging/server/.env
+
+# The Bidtech server settings filled in by hand for a test: never committed (SMTP password, S3 keys).
+packaging/bidtech/.env

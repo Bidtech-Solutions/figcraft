@@ -58,6 +58,8 @@ lettre = { version = "0.11", default-features = false, features = ["builder", "s
 image = { workspace = true }
 # Agents' pictures from public addresses (place_image_url): blocking, rustls; in the workspace (MIT or Apache-2.0).
 ureq = { workspace = true }
+# Signing requests to an S3 bucket (SigV4) with sha2; already in the tree (MIT or Apache-2.0).
+hmac = "0.12"
 # The typefaces of FigCraft's interface for the pages, from the fonts built in (craft-fonts).
 figcraft-text = { workspace = true }
 

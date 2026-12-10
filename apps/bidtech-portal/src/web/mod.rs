@@ -68,7 +68,10 @@ impl App {
             None => None,
         };
         let thumbs = crate::thumbs::Thumbs::new(&cfg.data);
-        let blobs: Arc<dyn crate::blobs::Blobs> = Arc::new(crate::blobs::Disk::new(&cfg.data));
+        let blobs: Arc<dyn crate::blobs::Blobs> = match &cfg.s3 {
+            Some(s3) => Arc::new(crate::s3::S3::new(s3.clone())),
+            None => Arc::new(crate::blobs::Disk::new(&cfg.data)),
+        };
         let mail = crate::mail::outbox(cfg.smtp.as_ref())?;
         // Ten wrong passwords per email, fifty per address, in 15 minutes.
         Ok(App {

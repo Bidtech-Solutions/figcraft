@@ -21,6 +21,7 @@ pub mod mail;
 pub mod mcp;
 pub mod oauth;
 pub mod roles;
+pub mod s3;
 pub mod secret;
 pub mod snapshot;
 pub mod thumbs;
