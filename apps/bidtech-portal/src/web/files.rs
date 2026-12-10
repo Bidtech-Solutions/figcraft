@@ -279,6 +279,7 @@ pub async fn folder(State(app): State<Shared>, me: Signed, Path(id): Path<i64>) 
         }
         h1 { (folder.name) }
         @if role.can_manage() { p { a href={ "/folder/" (folder.id) "/share" } { (lang.t("Share, rename, move or trash this folder")) } } }
+        p { a href={ "/assets?folder=" (folder.id) } { (lang.t("Pictures for designs in this folder (assets)")) } }
         @if role.can_edit() { (add_cards(lang, &me.csrf, Some(folder.id))) }
         (sections(lang, &me.csrf, &shown))
     };
@@ -361,7 +362,7 @@ pub struct NewForm {
 }
 
 /// The folder a form names (empty: the top level).
-fn folder_field(f: Option<&str>) -> Result<Option<i64>, ()> {
+pub(crate) fn folder_field(f: Option<&str>) -> Result<Option<i64>, ()> {
     match f.map(str::trim).filter(|s| !s.is_empty()) {
         None => Ok(None),
         Some(s) => s.parse().map(Some).map_err(|_| ()),

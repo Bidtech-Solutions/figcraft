@@ -157,6 +157,51 @@ CREATE TABLE reset_codes (
     tries INTEGER NOT NULL DEFAULT 0
 );
 ",
+    // 5: phase 4. Pictures kept for designs (in a folder, or someone's own at the top), one-time
+    // upload links for agents, export downloads for agents, and the organization's fonts. Their
+    // bytes are blobs (crate::blobs), named by these ids.
+    r"
+CREATE TABLE assets (
+    id TEXT PRIMARY KEY,
+    folder_id INTEGER REFERENCES folders(id),
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    created INTEGER NOT NULL
+);
+CREATE INDEX assets_folder ON assets (folder_id);
+CREATE TABLE upload_links (
+    hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    folder_id INTEGER REFERENCES folders(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    expires INTEGER NOT NULL,
+    asset_id TEXT
+);
+CREATE TABLE exports (
+    hash TEXT PRIMARY KEY,
+    blob TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    file_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    expires INTEGER NOT NULL
+);
+CREATE TABLE fonts (
+    id TEXT PRIMARY KEY,
+    family TEXT NOT NULL,
+    style TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    sha256 TEXT NOT NULL UNIQUE,
+    bytes INTEGER NOT NULL,
+    added_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created INTEGER NOT NULL
+);
+",
 ];
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -284,6 +329,40 @@ fn file_row(r: &Row<'_>) -> rusqlite::Result<FileRow> {
 }
 
 const FILE_COLS: &str = "id, folder_id, name, created_by, created, trashed";
+
+/// A picture kept for designs ([`crate::assets`]); its bytes are the blob `assets/<id>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetRow {
+    pub id: String,
+    /// Its folder; None: its owner's own, at their top level.
+    pub folder: Option<i64>,
+    pub owner: i64,
+    pub name: String,
+    pub mime: String,
+    pub bytes: i64,
+    /// In pixels; 0 for SVG.
+    pub width: i64,
+    pub height: i64,
+    pub sha256: String,
+    pub created: i64,
+}
+
+const ASSET_COLS: &str = "id, folder_id, owner_id, name, mime, bytes, width, height, sha256, created";
+
+fn asset_row(r: &Row<'_>) -> rusqlite::Result<AssetRow> {
+    Ok(AssetRow {
+        id: r.get(0)?,
+        folder: r.get(1)?,
+        owner: r.get(2)?,
+        name: r.get(3)?,
+        mime: r.get(4)?,
+        bytes: r.get(5)?,
+        width: r.get(6)?,
+        height: r.get(7)?,
+        sha256: r.get(8)?,
+        created: r.get(9)?,
+    })
+}
 
 fn folder_row(r: &Row<'_>) -> rusqlite::Result<Folder> {
     Ok(Folder { id: r.get(0)?, parent: r.get(1)?, name: r.get(2)?, trashed: r.get(3)? })
@@ -698,6 +777,42 @@ impl Db {
             c.execute("UPDATE reset_codes SET tries = tries + 1 WHERE user_id = ?1", [user]).map_err(sql)?;
         }
         Ok(right)
+    }
+
+    pub fn add_asset(&self, a: &AssetRow) -> Result<()> {
+        self.c()
+            .execute(
+                "INSERT INTO assets (id, folder_id, owner_id, name, mime, bytes, width, height, sha256, created)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![a.id, a.folder, a.owner, a.name, a.mime, a.bytes, a.width, a.height, a.sha256, a.created],
+            )
+            .map_err(sql)
+            .map(|_| ())
+    }
+
+    pub fn asset(&self, id: &str) -> Result<Option<AssetRow>> {
+        self.c().query_row(&format!("SELECT {ASSET_COLS} FROM assets WHERE id = ?1"), [id], asset_row).optional().map_err(sql)
+    }
+
+    /// The assets in `folder`, or at the top level those of `owner`, newest first.
+    pub fn assets_in(&self, folder: Option<i64>, owner: i64) -> Result<Vec<AssetRow>> {
+        let c = self.c();
+        let mut st = match folder {
+            Some(_) => c.prepare(&format!("SELECT {ASSET_COLS} FROM assets WHERE folder_id = ?1 ORDER BY created DESC, name")),
+            None => c.prepare(&format!("SELECT {ASSET_COLS} FROM assets WHERE folder_id IS NULL AND owner_id = ?1 ORDER BY created DESC, name")),
+        }
+        .map_err(sql)?;
+        let key = folder.unwrap_or(owner);
+        st.query_map([key], asset_row).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    pub fn rename_asset(&self, id: &str, name: &str) -> Result<()> {
+        let name = clean_name(name)?;
+        self.c().execute("UPDATE assets SET name = ?1 WHERE id = ?2", params![name, id]).map_err(sql).map(|_| ())
+    }
+
+    pub fn delete_asset(&self, id: &str) -> Result<()> {
+        self.c().execute("DELETE FROM assets WHERE id = ?1", [id]).map_err(sql).map(|_| ())
     }
 
     /// `user` opened `file` now (the home page's Recents).

@@ -7,7 +7,9 @@
 //! - Agents over MCP with OAuth: an agent acts for one person, in a worker joined to the hub with
 //!   that person's ticket ([`oauth`], [`mcp`]).
 
+pub mod assets;
 pub mod auth;
+pub mod blobs;
 pub mod browse;
 pub mod config;
 pub mod db;

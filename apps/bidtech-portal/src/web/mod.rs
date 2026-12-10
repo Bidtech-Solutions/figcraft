@@ -24,6 +24,7 @@ mod admin;
 mod assets;
 mod editor;
 pub(crate) mod files;
+mod library;
 mod manage;
 mod mcp;
 mod oauth;
@@ -45,6 +46,8 @@ pub struct App {
     pub mcp: crate::mcp::Sessions,
     /// Pictures of files for the home page.
     pub thumbs: crate::thumbs::Thumbs,
+    /// Assets, export downloads and fonts ([`crate::blobs`]).
+    pub blobs: Arc<dyn crate::blobs::Blobs>,
     /// Where invitation emails go; none without a mail server (the link is shown instead).
     pub mail: Option<Arc<dyn crate::mail::Outbox>>,
     /// Invitations each person sends, an hour.
@@ -62,6 +65,7 @@ impl App {
             None => None,
         };
         let thumbs = crate::thumbs::Thumbs::new(&cfg.data);
+        let blobs: Arc<dyn crate::blobs::Blobs> = Arc::new(crate::blobs::Disk::new(&cfg.data));
         let mail = crate::mail::outbox(cfg.smtp.as_ref())?;
         // Ten wrong passwords per email, fifty per address, in 15 minutes.
         Ok(App {
@@ -74,6 +78,7 @@ impl App {
             // Thirty registrations per address an hour (one per connection an app makes).
             registrations: Limiter::new(3600, 30, 30),
             mcp: crate::mcp::Sessions::default(),
+            blobs,
             thumbs,
             mail,
             // Twenty invitations a person an hour: enough for a team, too few for spam.
@@ -117,6 +122,8 @@ pub fn router(app: Shared) -> Router {
         .route("/static/apps/{name}", get(assets::app_logo))
         .route("/static/fonts/{name}", get(assets::font))
         .route("/search", get(files::search))
+        .route("/assets", get(library::list).post(library::upload).layer(DefaultBodyLimit::max(max_upload.saturating_mul(4))))
+        .route("/asset/{id}", get(library::picture).post(library::change))
         .route("/file/{id}/share", get(manage::file_page).post(manage::file_act))
         .route("/folder/{id}/share", get(manage::folder_page).post(manage::folder_act))
         .route("/s/{token}", get(manage::open_link))

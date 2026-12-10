@@ -1,0 +1,250 @@
+//! Assets: pictures kept on the portal for designs (logos, product photos), uploaded by people in
+//! the browser, by an agent through a one-time upload link, or fetched from an address. Agents
+//! place them in a file by id, so the bytes never pass through a conversation.
+//!
+//! An asset lives in a folder and follows its access: anyone who may open the folder may see and
+//! use its assets, editors and owners may add, rename and delete them. An asset at the top level is
+//! its owner's own. Every picture coming in goes through [`ingest`]: only PNG, JPEG, WebP, GIF and
+//! SVG, and pictures larger than [`MAX_SIDE`] are scaled down, so one upload can't take the
+//! server's memory when it is decoded (by the agents' engine, the browsers, the thumbnails).
+
+use std::io::Cursor;
+
+use image::{ImageFormat, ImageReader};
+use sha2::{Digest, Sha256};
+
+use crate::blobs::Blobs;
+use crate::db::{AssetRow, Db, Result};
+use crate::roles::Role;
+
+/// The longest side a kept picture has, in pixels.
+pub const MAX_SIDE: u32 = 4096;
+/// The most pixels a picture coming in may have (before it is scaled down).
+const MAX_PIXELS: u64 = 80_000_000;
+/// The largest SVG kept.
+pub const MAX_SVG: usize = 2 * 1024 * 1024;
+
+/// A picture ready to keep.
+#[derive(Debug)]
+pub struct Picture {
+    pub bytes: Vec<u8>,
+    pub mime: &'static str,
+    /// In pixels; 0 for SVG.
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Picture {
+    pub fn is_svg(&self) -> bool {
+        self.mime == "image/svg+xml"
+    }
+}
+
+/// Why a picture was refused, as the person reads it (English: the key of its translation).
+pub type Refused = &'static str;
+
+pub const NOT_A_PICTURE: Refused = "That isn't a picture the portal keeps (PNG, JPEG, WebP, GIF or SVG).";
+pub const TOO_LARGE: Refused = "The picture is too large.";
+
+/// Whether `bytes` look like SVG markup.
+fn looks_svg(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else { return false };
+    let head = text.trim_start_matches('\u{feff}').trim_start();
+    (head.starts_with("<?xml") || head.starts_with("<svg") || head.starts_with("<!--") || head.starts_with("<!DOCTYPE svg")) && text.contains("<svg")
+}
+
+/// Check a picture coming in, and scale it down past [`MAX_SIDE`].
+pub fn ingest(bytes: &[u8]) -> std::result::Result<Picture, Refused> {
+    if looks_svg(bytes) {
+        if bytes.len() > MAX_SVG {
+            return Err(TOO_LARGE);
+        }
+        return Ok(Picture { bytes: bytes.to_vec(), mime: "image/svg+xml", width: 0, height: 0 });
+    }
+    let reader = || ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|_| NOT_A_PICTURE);
+    let format = reader()?.format().ok_or(NOT_A_PICTURE)?;
+    let mime = match format {
+        ImageFormat::Png => "image/png",
+        ImageFormat::Jpeg => "image/jpeg",
+        ImageFormat::WebP => "image/webp",
+        ImageFormat::Gif => "image/gif",
+        _ => return Err(NOT_A_PICTURE),
+    };
+    let (w, h) = reader()?.into_dimensions().map_err(|_| NOT_A_PICTURE)?;
+    if w == 0 || h == 0 {
+        return Err(NOT_A_PICTURE);
+    }
+    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+        return Err(TOO_LARGE);
+    }
+    if w.max(h) <= MAX_SIDE {
+        return Ok(Picture { bytes: bytes.to_vec(), mime, width: w, height: h });
+    }
+    let img = reader()?.decode().map_err(|_| NOT_A_PICTURE)?;
+    let small = img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Lanczos3);
+    let mut out = Cursor::new(Vec::new());
+    // A photo stays a JPEG; anything else becomes PNG (it may have transparency).
+    let mime = if format == ImageFormat::Jpeg {
+        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
+        small.to_rgb8().write_with_encoder(enc).map_err(|_| NOT_A_PICTURE)?;
+        "image/jpeg"
+    } else {
+        small.write_to(&mut out, ImageFormat::Png).map_err(|_| NOT_A_PICTURE)?;
+        "image/png"
+    };
+    Ok(Picture { bytes: out.into_inner(), mime, width: small.width(), height: small.height() })
+}
+
+/// The blob an asset's bytes are kept as.
+pub fn blob_key(id: &str) -> String {
+    format!("assets/{id}")
+}
+
+/// 64 random bits as hex: an asset's id.
+pub fn new_id() -> Result<String> {
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).map_err(|e| format!("no secure random numbers: {e}"))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// `user`'s role on the assets of `folder` (None: their own, at the top level). None: they may not
+/// see them (or the folder is in the trash).
+pub fn place_role(db: &Db, user: i64, folder: Option<i64>) -> Result<Option<Role>> {
+    match folder {
+        None => Ok(Some(Role::Owner)),
+        Some(f) => {
+            if db.folder(f)?.is_none() || db.folder_trashed(f)? {
+                return Ok(None);
+            }
+            db.folder_role(user, f)
+        }
+    }
+}
+
+/// `user`'s role on asset `a`.
+pub fn role_on(db: &Db, user: i64, a: &AssetRow) -> Result<Option<Role>> {
+    match a.folder {
+        Some(f) => place_role(db, user, Some(f)),
+        None => Ok((a.owner == user).then_some(Role::Owner)),
+    }
+}
+
+/// The assets of `folder` as `user` sees them, with their role there. None: they may not.
+pub fn list(db: &Db, user: i64, folder: Option<i64>) -> Result<Option<(Role, Vec<AssetRow>)>> {
+    let Some(role) = place_role(db, user, folder)? else { return Ok(None) };
+    Ok(Some((role, db.assets_in(folder, user)?)))
+}
+
+/// Asset `id` if `user` may see it, with their role on it.
+pub fn find(db: &Db, user: i64, id: &str) -> Result<Option<(AssetRow, Role)>> {
+    let Some(a) = db.asset(id)? else { return Ok(None) };
+    Ok(role_on(db, user, &a)?.map(|r| (a, r)))
+}
+
+/// An asset's name from a file name: without folders or extension.
+pub fn name_from(file_name: &str) -> String {
+    let base = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
+    let stem = base.rsplit_once('.').map_or(base, |(s, _)| s);
+    crate::db::clean_name(stem).unwrap_or_else(|_| "Image".into())
+}
+
+/// Keep `bytes` as an asset of `user` in `folder`. `Ok(Err)`: refused (they may not add there, or
+/// it isn't a picture), with why.
+pub fn add(db: &Db, blobs: &dyn Blobs, user: i64, folder: Option<i64>, name: &str, bytes: &[u8]) -> Result<std::result::Result<AssetRow, Refused>> {
+    if !place_role(db, user, folder)?.is_some_and(Role::can_edit) {
+        return Ok(Err("You can't add assets here."));
+    }
+    let pic = match ingest(bytes) {
+        Ok(p) => p,
+        Err(why) => return Ok(Err(why)),
+    };
+    let a = AssetRow {
+        id: new_id()?,
+        folder,
+        owner: user,
+        name: crate::db::clean_name(name).unwrap_or_else(|_| "Image".into()),
+        mime: pic.mime.into(),
+        bytes: i64::try_from(pic.bytes.len()).unwrap_or(i64::MAX),
+        width: pic.width.into(),
+        height: pic.height.into(),
+        sha256: Sha256::digest(&pic.bytes).iter().map(|b| format!("{b:02x}")).collect(),
+        created: crate::secret::now(),
+    };
+    blobs.put(&blob_key(&a.id), &pic.bytes)?;
+    if let Err(e) = db.add_asset(&a) {
+        let _ = blobs.delete(&blob_key(&a.id));
+        return Err(e);
+    }
+    db.audit(Some(user), "asset added", &a.id, &a.name)?;
+    Ok(Ok(a))
+}
+
+/// The bytes of asset `a`.
+pub fn bytes(blobs: &dyn Blobs, a: &AssetRow) -> Result<Vec<u8>> {
+    blobs.get(&blob_key(&a.id))?.ok_or_else(|| format!("asset {} has no bytes", a.id))
+}
+
+/// Delete asset `id` if `user` may (editor or owner where it is). False: they may not, or it isn't.
+pub fn remove(db: &Db, blobs: &dyn Blobs, user: i64, id: &str) -> Result<bool> {
+    let Some((a, role)) = find(db, user, id)? else { return Ok(false) };
+    if !role.can_edit() {
+        return Ok(false);
+    }
+    db.delete_asset(&a.id)?;
+    blobs.delete(&blob_key(&a.id))?;
+    db.audit(Some(user), "asset deleted", &a.id, &a.name)?;
+    Ok(true)
+}
+
+/// Rename asset `id` if `user` may.
+pub fn rename(db: &Db, user: i64, id: &str, name: &str) -> Result<bool> {
+    let Some((a, role)) = find(db, user, id)? else { return Ok(false) };
+    if !role.can_edit() {
+        return Ok(false);
+    }
+    db.rename_asset(&a.id, name)?;
+    Ok(true)
+}
+
+/// Delete every asset of `folder` (it is being deleted for good).
+pub fn remove_folder(db: &Db, blobs: &dyn Blobs, folder: i64) -> Result<()> {
+    for a in db.assets_in(Some(folder), 0)? {
+        db.delete_asset(&a.id)?;
+        blobs.delete(&blob_key(&a.id))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba([13, 153, 255, 255]));
+        let mut out = Cursor::new(Vec::new());
+        img.write_to(&mut out, ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn large_pictures_come_in_scaled_down_in_proportion() {
+        let big = ingest(&png(6000, 1500)).unwrap();
+        assert_eq!((big.width, big.height), (MAX_SIDE, 1024));
+        assert!(image::load_from_memory(&big.bytes).is_ok_and(|i| i.width() == MAX_SIDE), "the bytes are the smaller picture");
+        let small = png(300, 200);
+        let kept = ingest(&small).unwrap();
+        assert_eq!(kept.bytes, small, "a picture within the limit is kept as it came");
+    }
+
+    #[test]
+    fn only_pictures_come_in() {
+        let svg = br#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>"#;
+        assert!(ingest(svg).unwrap().is_svg());
+        for bad in [&b"hello"[..], b"<html><body></body></html>", b"%PDF-1.7", b""] {
+            assert_eq!(ingest(bad).unwrap_err(), NOT_A_PICTURE, "{:?}", String::from_utf8_lossy(bad));
+        }
+        let mut huge_svg = svg.to_vec();
+        huge_svg.resize(MAX_SVG + 1, b' ');
+        assert_eq!(ingest(&huge_svg).unwrap_err(), TOO_LARGE);
+    }
+}

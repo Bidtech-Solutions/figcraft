@@ -1,6 +1,8 @@
 //! The portal's integration tests, built as one test binary.
 
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod assets;
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod home;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod hub_access;

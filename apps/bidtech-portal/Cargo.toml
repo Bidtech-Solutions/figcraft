@@ -54,6 +54,8 @@ figcraft-mcp = { workspace = true }
 figcraft-engine = { workspace = true }
 # Invitation emails over SMTP (MIT; TLS through rustls and ring, already in the tree).
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "rustls", "ring", "webpki-roots", "hostname"] }
+# Assets: checking pictures and scaling large ones down (in the workspace; MIT or Apache-2.0).
+image = { workspace = true }
 # The typefaces of FigCraft's interface for the pages, from the fonts built in (craft-fonts).
 figcraft-text = { workspace = true }
 

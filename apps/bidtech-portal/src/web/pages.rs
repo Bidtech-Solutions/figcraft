@@ -69,6 +69,9 @@ th { color: var(--muted); font-weight: 600; }
 .row label { margin: 0 0 4px; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px 20px; margin: 16px 0; }
 .muted { color: var(--muted); }
+.item details.rename { padding: 0 14px 12px; }
+.item details.rename summary { cursor: pointer; color: var(--link); }
+.item .sub code { font-size: 11px; }
 .error { color: var(--bad); font-weight: 600; }
 .note { border-left: 3px solid var(--brand); padding: 6px 12px; background: var(--canvas); border-radius: 0 6px 6px 0; }
 .crumbs { margin: 0 0 6px; color: var(--muted); }
@@ -152,6 +155,7 @@ pub fn icon(name: &str) -> Markup {
         "board" => r#"<rect x="4.5" y="4.5" width="15" height="15" rx="2"/><path d="M8 9h8M8 12.5h8M8 16h5"/>"#,
         "folder" => r#"<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>"#,
         "import" => r#"<path d="M12 4v11"/><path d="M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19.5h14"/>"#,
+        "image" => r#"<rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M20 16l-4.5-4.5L7 19"/>"#,
         "trash" => r#"<path d="M5 7h14"/><path d="M9.5 7V4.5h5V7"/><path d="M7 7l1 12.5h8L17 7"/>"#,
         "people" => {
             r#"<circle cx="9" cy="9" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><circle cx="17" cy="9.5" r="2.4"/><path d="M15.5 14.2A4.5 4.5 0 0 1 21 18.5"/>"#
@@ -276,6 +280,7 @@ pub fn page(lang: Lang, title: &str, who: Option<(&str, &str, bool)>, body: Mark
                                 input #side-q type="search" name="q" maxlength="200" placeholder=(lang.t("Search files and folders"));
                             }
                             (nav("/", lang.t("My files"), "home", title))
+                            (nav("/assets", lang.t("Assets"), "image", title))
                             (nav("/trash", lang.t("Trash"), "trash", title))
                             @if admin {
                                 p.group { (lang.t("Administration")) }

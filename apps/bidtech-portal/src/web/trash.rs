@@ -123,6 +123,7 @@ fn delete_folder(a: &super::App, id: i64, depth: usize) -> Result<(), String> {
     for f in a.db.files_in(Some(id))? {
         delete_file(a, &f.id)?;
     }
+    crate::assets::remove_folder(&a.db, a.blobs.as_ref(), id)?;
     a.db.delete_folder(id)
 }
 

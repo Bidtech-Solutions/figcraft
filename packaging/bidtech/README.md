@@ -135,6 +135,16 @@ Volume `figcraft-data` berisi semua data:
 |---|---|
 | Akun, folder, izin, link share, log aktivitas | `portal.db` (SQLite) |
 | File desain | `store/` |
+| Aset (gambar untuk desain) | `assets/` |
+
+## Aset
+
+Halaman **Assets** (sidebar, atau tautan di halaman folder) menyimpan gambar untuk dipakai di desain: PNG, JPEG, WebP, GIF dan SVG.
+- Gambar di atas 4096 px diperkecil saat diunggah, dengan proporsi yang sama.
+- Aset di folder mengikuti izin folder itu: viewer ke atas bisa melihat dan memakai, editor ke atas bisa mengunggah, mengganti nama dan menghapus.
+- Aset di tingkat atas hanya untuk pemiliknya.
+- Folder yang dihapus permanen dari Trash ikut menghapus asetnya.
+- SVG dikirim dengan `Content-Security-Policy: sandbox`, jadi skrip di dalamnya tidak berjalan.
 
 ## Backup
 

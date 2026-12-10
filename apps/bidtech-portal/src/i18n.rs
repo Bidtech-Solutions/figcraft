@@ -291,6 +291,32 @@ fn indonesian(en: &str) -> Option<&'static str> {
         // Errors
         "Something went wrong. Try again, or tell an administrator." => "Terjadi kesalahan. Coba lagi, atau beri tahu administrator.",
         "Page not found." => "Halaman tidak ditemukan.",
+        // Assets
+        "Assets" => "Aset",
+        "Assets in {}" => "Aset di {}",
+        "Pictures for designs in this folder (assets)" => "Gambar untuk desain di folder ini (aset)",
+        "Everyone who can open this folder can use these pictures in designs, and so can the AI apps they connect." => {
+            "Semua orang yang bisa membuka folder ini bisa memakai gambar ini di desain, begitu juga aplikasi AI yang mereka hubungkan."
+        }
+        "Your own pictures. Only you, and the AI apps you connect, can use them. Put pictures in a folder to share them." => {
+            "Gambar milik Anda sendiri. Hanya Anda dan aplikasi AI yang Anda hubungkan yang bisa memakainya. Taruh gambar di folder untuk membagikannya."
+        }
+        "Upload pictures" => "Unggah gambar",
+        "PNG, JPEG, WebP, GIF or SVG" => "PNG, JPEG, WebP, GIF atau SVG",
+        "Choose pictures" => "Pilih gambar",
+        "Pictures larger than {} pixels are made smaller." => "Gambar yang lebih besar dari {} piksel diperkecil.",
+        "Upload" => "Unggah",
+        "No assets here yet." => "Belum ada aset di sini.",
+        "Delete" => "Hapus",
+        "Delete {}" => "Hapus {}",
+        "Delete {}?" => "Hapus {}?",
+        "Designs that already use it keep their copy." => "Desain yang sudah memakainya tetap menyimpan salinannya.",
+        "You can't change this asset." => "Anda tidak bisa mengubah aset ini.",
+        "You can't add assets here." => "Anda tidak bisa menambah aset di sini.",
+        "That isn't a picture the portal keeps (PNG, JPEG, WebP, GIF or SVG)." => {
+            "Itu bukan gambar yang bisa disimpan portal (PNG, JPEG, WebP, GIF atau SVG)."
+        }
+        "The picture is too large." => "Gambarnya terlalu besar.",
         // An agent's cursor, as people in the file see it
         "Building {}" => "Membangun {}",
         "Adjusting {}" => "Mengatur {}",
