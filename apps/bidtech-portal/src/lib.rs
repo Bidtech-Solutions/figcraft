@@ -11,6 +11,7 @@ pub mod assets;
 pub mod auth;
 pub mod blobs;
 pub mod browse;
+pub mod checkpoints;
 pub mod config;
 pub mod db;
 pub mod exports;

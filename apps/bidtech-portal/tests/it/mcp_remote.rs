@@ -490,3 +490,118 @@ async fn only_an_administrator_s_agent_adds_fonts_and_only_with_the_licence_conf
     assert!(!failed(&r), "{r}");
     assert_eq!(w.f.db.fonts().unwrap().len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_brings_the_design_back_for_everyone_and_outlives_the_session() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let rect = |name: &str| json!({"commands": [{"command": "node.create", "params": {"type": "rectangle", "name": name, "x": 5, "y": 5, "width": 10, "height": 20}}]});
+    assert!(!failed(&tool(&w, &ada, &s, "batch", rect("Kept")).await));
+    let saved = tool(&w, &ada, &s, "snapshot_save", json!({"label": "Only Kept"})).await;
+    assert!(!failed(&saved), "{saved}");
+    let id = payload(&saved)["id"].as_str().unwrap().to_string();
+    assert!(!failed(&tool(&w, &ada, &s, "batch", rect("Later")).await));
+
+    // find_nodes describes what it finds.
+    let found = payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "Kept"})).await);
+    assert_eq!(found["total"], json!(1), "{found}");
+    assert!(found["layers"][0]["bounds"]["height"].as_f64().unwrap() > found["layers"][0]["bounds"]["width"].as_f64().unwrap(), "{found}");
+
+    let r = tool(&w, &ada, &s, "snapshot_restore", json!({"id": id})).await;
+    assert!(!failed(&r), "{r}");
+    assert_eq!(named(&w, &ada, &s, "Later").await, 0, "restored");
+    assert_eq!(named(&w, &ada, &s, "Kept").await, 1);
+    // One undo step back.
+    assert!(!failed(&tool(&w, &ada, &s, "undo", json!({})).await));
+    assert_eq!(named(&w, &ada, &s, "Later").await, 1, "undone");
+    assert!(!failed(&tool(&w, &ada, &s, "redo", json!({})).await));
+
+    // Another session sees the restored design, and both snapshots (the one restored, and the design
+    // as it was before) are still there.
+    let s2 = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s2, "open_file", json!({"file": w.f.file})).await));
+    assert_eq!(named(&w, &ada, &s2, "Later").await, 0, "on the server");
+    let list = payload(&tool(&w, &ada, &s2, "snapshot_list", json!({})).await);
+    assert_eq!(list["snapshots"].as_array().unwrap().len(), 2, "{list}");
+    assert!(failed(&tool(&w, &ada, &s2, "snapshot_restore", json!({"id": "0123456789abcdef"})).await), "not this file's");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compare_reference_finds_what_changed_since_the_reference_was_taken() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let made = tool(
+        &w,
+        &ada,
+        &s,
+        "batch",
+        json!({"commands": [
+            {"command": "node.create", "as": "card", "params": {"type": "frame", "name": "Card", "x": 0, "y": 0, "width": 200, "height": 120, "props": {"fill": "#FFFFFF"}}},
+            {"command": "node.create", "as": "badge", "params": {"type": "rectangle", "name": "Badge", "parent": {"$ref": "card"}, "x": 20, "y": 20, "width": 80, "height": 40, "props": {"fill": "#1E40AF"}}},
+        ]}),
+    )
+    .await;
+    assert!(!failed(&made), "{made}");
+    let card = payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "Card"})).await)["layers"][0]["id"].as_u64().unwrap();
+    let badge = payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "Badge"})).await)["layers"][0]["id"].as_u64().unwrap();
+    let shot = payload(&tool(&w, &ada, &s, "run_command", json!({"command": "file.export", "params": {"ids": [card], "format": "png"}})).await);
+    let data = shot["data"].as_str().unwrap().to_string();
+
+    let same = payload(&tool(&w, &ada, &s, "compare_reference", json!({"id": card, "data": data})).await);
+    let recolour = json!({"command": "node.set", "params": {"ids": [badge], "props": {"fills": ["#DC2626"]}}});
+    assert!(!failed(&tool(&w, &ada, &s, "run_command", recolour).await));
+    let changed = payload(&tool(&w, &ada, &s, "compare_reference", json!({"id": card, "data": data})).await);
+    assert!(changed["changedPercent"].as_f64().unwrap() > same["changedPercent"].as_f64().unwrap(), "{same} / {changed}");
+    assert!(changed["differences"].as_array().unwrap().iter().any(|d| d["id"] == json!(badge)), "{changed}");
+    assert!(failed(&tool(&w, &ada, &s, "compare_reference", json!({"id": card})).await), "no picture");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_render_runs_in_the_background_while_the_agent_works_on() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let card = json!({"commands": [{"command": "node.create", "params": {"type": "rectangle", "name": "Card", "width": 300, "height": 200, "props": {"fill": "#1E40AF"}}}]});
+    assert!(!failed(&tool(&w, &ada, &s, "batch", card).await));
+
+    let started = tool(&w, &ada, &s, "render_start", json!({"kind": "screenshot", "args": {"maxSize": 4000}})).await;
+    assert!(!failed(&started), "{started}");
+    let job = payload(&started)["job"].as_str().unwrap().to_string();
+    let link =
+        payload(&tool(&w, &ada, &s, "render_start", json!({"kind": "export", "args": {"format": "pdf"}})).await)["job"].as_str().unwrap().to_string();
+    // The agent goes on meanwhile.
+    assert!(!failed(&tool(&w, &ada, &s, "find_nodes", json!({"name": "Card"})).await));
+
+    let shot = tool(&w, &ada, &s, "render_result", json!({"job": job, "wait": 25})).await;
+    let image = shot["result"]["content"].as_array().unwrap().iter().find(|c| c["type"] == "image").unwrap_or_else(|| panic!("{shot}")).clone();
+    use base64::Engine as _;
+    let png = image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(image["data"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(png.width().max(png.height()) <= 1400, "capped like screenshot");
+    let pdf = payload(&tool(&w, &ada, &s, "render_result", json!({"job": link, "wait": 25})).await);
+    assert!(pdf["url"].as_str().unwrap().contains("/x/"), "{pdf}");
+    assert!(failed(&tool(&w, &ada, &s, "render_result", json!({"job": "nope"})).await));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn measured_text_wraps_at_a_width() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    let family = figcraft_text::CRAFT_FONTS.first().expect("build the tests with CRAFT_FONTS_DIR").family;
+    let text = "Design files live on the portal and agents edit them live with everyone else";
+    let free = payload(&tool(&w, &ada, &s, "measure_text", json!({"text": text, "fontFamily": family, "fontSize": 16})).await);
+    let narrow = payload(&tool(&w, &ada, &s, "measure_text", json!({"text": text, "fontFamily": family, "fontSize": 16, "width": 120})).await);
+    assert_eq!(free["fontFound"], json!(true), "{free}");
+    assert!(narrow["lines"].as_f64().unwrap() > free["lines"].as_f64().unwrap(), "{free} / {narrow}");
+    assert!(narrow["height"].as_f64().unwrap() > free["height"].as_f64().unwrap());
+    assert!(free["width"].as_f64().unwrap() > 120.0);
+    let bigger = payload(&tool(&w, &ada, &s, "measure_text", json!({"text": text, "fontFamily": family, "fontSize": 32})).await);
+    assert!(bigger["width"].as_f64().unwrap() > free["width"].as_f64().unwrap());
+    let missing = payload(&tool(&w, &ada, &s, "measure_text", json!({"text": "x", "fontFamily": "No Such Family Here", "fontSize": 16})).await);
+    assert_eq!(missing["fontFound"], json!(false), "{missing}");
+}

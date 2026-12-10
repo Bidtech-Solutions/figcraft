@@ -24,6 +24,9 @@ use tokio::sync::oneshot;
 
 use crate::browse;
 use crate::roles::Role;
+
+mod history;
+mod render;
 use crate::web::App;
 
 /// MCP sessions per person, and in all.
@@ -375,7 +378,9 @@ export with {\"format\": \"jpg\", \"quality\": 80} is much smaller. Render one s
 create_upload, then upload to the link (`curl -T file <url>`, or the user opens it), then place_asset; pictures already \
 on the portal: list_assets and place_asset. SVG markup: place_svg. Base64 in image.place only for small icons. A \
 sandbox that blocks the network needs the portal's address allowed.
-- Handing over finished pictures or PDFs: export_link gives the person a download link (export sends the picture to you instead).";
+- Handing over finished pictures or PDFs: export_link gives the person a download link (export sends the picture to you instead).
+- Before a large change, snapshot_save; snapshot_restore puts the design back (snapshot_list shows them). find_nodes finds layers by name, type or text; compare_reference checks a frame against a screenshot or mock-up.
+- Large frames or long pages: render_start, keep working, then render_result (the connection never waits on the render). measure_text tells how large text sets with the server's fonts before you size a box for it.";
 
 /// The engine behind an agent, with only what [`allowed`] lets through.
 struct Guard {
@@ -440,6 +445,10 @@ struct Worker {
     cursor: VecDeque<(f64, f64, Option<String>)>,
     /// When the cursor last moved; it hides after [`CURSOR_REST`] without moving.
     cursor_moved: Option<Instant>,
+    /// Renders started with `render_start`, by job id.
+    renders: render::Jobs,
+    /// A session of its own for `measure_text`, outside the file.
+    measurer: Option<Session>,
 }
 
 /// Take `opId` off a tool's arguments: the engine's tools don't know it.
@@ -492,6 +501,8 @@ impl Worker {
             tag,
             cursor: VecDeque::new(),
             cursor_moved: None,
+            renders: render::Jobs::new(),
+            measurer: None,
         }
     }
 
@@ -518,6 +529,8 @@ impl Worker {
                     tools.iter_mut().for_each(adjust_tool);
                     tools.extend(portal_tools());
                     tools.extend(file_tools());
+                    tools.extend(history::tools());
+                    tools.extend(render::tools());
                 }
                 Some(r)
             }
@@ -568,7 +581,13 @@ impl Worker {
                 Err(e) => tool_error(id, e),
             };
         }
-        if !ALLOWED_TOOLS.contains(&name) && !FILE_TOOLS.contains(&name) {
+        if name == "measure_text" {
+            return match self.render_tool(name, &args) {
+                Ok(v) => json!({"jsonrpc": "2.0", "id": id, "result": v}),
+                Err(e) => tool_error(id, e),
+            };
+        }
+        if !ALLOWED_TOOLS.contains(&name) && !FILE_TOOLS.contains(&name) && !history::TOOLS.contains(&name) && !render::TOOLS.contains(&name) {
             return json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": format!("unknown tool `{name}`")}});
         }
         if name != "list_commands" {
@@ -586,8 +605,15 @@ impl Worker {
             let asked = args.get("maxSize").and_then(Value::as_f64).unwrap_or(SCREENSHOT_MAX);
             args["maxSize"] = json!(asked.min(SCREENSHOT_MAX));
         }
-        if FILE_TOOLS.contains(&name) {
-            let r = match self.file_tool(name, &args) {
+        if render::TOOLS.contains(&name) {
+            return match self.render_tool(name, &args) {
+                Ok(v) => json!({"jsonrpc": "2.0", "id": id, "result": v}),
+                Err(e) => tool_error(id, e),
+            };
+        }
+        if FILE_TOOLS.contains(&name) || history::TOOLS.contains(&name) {
+            let done = if FILE_TOOLS.contains(&name) { self.file_tool(name, &args) } else { self.history_tool(name, &args) };
+            let r = match done {
                 Ok(v) => tool_json(id, &v),
                 Err(e) => tool_error(id, e),
             };
@@ -612,7 +638,7 @@ impl Worker {
     /// After a tool ran: when it may have changed the design, wait for the server to confirm and
     /// say so in the answer, and point the agent's cursor at what it worked on.
     fn finish(&mut self, name: &str, args: &Value, mut r: Value) -> Value {
-        if READ_ONLY_TOOLS.contains(&name) {
+        if history::reads_only(name) {
             return r;
         }
         let saved = self.confirm();
@@ -768,21 +794,7 @@ impl Worker {
 
     /// `export_link`: render, keep the result for a day, and answer with the link to it.
     fn export_link(&mut self, args: &Value) -> Result<Value, String> {
-        let format = args.get("format").and_then(Value::as_str).unwrap_or("png").to_ascii_lowercase();
-        let (mime, ext) = match format.as_str() {
-            "png" => ("image/png", "png"),
-            "jpg" | "jpeg" => ("image/jpeg", "jpg"),
-            "webp" => ("image/webp", "webp"),
-            "svg" => ("image/svg+xml", "svg"),
-            "pdf" => ("application/pdf", "pdf"),
-            other => return Err(format!("`format` {other} isn't one of png, jpg, webp, svg, pdf")),
-        };
-        let mut p = json!({"format": ext});
-        for key in ["ids", "scale", "size", "quality"] {
-            if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
-                p[key] = v.clone();
-            }
-        }
+        let (p, mime, ext) = render::export_params(args)?;
         let file = self.file.clone().ok_or("Open a file first")?;
         let app = self.app.clone();
         let rendered = {
@@ -791,19 +803,7 @@ impl Worker {
             };
             self.exec("file.export", &p)?
         };
-        let data = rendered.get("data").and_then(Value::as_str).ok_or("the export returned nothing")?;
-        let data = data.split_once(',').map_or(data, |(_, b)| b);
-        use base64::Engine as _;
-        let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|e| format!("the export couldn't be read: {e}"))?;
-        let name = format!("{}.{ext}", app.db.file(&file)?.map(|f| f.name).unwrap_or_else(|| "Export".into()));
-        let token = crate::exports::keep(&app.db, app.blobs.as_ref(), self.user, &file, &name, mime, &bytes)?;
-        Ok(json!({
-            "url": format!("{}/x/{token}", app.cfg.public_url),
-            "name": name,
-            "bytes": bytes.len(),
-            "expiresInSeconds": crate::exports::EXPORT_SECS,
-            "who": "the person who connected you, signed in to the portal",
-        }))
+        render::keep_export(&app, self.user, &file, &rendered, mime, ext)
     }
 
     /// Place a kept picture: SVG as vector layers, anything else as a layer filled with it.

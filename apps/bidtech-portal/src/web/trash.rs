@@ -109,6 +109,7 @@ fn delete_file(a: &super::App, id: &str) -> Result<(), String> {
     a.hub.remove(id)?;
     a.db.delete_file(id)?;
     a.thumbs.forget(id);
+    crate::checkpoints::forget_file(&a.db, a.blobs.as_ref(), id)?;
     Ok(())
 }
 

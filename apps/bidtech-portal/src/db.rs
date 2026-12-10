@@ -209,6 +209,19 @@ ALTER TABLE fonts ADD COLUMN weight_min INTEGER NOT NULL DEFAULT 400;
 ALTER TABLE fonts ADD COLUMN weight_max INTEGER NOT NULL DEFAULT 400;
 ALTER TABLE fonts ADD COLUMN italic INTEGER NOT NULL DEFAULT 0;
 ",
+    // 7: snapshots of a file an agent saved (`snapshot_save`), to go back to; the design is the
+    // blob `snapshots/<id>` (a .figcraft file). The live session keeps no history of its own.
+    r"
+CREATE TABLE snapshots (
+    id TEXT PRIMARY KEY,
+    file_id TEXT NOT NULL,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    label TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    created INTEGER NOT NULL
+);
+CREATE INDEX snapshots_file ON snapshots(file_id, created);
+",
 ];
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -366,6 +379,23 @@ pub struct FontRow {
     pub weight_max: i64,
     pub italic: bool,
 }
+
+/// A snapshot of a file ([`crate::snapshots`]); the design is the blob `snapshots/<id>`.
+#[derive(Clone, Debug)]
+pub struct SnapshotRow {
+    pub id: String,
+    pub file: String,
+    pub user: Option<i64>,
+    pub label: String,
+    pub bytes: i64,
+    pub created: i64,
+}
+
+fn snapshot_row(r: &Row<'_>) -> rusqlite::Result<SnapshotRow> {
+    Ok(SnapshotRow { id: r.get(0)?, file: r.get(1)?, user: r.get(2)?, label: r.get(3)?, bytes: r.get(4)?, created: r.get(5)? })
+}
+
+const SNAPSHOT_COLS: &str = "id, file_id, user_id, label, bytes, created";
 
 const FONT_COLS: &str = "id, family, style, file_name, sha256, bytes, added_by, created, weight_min, weight_max, italic";
 
@@ -952,6 +982,31 @@ impl Db {
 
     pub fn delete_font(&self, id: &str) -> Result<()> {
         self.c().execute("DELETE FROM fonts WHERE id = ?1", [id]).map_err(sql).map(|_| ())
+    }
+
+    pub fn add_snapshot(&self, r: &SnapshotRow) -> Result<()> {
+        self.c()
+            .execute(
+                &format!("INSERT INTO snapshots ({SNAPSHOT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"),
+                params![r.id, r.file, r.user, r.label, r.bytes, r.created],
+            )
+            .map_err(sql)
+            .map(|_| ())
+    }
+
+    /// File `file`'s snapshots, oldest first.
+    pub fn snapshots(&self, file: &str) -> Result<Vec<SnapshotRow>> {
+        let c = self.c();
+        let mut st = c.prepare(&format!("SELECT {SNAPSHOT_COLS} FROM snapshots WHERE file_id = ?1 ORDER BY created, rowid")).map_err(sql)?;
+        st.query_map([file], snapshot_row).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    pub fn snapshot(&self, id: &str) -> Result<Option<SnapshotRow>> {
+        self.c().query_row(&format!("SELECT {SNAPSHOT_COLS} FROM snapshots WHERE id = ?1"), [id], snapshot_row).optional().map_err(sql)
+    }
+
+    pub fn delete_snapshot(&self, id: &str) -> Result<()> {
+        self.c().execute("DELETE FROM snapshots WHERE id = ?1", [id]).map_err(sql).map(|_| ())
     }
 
     pub fn add_export(&self, hash: &str, e: &ExportRow) -> Result<()> {

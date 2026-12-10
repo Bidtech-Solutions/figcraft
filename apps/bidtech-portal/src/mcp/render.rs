@@ -1,0 +1,275 @@
+//! Renders that take long, off the agent's own thread (`render_start`, `render_result`): a copy of
+//! the design goes to a thread of its own with an engine session of its own, so the agent keeps
+//! working (and the connection never waits on a large render), and it asks for the picture later.
+//! And `measure_text`: text measured in a spare session nobody sees.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use figcraft_engine::Session;
+use figcraft_engine::file_access::Roots;
+use figcraft_mcp::{Headless, Server, ToolResult};
+use serde_json::{Value, json};
+
+use super::{Guard, SCREENSHOT_MAX, Worker, annotations};
+use crate::web::App;
+
+/// Renders running at once per session.
+const RUNNING: usize = 4;
+/// A finished render's result is kept this long.
+const KEPT: Duration = Duration::from_secs(10 * 60);
+/// The longest `render_result` waits.
+const MAX_WAIT: f64 = 25.0;
+/// The longest text `measure_text` takes.
+const MAX_TEXT: usize = 20_000;
+
+/// A render on its thread, and its answer once it has one (an MCP tool result).
+pub(super) struct Job {
+    kind: &'static str,
+    started: Instant,
+    answer: mpsc::Receiver<Value>,
+    done: Option<(Value, Instant)>,
+}
+
+pub(super) type Jobs = HashMap<String, Job>;
+
+pub(super) const TOOLS: &[&str] = &["render_start", "render_result", "measure_text"];
+
+pub(super) fn tools() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "render_start",
+            "title": "Start a render",
+            "description": "Render in the background, for large frames or long pages that would take long as a screenshot or export: returns a `job` at once; ask render_result for the picture. The render shows the design as it was when you started it. `kind` screenshot takes screenshot's arguments (maxSize at most 1400); export takes export's (ids, format, scale, size, quality); with `link: true` an export is kept on the portal and you get a download link for the person instead (SVG and PDF always so).",
+            "inputSchema": {"type": "object", "properties": {
+                "kind": {"type": "string", "enum": ["screenshot", "export"]},
+                "args": {"type": "object", "description": "the arguments screenshot or export takes"},
+                "link": {"type": "boolean", "description": "export: keep it for the person and return a link"},
+            }, "required": ["kind"], "additionalProperties": false},
+            "annotations": annotations("Start a render", true, false),
+        }),
+        json!({
+            "name": "render_result",
+            "title": "Get a render",
+            "description": "The result of render_start's `job`: the picture (or link) once it is done, else {state: \"running\"}. Waits up to `wait` seconds (default 20, at most 25) for it. Results are kept 10 minutes.",
+            "inputSchema": {"type": "object", "properties": {
+                "job": {"type": "string"},
+                "wait": {"type": "number"},
+            }, "required": ["job"], "additionalProperties": false},
+            "annotations": annotations("Get a render", true, true),
+        }),
+        json!({
+            "name": "measure_text",
+            "title": "Measure text",
+            "description": "How large text sets with the portal's fonts, without adding it to the file: {width, height, lines, lineHeight, fontFound}. Give `width` to wrap it at that width (the height and lines then grow); without it the text is one line per paragraph. fontFound false: the family isn't on the server and another font stood in.",
+            "inputSchema": {"type": "object", "properties": {
+                "text": {"type": "string"},
+                "fontFamily": {"type": "string"},
+                "fontSize": {"type": "number"},
+                "fontWeight": {"type": "number"},
+                "fontStyle": {"type": "string", "description": "a style name, e.g. Italic, Bold Italic"},
+                "lineHeight": {"description": "auto, pixels, or a percentage such as \"150%\""},
+                "letterSpacing": {"description": "pixels, or a percentage such as \"2%\""},
+                "width": {"type": "number", "description": "wrap at this width"},
+            }, "required": ["text", "fontFamily", "fontSize"], "additionalProperties": false},
+            "annotations": annotations("Measure text", true, true),
+        }),
+    ]
+}
+
+/// What `export` and `export_link` render with: the engine's `file.export` parameters, the
+/// result's MIME type and file extension.
+pub(super) fn export_params(args: &Value) -> Result<(Value, &'static str, &'static str), String> {
+    let format = args.get("format").and_then(Value::as_str).unwrap_or("png").to_ascii_lowercase();
+    let (mime, ext) = match format.as_str() {
+        "png" => ("image/png", "png"),
+        "jpg" | "jpeg" => ("image/jpeg", "jpg"),
+        "webp" => ("image/webp", "webp"),
+        "svg" => ("image/svg+xml", "svg"),
+        "pdf" => ("application/pdf", "pdf"),
+        other => return Err(format!("`format` {other} isn't one of png, jpg, webp, svg, pdf")),
+    };
+    let mut p = json!({"format": ext});
+    for key in ["ids", "scale", "size", "quality"] {
+        if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
+            p[key] = v.clone();
+        }
+    }
+    Ok((p, mime, ext))
+}
+
+/// Keep what `file.export` returned for the person who connected the agent; the link's details.
+pub(super) fn keep_export(app: &App, user: i64, file: &str, rendered: &Value, mime: &str, ext: &str) -> Result<Value, String> {
+    use base64::Engine as _;
+    let data = rendered.get("data").and_then(Value::as_str).ok_or("the export returned nothing")?;
+    let data = data.split_once(',').map_or(data, |(_, b)| b);
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|e| format!("the export couldn't be read: {e}"))?;
+    let name = format!("{}.{ext}", app.db.file(file)?.map(|f| f.name).unwrap_or_else(|| "Export".into()));
+    let token = crate::exports::keep(&app.db, app.blobs.as_ref(), user, file, &name, mime, &bytes)?;
+    Ok(json!({
+        "url": format!("{}/x/{token}", app.cfg.public_url),
+        "name": name,
+        "bytes": bytes.len(),
+        "expiresInSeconds": crate::exports::EXPORT_SECS,
+        "who": "the person who connected you, signed in to the portal",
+    }))
+}
+
+/// What a render thread does: the render, as an MCP tool result.
+enum Work {
+    /// An MCP tool (screenshot, export) and its arguments.
+    Tool(&'static str, Value),
+    /// `file.export` kept behind a link.
+    Link { params: Value, mime: &'static str, ext: &'static str, user: i64, file: String },
+}
+
+fn run(app: &App, doc: figcraft_engine::doc::Document, page: figcraft_engine::doc::NodeId, work: Work) -> Value {
+    let mut session = Session::with_document(doc);
+    if let Ok(ds) = session.ds_mut()
+        && ds.doc.node(page).is_some()
+    {
+        ds.page = page;
+    }
+    let Some(_turn) = app.mcp.render_turn() else {
+        return ToolResult::error("The server is busy rendering for other people: start the render again in a minute.").to_value();
+    };
+    match work {
+        Work::Tool(name, args) => {
+            let headless = Rc::new(RefCell::new(Headless::with_session(session)));
+            let mut server = Server::new(Box::new(Guard { inner: headless })).with_roots(Some(Roots::none()));
+            let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+            server
+                .handle(msg)
+                .and_then(|mut r| r.get_mut("result").map(Value::take))
+                .unwrap_or_else(|| ToolResult::error("the render returned nothing").to_value())
+        }
+        Work::Link { params, mime, ext, user, file } => {
+            let done = session.execute("file.export", &params).map_err(|e| e.to_string()).and_then(|r| keep_export(app, user, &file, &r, mime, ext));
+            match done {
+                Ok(v) => ToolResult::json(&v).to_value(),
+                Err(e) => ToolResult::error(e).to_value(),
+            }
+        }
+    }
+}
+
+impl Worker {
+    /// The render tools' answers: an MCP tool result.
+    pub(super) fn render_tool(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        self.renders.retain(|_, j| j.done.as_ref().is_none_or(|(_, at)| at.elapsed() < KEPT));
+        match name {
+            "render_start" => self.render_start(args).map(|v| ToolResult::json(&v).to_value()),
+            "render_result" => self.render_result(args),
+            "measure_text" => self.measure_text(args).map(|v| ToolResult::json(&v).to_value()),
+            other => Err(format!("unknown tool `{other}`")),
+        }
+    }
+
+    fn render_start(&mut self, args: &Value) -> Result<Value, String> {
+        let running = self.renders.values().filter(|j| j.done.is_none()).count();
+        if running >= RUNNING {
+            return Err(format!("{RUNNING} renders are running already: collect them with render_result first"));
+        }
+        let given = args.get("args").cloned().filter(|a| !a.is_null()).unwrap_or(json!({}));
+        if !given.is_object() {
+            return Err("`args` must be an object".into());
+        }
+        let link = args.get("link").and_then(Value::as_bool) == Some(true);
+        let (kind, work) = match args.get("kind").and_then(Value::as_str) {
+            Some("screenshot") => {
+                let mut a = given;
+                let asked = a.get("maxSize").and_then(Value::as_f64).unwrap_or(SCREENSHOT_MAX);
+                a["maxSize"] = json!(asked.min(SCREENSHOT_MAX));
+                ("screenshot", Work::Tool("screenshot", a))
+            }
+            Some("export") => {
+                let (params, mime, ext) = export_params(&given)?;
+                if link || matches!(ext, "svg" | "pdf") {
+                    let file = self.file.clone().ok_or("Open a file first")?;
+                    ("export", Work::Link { params, mime, ext, user: self.user, file })
+                } else {
+                    ("export", Work::Tool("export", given))
+                }
+            }
+            _ => return Err("`kind` must be screenshot or export".into()),
+        };
+        let (doc, page) = {
+            let h = self.headless.borrow();
+            let ds = h.session.ds().map_err(|e| e.to_string())?;
+            (ds.doc.as_ref().clone(), ds.page)
+        };
+        let id = crate::assets::new_id()?;
+        let (tx, rx) = mpsc::channel();
+        let app: Arc<App> = self.app.clone();
+        std::thread::Builder::new()
+            .name(format!("render-{id}"))
+            .spawn(move || {
+                let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&app, doc, page, work)))
+                    .unwrap_or_else(|_| ToolResult::error("the render failed").to_value());
+                let _ = tx.send(answer);
+            })
+            .map_err(|e| format!("couldn't start the render: {e}"))?;
+        self.renders.insert(id.clone(), Job { kind, started: Instant::now(), answer: rx, done: None });
+        Ok(json!({"job": id, "kind": kind, "state": "running", "next": "render_result with this job"}))
+    }
+
+    fn render_result(&mut self, args: &Value) -> Result<Value, String> {
+        let id = args.get("job").and_then(Value::as_str).ok_or("`job` must be a job from render_start")?;
+        let wait = Duration::from_secs_f64(args.get("wait").and_then(Value::as_f64).unwrap_or(20.0).clamp(0.0, MAX_WAIT));
+        let job = self.renders.get_mut(id).ok_or("no such render job (results are kept 10 minutes)")?;
+        if job.done.is_none() {
+            match job.answer.recv_timeout(wait) {
+                Ok(v) => job.done = Some((v, Instant::now())),
+                Err(RecvTimeoutError::Timeout) => {
+                    return Ok(ToolResult::json(
+                        &json!({"job": id, "kind": job.kind, "state": "running", "seconds": job.started.elapsed().as_secs()}),
+                    )
+                    .to_value());
+                }
+                Err(RecvTimeoutError::Disconnected) => job.done = Some((ToolResult::error("the render stopped").to_value(), Instant::now())),
+            }
+        }
+        Ok(job.done.as_ref().map(|(v, _)| v.clone()).unwrap_or(Value::Null))
+    }
+
+    fn measure_text(&mut self, args: &Value) -> Result<Value, String> {
+        let text = args.get("text").and_then(Value::as_str).ok_or("`text` must be the text to measure")?;
+        if text.chars().count() > MAX_TEXT {
+            return Err(format!("`text` is longer than {MAX_TEXT} characters"));
+        }
+        let family = args.get("fontFamily").and_then(Value::as_str).ok_or("`fontFamily` must be a font family name")?;
+        let size = args.get("fontSize").and_then(Value::as_f64).filter(|s| *s > 0.0 && *s <= 2000.0).ok_or("`fontSize` must be a size in pixels")?;
+        let width = args.get("width").and_then(Value::as_f64).filter(|w| *w > 0.0);
+        let mut props = json!({"fontFamily": family, "fontSize": size, "textAutoResize": if width.is_some() { "height" } else { "widthAndHeight" }});
+        for key in ["fontWeight", "fontStyle", "lineHeight", "letterSpacing"] {
+            if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
+                props[key] = v.clone();
+            }
+        }
+        let session = self.measurer.get_or_insert_with(Session::new);
+        let mut size_of = |t: &str| -> Result<(f64, f64), String> {
+            let mut p = json!({"type": "text", "text": t, "x": 0, "y": 0, "props": props});
+            if let Some(w) = width {
+                p["width"] = json!(w);
+            }
+            let made = session.execute("node.create", &p).map_err(|e| e.to_string())?;
+            let id = made.get("id").and_then(Value::as_u64).ok_or("no text layer")?;
+            let b = session.doc().ok().and_then(|d| d.world_bounds(figcraft_engine::doc::NodeId(id)));
+            let _ = session.execute("node.delete", &json!({"ids": [id]}));
+            let b = b.ok_or("the text has no size")?;
+            Ok((b.width(), b.height()))
+        };
+        let (w, h) = size_of(text)?;
+        let (_, line) = size_of("Hg")?;
+        let found = session
+            .execute("text.fonts", &json!({"family": family}))
+            .ok()
+            .is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()) && !v.is_null());
+        let lines = if line > 0.0 { (h / line).round().max(1.0) } else { 1.0 };
+        Ok(json!({"width": w, "height": h, "lines": lines, "lineHeight": line, "fontFound": found}))
+    }
+}
