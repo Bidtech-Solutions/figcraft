@@ -1,7 +1,7 @@
 // An agent connecting over MCP as Claude does, through the local Traefik: discovery, registration,
 // sign-in and consent in the browser, PKCE, tokens and refresh; then its edits reach a person's open
 // editor live, and disconnecting it on the Connected apps page stops it.
-import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { test, expect, type APIRequestContext, type APIResponse, type Page } from "@playwright/test";
 import * as crypto from "node:crypto";
 import { ADMIN, run, signIn, peers, openEditor, docText, newDesign } from "./helpers";
 
@@ -18,11 +18,20 @@ async function rpc(request: APIRequestContext, token: string, session: string | 
   return request.post("/mcp", { headers, data: body });
 }
 
+/** A JSON-RPC answer: plain JSON, or the one server-sent event a tool call is answered with. */
+async function answer(r: APIResponse): Promise<any> {
+  const text = await r.text();
+  if (!(r.headers()["content-type"] ?? "").startsWith("text/event-stream")) return JSON.parse(text);
+  const data = text.split(/\r?\n/).find((l) => l.startsWith("data:"));
+  expect(data, text).toBeTruthy();
+  return JSON.parse(data!.slice(5));
+}
+
 /** Call `name` with `args` and return its result, failing the test on a tool error. */
 async function tool(request: APIRequestContext, token: string, session: string, name: string, args: object): Promise<any> {
   const r = await rpc(request, token, session, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } });
   expect(r.status()).toBe(200);
-  const body = await r.json();
+  const body = await answer(r);
   expect(body.result?.isError, JSON.stringify(body)).toBeFalsy();
   const text = body.result.content[0].text;
   try {
@@ -137,7 +146,7 @@ test("an agent connects with OAuth, edits a file live, and stops when disconnect
     method: "tools/call",
     params: { name: "batch", arguments: { commands: [{ command: "collab.leave", params: {} }] } },
   });
-  expect((await refused.json()).result.isError).toBe(true);
+  expect((await answer(refused)).result.isError).toBe(true);
 
   // A web page as layers: the agent's own browser takes the snapshot with the portal's script, and
   // the portal builds it in the file, where the open editor shows it.
