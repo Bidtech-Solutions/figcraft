@@ -605,3 +605,65 @@ async fn measured_text_wraps_at_a_width() {
     let missing = payload(&tool(&w, &ada, &s, "measure_text", json!({"text": "x", "fontFamily": "No Such Family Here", "fontSize": 16})).await);
     assert_eq!(missing["fontFound"], json!(false), "{missing}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_snapshot_becomes_frames_text_and_pictures_in_one_undo_step() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    let script = payload(&tool(&w, &ada, &s, "dom_snapshot_script", json!({})).await);
+    assert!(script["script"].as_str().unwrap().contains("getComputedStyle"));
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+
+    let photo = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png(64, 32)));
+    let family = figcraft_text::CRAFT_FONTS.first().unwrap().family;
+    let text = |t: &str, x: f64, y: f64, w: f64, size: f64| {
+        json!({"tag": "#text", "text": t, "box": {"x": x, "y": y, "w": w, "h": size * 1.2},
+               "style": {"family": format!("\"Brand Sans\", {family}, sans-serif"), "size": size, "weight": 700, "style": "normal", "lineHeight": "normal", "letterSpacing": "normal", "align": "left", "transform": "none", "decoration": "none", "color": "rgb(255, 255, 255)"}})
+    };
+    let plain = json!({"background": "rgba(0, 0, 0, 0)", "backgroundImage": "none", "opacity": 1, "radius": [0, 0, 0, 0], "border": {"width": 0, "color": "rgb(0, 0, 0)"}, "shadow": "none", "overflow": "visible", "objectFit": "fill"});
+    let mut header = plain.clone();
+    header["background"] = json!("rgb(30, 64, 175)");
+    header["radius"] = json!([8, 8, 8, 8]);
+    header["shadow"] = json!("rgba(0, 0, 0, 0.1) 0px 4px 6px -1px");
+    let snapshot = json!({
+        "version": 1, "url": "https://example.com/", "title": "Example", "viewport": {"width": 800, "height": 600}, "page": {"width": 800, "height": 600},
+        "root": {"tag": "body", "name": "body", "box": {"x": 0, "y": 0, "w": 800, "h": 600}, "style": plain, "children": [
+            {"tag": "header", "name": "header.top", "box": {"x": 20, "y": 30, "w": 760, "h": 80}, "style": header, "children": [text("Hello there", 40.0, 50.0, 200.0, 24.0)]},
+            // Nothing of its own to draw: its one child goes straight into the page.
+            {"tag": "div", "name": "div.wrap", "box": {"x": 20, "y": 140, "w": 760, "h": 100}, "style": plain, "children": [
+                {"tag": "img", "name": "img.photo", "box": {"x": 20, "y": 140, "w": 128, "h": 64}, "style": plain, "img": photo, "children": []},
+            ]},
+        ]},
+    });
+    let r = tool(&w, &ada, &s, "import_dom", json!({"snapshot": snapshot.to_string(), "x": 1000, "y": 0})).await;
+    assert!(!failed(&r), "{r}");
+    let done = payload(&r);
+    assert_eq!(done["pictures"]["placed"], json!(1), "{done}");
+
+    let one = |found: Value| found["layers"][0].clone();
+    let header = one(payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "header.top"})).await));
+    assert_eq!(header["bounds"], json!({"x": 1020.0, "y": 30.0, "width": 760.0, "height": 80.0}), "{header}");
+    let title = one(payload(&tool(&w, &ada, &s, "find_nodes", json!({"text": "Hello there"})).await));
+    assert_eq!(title["type"], "TEXT");
+    let (tb, hb) = (&title["bounds"], &header["bounds"]);
+    assert!(
+        tb["x"].as_f64().unwrap() > hb["x"].as_f64().unwrap() && tb["y"].as_f64().unwrap() > hb["y"].as_f64().unwrap(),
+        "inside the header: {title}"
+    );
+    let got = payload(&tool(&w, &ada, &s, "get_node", json!({"id": title["id"], "fields": ["fontFamily", "fontSize"]})).await);
+    assert!(got.to_string().contains(family), "the family the server has: {got}");
+    assert_eq!(
+        payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "div.wrap"})).await)["total"],
+        json!(0),
+        "a box that draws nothing isn't a layer"
+    );
+    let photo = one(payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "img.photo"})).await));
+    assert_eq!(photo["bounds"]["width"], json!(128.0));
+
+    // One undo step takes it all away.
+    assert!(!failed(&tool(&w, &ada, &s, "undo", json!({})).await));
+    assert_eq!(payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "Example"})).await)["total"], json!(0));
+    // A page address alone can't be imported.
+    assert!(failed(&tool(&w, &ada, &s, "import_dom", json!({"snapshot": "https://example.com/"})).await));
+}

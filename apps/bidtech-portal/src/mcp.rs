@@ -25,6 +25,7 @@ use tokio::sync::oneshot;
 use crate::browse;
 use crate::roles::Role;
 
+mod dom;
 mod history;
 mod render;
 use crate::web::App;
@@ -380,7 +381,8 @@ on the portal: list_assets and place_asset. SVG markup: place_svg. Base64 in ima
 sandbox that blocks the network needs the portal's address allowed.
 - Handing over finished pictures or PDFs: export_link gives the person a download link (export sends the picture to you instead).
 - Before a large change, snapshot_save; snapshot_restore puts the design back (snapshot_list shows them). find_nodes finds layers by name, type or text; compare_reference checks a frame against a screenshot or mock-up.
-- Large frames or long pages: render_start, keep working, then render_result (the connection never waits on the render). measure_text tells how large text sets with the server's fonts before you size a box for it.";
+- Large frames or long pages: render_start, keep working, then render_result (the connection never waits on the render). measure_text tells how large text sets with the server's fonts before you size a box for it.
+- A web page as a design: run dom_snapshot_script's script in a browser you control, then import_dom with what it returns (the server can't load pages itself).";
 
 /// The engine behind an agent, with only what [`allowed`] lets through.
 struct Guard {
@@ -531,6 +533,7 @@ impl Worker {
                     tools.extend(file_tools());
                     tools.extend(history::tools());
                     tools.extend(render::tools());
+                    tools.extend(dom::tools());
                 }
                 Some(r)
             }
@@ -581,13 +584,24 @@ impl Worker {
                 Err(e) => tool_error(id, e),
             };
         }
+        if name == "dom_snapshot_script" {
+            return match self.dom_tool(name, &args) {
+                Ok(v) => tool_json(id, &v),
+                Err(e) => tool_error(id, e),
+            };
+        }
         if name == "measure_text" {
             return match self.render_tool(name, &args) {
                 Ok(v) => json!({"jsonrpc": "2.0", "id": id, "result": v}),
                 Err(e) => tool_error(id, e),
             };
         }
-        if !ALLOWED_TOOLS.contains(&name) && !FILE_TOOLS.contains(&name) && !history::TOOLS.contains(&name) && !render::TOOLS.contains(&name) {
+        if !ALLOWED_TOOLS.contains(&name)
+            && !FILE_TOOLS.contains(&name)
+            && !history::TOOLS.contains(&name)
+            && !render::TOOLS.contains(&name)
+            && !dom::TOOLS.contains(&name)
+        {
             return json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": format!("unknown tool `{name}`")}});
         }
         if name != "list_commands" {
@@ -611,8 +625,14 @@ impl Worker {
                 Err(e) => tool_error(id, e),
             };
         }
-        if FILE_TOOLS.contains(&name) || history::TOOLS.contains(&name) {
-            let done = if FILE_TOOLS.contains(&name) { self.file_tool(name, &args) } else { self.history_tool(name, &args) };
+        if FILE_TOOLS.contains(&name) || history::TOOLS.contains(&name) || dom::TOOLS.contains(&name) {
+            let done = if FILE_TOOLS.contains(&name) {
+                self.file_tool(name, &args)
+            } else if dom::TOOLS.contains(&name) {
+                self.dom_tool(name, &args)
+            } else {
+                self.history_tool(name, &args)
+            };
             let r = match done {
                 Ok(v) => tool_json(id, &v),
                 Err(e) => tool_error(id, e),

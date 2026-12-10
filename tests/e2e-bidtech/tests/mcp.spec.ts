@@ -139,6 +139,29 @@ test("an agent connects with OAuth, edits a file live, and stops when disconnect
   });
   expect((await refused.json()).result.isError).toBe(true);
 
+  // A web page as layers: the agent's own browser takes the snapshot with the portal's script, and
+  // the portal builds it in the file, where the open editor shows it.
+  const { script } = await tool(request, token, session, "dom_snapshot_script", {});
+  const site = await page.context().newPage();
+  await site.setViewportSize({ width: 800, height: 600 });
+  await site.setContent(
+    `<body style="margin:0;font-family:sans-serif"><header style="background:#1e40af;color:#fff;padding:24px;margin:16px;border-radius:12px;box-shadow:0 4px 6px rgba(0,0,0,.1)">` +
+      `<h1 style="margin:0;font-size:32px">Imported ${run}</h1></header><p style="margin:16px">A paragraph under it</p></body>`,
+  );
+  const snapshot = await site.evaluate(script);
+  await site.close();
+  const imported = await tool(request, token, session, "import_dom", { snapshot, x: 400, y: 0 });
+  expect(imported.layers).toBeGreaterThanOrEqual(3);
+  expect(imported.width).toBeGreaterThanOrEqual(800);
+  await expect.poll(async () => docText(editor)).toContain(`Imported ${run}`);
+  const header = await tool(request, token, session, "find_nodes", { name: "header" });
+  const heading = await tool(request, token, session, "find_nodes", { text: `Imported ${run}` });
+  const [hb, tb] = [header.layers[0].bounds, heading.layers[0].bounds];
+  // The heading sits inside the header, as on the page.
+  expect(tb.x).toBeGreaterThan(hb.x);
+  expect(tb.y).toBeGreaterThan(hb.y);
+  expect(tb.x + tb.width).toBeLessThan(hb.x + hb.width);
+
   // Disconnecting the app: the agent leaves the file and its token stops working.
   await page.goto("/account/apps");
   await page.getByRole("button", { name: `Disconnect ${AGENT}` }).click();
