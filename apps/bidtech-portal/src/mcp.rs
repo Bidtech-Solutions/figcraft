@@ -75,6 +75,21 @@ const READ_ONLY_TOOLS: &[&str] = &[
 const CURSOR_STOPS: usize = 12;
 /// The cursor hides after resting this long.
 const CURSOR_REST: Duration = Duration::from_secs(10);
+/// How many steps the cursor takes from one stop to the next, and how far apart in time.
+const GLIDE_STEPS: usize = 4;
+const GLIDE_TICK: Duration = Duration::from_millis(50);
+
+/// The points from `from` to `to` in `steps` steps, the last at `to`, easing in and out so the
+/// cursor speeds up and slows down as a hand does.
+fn glide(from: (f64, f64), to: (f64, f64), steps: usize) -> Vec<(f64, f64)> {
+    (1..=steps.max(1))
+        .map(|k| {
+            let t = k as f64 / steps.max(1) as f64;
+            let e = t * t * (3.0 - 2.0 * t);
+            (from.0 + (to.0 - from.0) * e, from.1 + (to.1 - from.1) * e)
+        })
+        .collect()
+}
 /// The portal's tools that act on the open file.
 const FILE_TOOLS: &[&str] = &["place_svg", "place_icon", "place_asset", "place_image_url", "export_link"];
 /// The largest SVG `place_svg` takes.
@@ -500,6 +515,10 @@ struct Worker {
     cursor: VecDeque<(f64, f64, Option<String>)>,
     /// When the cursor last moved; it hides after [`CURSOR_REST`] without moving.
     cursor_moved: Option<Instant>,
+    /// Where the cursor is shown now, if it is.
+    cursor_at: Option<(f64, f64)>,
+    /// The points left on its way to the next stop, one per [`GLIDE_TICK`].
+    glide: VecDeque<(f64, f64)>,
     /// Renders started with `render_start`, by job id.
     renders: render::Jobs,
     /// A session of its own for `measure_text`, outside the file.
@@ -583,6 +602,8 @@ impl Worker {
             tag,
             cursor: VecDeque::new(),
             cursor_moved: None,
+            cursor_at: None,
+            glide: VecDeque::new(),
             renders: render::Jobs::new(),
             measurer: None,
             rejoined: false,
@@ -952,10 +973,29 @@ impl Worker {
         if self.file.is_none() || !self.live() {
             return;
         }
-        if let Some((x, y, label)) = self.cursor.pop_front() {
+        // On its way to a stop: the next point of the glide.
+        if let Some((x, y)) = self.glide.pop_front() {
             let _ = self.exec("collab.cursor", &json!({"x": x, "y": y}));
+            self.cursor_at = Some((x, y));
+            self.cursor_moved = Some(Instant::now());
+        } else if let Some((x, y, label)) = self.cursor.pop_front() {
             if let Some(t) = label {
                 let _ = self.exec("collab.cursorChat", &json!({"text": t}));
+            }
+            match self.cursor_at {
+                // From where it is, in a few steps (people see it move, not jump).
+                Some(from) => {
+                    self.glide.extend(glide(from, (x, y), GLIDE_STEPS));
+                    if let Some((gx, gy)) = self.glide.pop_front() {
+                        let _ = self.exec("collab.cursor", &json!({"x": gx, "y": gy}));
+                        self.cursor_at = Some((gx, gy));
+                    }
+                }
+                // Coming into view: straight there.
+                None => {
+                    let _ = self.exec("collab.cursor", &json!({"x": x, "y": y}));
+                    self.cursor_at = Some((x, y));
+                }
             }
             self.cursor_moved = Some(Instant::now());
         } else if self.cursor_moved.is_some_and(|t| t.elapsed() > CURSOR_REST) {
@@ -963,7 +1003,14 @@ impl Worker {
         }
     }
 
+    /// Whether the cursor is on its way somewhere (the worker then wakes more often).
+    fn cursor_moving(&self) -> bool {
+        !self.glide.is_empty() || !self.cursor.is_empty()
+    }
+
     fn hide_cursor(&mut self) {
+        self.glide.clear();
+        self.cursor_at = None;
         if self.cursor_moved.take().is_some() {
             let _ = self.exec("collab.cursorChat", &json!({"text": ""}));
             let _ = self.exec("collab.cursor", &json!({}));
@@ -1173,6 +1220,8 @@ impl Worker {
     fn recover(&mut self) {
         self.file = None;
         self.cursor.clear();
+        self.glide.clear();
+        self.cursor_at = None;
         self.cursor_moved = None;
         self.measurer = None;
         let fresh = Headless::with_session(Session::new());
@@ -1275,7 +1324,8 @@ impl Sessions {
             let mut w = Worker::new(a.clone(), user, grant, &sid);
             let mut last = Instant::now();
             loop {
-                match rx.recv_timeout(Duration::from_millis(200)) {
+                let tick = if w.cursor_moving() { GLIDE_TICK } else { Duration::from_millis(200) };
+                match rx.recv_timeout(tick) {
                     Ok(Job::Message(m, reply)) => {
                         last = Instant::now();
                         // The client gave up waiting (its connection closed) before this request's
@@ -1374,8 +1424,18 @@ impl Sessions {
 
 #[cfg(test)]
 mod tests {
-    use super::{allowed, names_open_file, take_op_id, touched};
+    use super::{allowed, glide, names_open_file, take_op_id, touched};
     use serde_json::json;
+
+    #[test]
+    fn the_cursor_glides_to_a_stop_rather_than_jumping() {
+        let way = glide((0.0, 100.0), (400.0, 300.0), 4);
+        assert_eq!(way.last().copied(), Some((400.0, 300.0)), "it ends at the stop");
+        assert!(way.windows(2).all(|p| p[1].0 > p[0].0 && p[1].1 > p[0].1), "always onward: {way:?}");
+        assert!(way[..3].iter().all(|p| p.0 > 0.0 && p.0 < 400.0), "the steps before are on the way: {way:?}");
+        // Slow at the ends, fast in the middle.
+        assert!(way[1].0 - way[0].0 > way[0].0 && way[1].0 - way[0].0 > way[3].0 - way[2].0, "{way:?}");
+    }
 
     #[test]
     fn the_cursor_visits_made_layers_top_level_first_then_named_ones() {
