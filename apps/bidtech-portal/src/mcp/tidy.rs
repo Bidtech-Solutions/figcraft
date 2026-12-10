@@ -2,7 +2,8 @@
 //! person can work with, in one undo step: sibling frames that repeat (the same layers, sizes and
 //! looks; only their text and pictures differ) become one main component and instances of it, each
 //! keeping its own text and pictures, and frames get auto layout from the gaps between their layers
-//! (`layout.suggest`), from the inside out.
+//! (`layout.suggest`), from the inside out: a grid where they stand in rows and columns. Spacing
+//! can be rounded to a scale (4, 8) after, as a second undo step.
 
 use std::collections::BTreeMap;
 
@@ -22,13 +23,14 @@ pub(super) fn tools() -> Vec<Value> {
     vec![json!({
         "name": "tidy_structure",
         "title": "Tidy structure",
-        "description": "Give a frame of the open file a structure people can work with, in one undo step: sibling frames that repeat (same layers, sizes, colours and text styles; only their text and pictures differ, e.g. cards in a list) become a main component (the first) and instances of it that keep their own text and pictures; then frames get auto layout from the gaps between their layers, inside first. With dryRun only the plan comes back. Returns what changed and warnings (layers that overlap get no auto layout).",
+        "description": "Give a frame of the open file a structure people can work with, in one undo step: sibling frames that repeat (same layers, sizes, colours and text styles; only their text and pictures differ, e.g. cards in a list) become a main component (the first) and instances of it that keep their own text and pictures; then frames get auto layout from the gaps between their layers, inside first: a grid where they stand in rows and columns (cards), rows or columns otherwise. spacingScale (e.g. 8) then rounds every gap and padding in it to that scale, as a second undo step. With dryRun only the plan comes back. Returns what changed and warnings (layers that overlap get no auto layout).",
         "inputSchema": {"type": "object", "properties": {
             "id": {"type": "integer", "description": "the frame to tidy (and everything in it)"},
             "autoLayout": {"type": "boolean", "description": "add auto layout (default true)"},
             "components": {"type": "boolean", "description": "make repeated frames components (default true)"},
             "minRepeats": {"type": "integer", "description": "how many alike siblings make a component (default 3, at least 2)"},
             "dryRun": {"type": "boolean", "description": "only say what would change"},
+            "spacingScale": {"type": "number", "description": "round gaps and padding of the auto layouts in it to multiples of this (4 or 8 as most design systems); a second undo step"},
             "opId": op_id_schema(),
         }, "required": ["id"], "additionalProperties": false},
         "annotations": annotations("Tidy structure", false, false),
@@ -106,6 +108,44 @@ fn preorder(doc: &Document, root: NodeId) -> Vec<NodeId> {
     out
 }
 
+/// How far apart (points) edges may be and still line up.
+const LINE_UP: f64 = 1.5;
+
+/// The starts that line up, grouped: how many distinct ones there are, and which group each is in.
+fn groups(starts: &[f64]) -> (usize, Vec<usize>) {
+    let mut sorted: Vec<f64> = starts.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let mut heads: Vec<f64> = Vec::new();
+    for v in sorted {
+        if heads.last().is_none_or(|h| v - h > LINE_UP) {
+            heads.push(v);
+        }
+    }
+    let of = starts.iter().map(|v| heads.iter().rposition(|h| *v >= h - LINE_UP).unwrap_or(0)).collect();
+    (heads.len(), of)
+}
+
+/// Whether a frame's layers stand in rows and columns (cards in a grid): at least two of each,
+/// every layer starting on a row and a column, no two in the same cell.
+fn grid_like(doc: &Document, frame: NodeId) -> bool {
+    let Some(n) = doc.node(frame) else { return false };
+    let boxes: Vec<_> = n.children.iter().filter(|c| doc.node(**c).is_some_and(|k| k.visible)).filter_map(|c| doc.world_bounds(*c)).collect();
+    if boxes.len() < 3 {
+        return false;
+    }
+    let (cols, col_of) = groups(&boxes.iter().map(|b| b.x0).collect::<Vec<_>>());
+    let (rows, row_of) = groups(&boxes.iter().map(|b| b.y0).collect::<Vec<_>>());
+    let mut cells: Vec<(usize, usize)> = col_of.into_iter().zip(row_of).collect();
+    cells.sort_unstable();
+    cells.dedup();
+    cols >= 2 && rows >= 2 && cells.len() == boxes.len()
+}
+
+/// `v` rounded to a multiple of `scale`.
+fn snap(v: f64, scale: f64) -> f64 {
+    ((v / scale).round() * scale).max(0.0)
+}
+
 /// One group of alike siblings: the first becomes the main component.
 struct Repeat {
     parent: NodeId,
@@ -153,7 +193,7 @@ impl Worker {
             }
             // Auto layout, inside first: frames without it with two layers or more, not those
             // that become instances (their layers then come from the main).
-            let mut frames: Vec<NodeId> = Vec::new();
+            let mut frames: Vec<(NodeId, bool)> = Vec::new();
             if layout {
                 for &f in all.iter().rev() {
                     let Some(n) = doc.node(f) else { continue };
@@ -167,7 +207,7 @@ impl Worker {
                             || !in_component(doc, f)
                             || repeats.iter().any(|r| r.members.first().is_some_and(|m| *m == f || doc.is_ancestor(*m, f))))
                     {
-                        frames.push(f);
+                        frames.push((f, grid_like(doc, f)));
                     }
                 }
             }
@@ -184,7 +224,8 @@ impl Worker {
                 })
             })
             .collect();
-        let plan_layout: Vec<Value> = frames.iter().map(|f| json!({"id": f.0, "name": name(*f)})).collect();
+        let plan_layout: Vec<Value> =
+            frames.iter().map(|(f, grid)| json!({"id": f.0, "name": name(*f), "as": if *grid { "grid" } else { "rows or columns" }})).collect();
         if dry {
             return Ok(json!({"dryRun": true, "components": plan_components, "autoLayout": plan_layout}));
         }
@@ -230,8 +271,9 @@ impl Worker {
             }
         }
         let first_layout = steps.len();
-        for f in &frames {
-            steps.push(json!({"command": "layout.suggest", "params": {"ids": [f.0]}}));
+        for (f, grid) in &frames {
+            let params = if *grid { json!({"ids": [f.0], "direction": "grid"}) } else { json!({"ids": [f.0]}) };
+            steps.push(json!({"command": "layout.suggest", "params": params}));
         }
         let done = self.exec("command.batch", &json!({"commands": steps, "label": "Tidy structure"}))?;
         let mut warnings: Vec<Value> = Vec::new();
@@ -248,7 +290,39 @@ impl Worker {
         if !warnings.is_empty() {
             out["warnings"] = json!(warnings);
         }
+        if let Some(scale) = args.get("spacingScale").and_then(Value::as_f64).filter(|s| *s >= 1.0 && *s <= 64.0) {
+            out["spacing"] = self.round_spacing(root, scale)?;
+        }
         Ok(out)
+    }
+
+    /// Round the gaps and padding of every auto layout under `root` (itself included, not the
+    /// layers inside components and instances, which follow their main) to multiples of `scale`, in
+    /// one undo step.
+    fn round_spacing(&mut self, root: NodeId, scale: f64) -> Result<Value, String> {
+        let steps: Vec<Value> = {
+            let h = self.headless.borrow();
+            let doc = h.session.doc().map_err(|e| e.to_string())?;
+            preorder(doc, root)
+                .into_iter()
+                .filter(|f| *f == root || !in_component(doc, *f))
+                .filter_map(|f| {
+                    let l = doc.node(f)?.layout.as_ref()?;
+                    let (gap, cross) = (snap(l.gap, scale), snap(l.cross_gap, scale));
+                    let padding = l.padding.map(|p| snap(p, scale));
+                    let same = gap == l.gap && cross == l.cross_gap && padding == l.padding;
+                    (!same).then(
+                        || json!({"command": "node.set", "params": {"ids": [f.0], "props": {"gap": gap, "crossGap": cross, "padding": padding}}}),
+                    )
+                })
+                .collect()
+        };
+        if steps.is_empty() {
+            return Ok(json!({"scale": scale, "rounded": 0}));
+        }
+        let n = steps.len();
+        self.exec("command.batch", &json!({"commands": steps, "label": "Round spacing"}))?;
+        Ok(json!({"scale": scale, "rounded": n, "note": "a second undo step: undo once to keep the tidy with its own spacing"}))
     }
 
     /// The layers inside `id`, in `node.find`'s order (parents first).

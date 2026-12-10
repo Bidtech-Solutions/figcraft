@@ -693,6 +693,55 @@ async fn a_file_the_agent_just_made_opens_and_takes_a_design() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn flex_and_grid_come_in_as_auto_layout_and_grid_with_everything_where_the_page_had_it() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let boxed = |name: &str, x: f64, y: f64, ww: f64, h: f64| json!({"tag": "div", "name": name, "box": {"x": x, "y": y, "w": ww, "h": h}, "style": {"background": "rgb(241, 245, 249)"}, "children": []});
+    let snapshot = json!({
+        "version": 2, "title": "Grid page", "viewport": {"width": 800, "height": 600}, "page": {"width": 800, "height": 600},
+        "root": {"tag": "body", "name": "Page", "box": {"x": 0, "y": 0, "w": 800, "h": 600}, "style": {}, "children": [
+            {"tag": "nav", "name": "Navigation", "box": {"x": 0, "y": 0, "w": 800, "h": 64},
+             "style": {"background": "rgb(255, 255, 255)", "layout": {"display": "flex", "direction": "row", "wrap": "nowrap", "gap": [0, 24], "padding": [16, 32, 16, 32]}},
+             "children": [boxed("Link one", 32.0, 20.0, 80.0, 24.0), boxed("Link two", 136.0, 20.0, 80.0, 24.0), boxed("Link three", 240.0, 16.0, 120.0, 32.0)]},
+            {"tag": "section", "name": "Cards", "box": {"x": 0, "y": 64, "w": 800, "h": 400},
+             "style": {"layout": {"display": "grid", "gap": [24, 24], "padding": [32, 32, 32, 32], "columns": "229.333px 229.333px 229.333px", "rows": "160px 160px"}},
+             "children": [boxed("Card wide", 32.0, 96.0, 482.667, 160.0), boxed("Card two", 538.667, 96.0, 229.333, 160.0),
+                          boxed("Card three", 32.0, 280.0, 229.333, 160.0), boxed("Card four", 285.333, 280.0, 229.333, 120.0)]},
+        ]},
+    });
+    let r = tool(&w, &ada, &s, "import_dom", json!({"snapshot": snapshot, "x": 0, "y": 0})).await;
+    assert!(!failed(&r), "{r}");
+    assert_eq!(payload(&r)["autoLayouts"], json!(2), "{r}");
+    let get = |name: &'static str, fields: Value| {
+        let (w, ada, s) = (&w, &ada, &s);
+        async move {
+            let found = payload(&tool(w, ada, s, "find_nodes", json!({"name": name})).await);
+            let id = found["layers"][0]["id"].clone();
+            (found["layers"][0]["bounds"].clone(), payload(&tool(w, ada, s, "get_node", json!({"id": id, "fields": fields})).await))
+        }
+    };
+    assert!(get("Navigation", json!(["layout"])).await.1.to_string().to_lowercase().contains("horizontal"));
+    assert!(get("Cards", json!(["layout"])).await.1.to_string().to_lowercase().contains("grid"));
+    // Laid out by the engine, every item is where the page had it (within a pixel).
+    let near = |b: &Value, x: f64, y: f64, ww: f64, h: f64| {
+        let d = |k: &str, v: f64| (b[k].as_f64().unwrap() - v).abs() <= 1.0;
+        d("x", x) && d("y", y) && d("width", ww) && d("height", h)
+    };
+    for (name, x, y, ww, h) in [
+        ("Link one", 32.0, 20.0, 80.0, 24.0),
+        ("Link three", 240.0, 16.0, 120.0, 32.0),
+        ("Card wide", 32.0, 96.0, 482.667, 160.0),
+        ("Card two", 538.667, 96.0, 229.333, 160.0),
+        ("Card four", 285.333, 280.0, 229.333, 120.0),
+    ] {
+        let (b, _) = get(name, json!([])).await;
+        assert!(near(&b, x, y, ww, h), "{name}: {b}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_uploaded_snapshot_imports_a_band_of_the_page_stacked_as_the_page_stacks_it() {
     let w = web();
     let ada = token_for(&w, "ada@example.com").await;
@@ -753,6 +802,36 @@ async fn an_uploaded_snapshot_imports_a_band_of_the_page_stacked_as_the_page_sta
     let cs = initialize(&w, &cy).await;
     let theirs = tool(&w, &cy, &cs, "import_dom", json!({"upload": id})).await;
     assert!(failed(&theirs), "{theirs}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cards_in_rows_and_columns_become_a_grid_with_spacing_on_the_scale() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    // Four cards two by two, drawn by hand: 23 apart across, 25 down, 31 in from the edge.
+    let mut steps = vec![
+        json!({"command": "node.create", "as": "board", "params": {"type": "frame", "name": "Board", "x": 0, "y": 0, "width": 485, "height": 347, "props": {"fill": "#F8FAFC"}}}),
+    ];
+    for (i, (x, y)) in [(31, 31), (254, 31), (31, 186), (254, 186)].iter().enumerate() {
+        steps.push(json!({"command": "node.create", "params": {"type": "rectangle", "name": format!("Card {i}"), "parent": {"$ref": "board"}, "x": x, "y": y, "width": 200, "height": 130, "props": {"fill": "#FFFFFF"}}}));
+    }
+    assert!(!failed(&tool(&w, &ada, &s, "batch", json!({"commands": steps})).await));
+    let board = payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "Board"})).await)["layers"][0]["id"].as_u64().unwrap();
+    let plan = payload(&tool(&w, &ada, &s, "tidy_structure", json!({"id": board, "dryRun": true, "components": false})).await);
+    assert_eq!(plan["autoLayout"][0]["as"], "grid", "{plan}");
+    let done = tool(&w, &ada, &s, "tidy_structure", json!({"id": board, "components": false, "spacingScale": 8})).await;
+    assert!(!failed(&done), "{done}");
+    assert!(payload(&done)["spacing"]["rounded"].as_u64().unwrap() >= 1, "{done}");
+    let layout = payload(&tool(&w, &ada, &s, "get_node", json!({"id": board, "fields": ["layout"]})).await);
+    let l = &layout["layout"];
+    assert!(l.to_string().to_lowercase().contains("grid"), "{layout}");
+    for k in ["gap", "crossGap"] {
+        let v = l[k].as_f64().unwrap_or_else(|| panic!("{k} in {layout}"));
+        assert_eq!(v % 8.0, 0.0, "{k} on the scale: {layout}");
+    }
+    assert!(l["padding"].as_array().unwrap().iter().all(|p| p.as_f64().unwrap() % 8.0 == 0.0), "{layout}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -162,6 +162,13 @@ test("an agent connects with OAuth, edits a file live, and stops when disconnect
       `<section style="height:160px;margin:16px;background-image:linear-gradient(to right,#2563eb,#9333ea)">` +
       `<span style="font-size:28px;background-image:linear-gradient(90deg,#f59e0b,#ef4444);-webkit-background-clip:text;background-clip:text;color:transparent">Gradient ${run}</span></section>` +
       `<p style="margin:16px;padding:8px 0;border-bottom:1px solid lab(90 0 -5)">A paragraph under it 🙂</p>` +
+      // Cards in a CSS grid, the middle row of buttons in a flex row.
+      `<div aria-label="Cards" style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px;padding:16px">` +
+      `<div style="grid-column:span 2;height:80px;background:#e0e7ff"></div><div style="height:80px;background:#e0e7ff"></div>` +
+      `<div style="height:60px;background:#e0e7ff"></div></div>` +
+      `<div aria-label="Buttons" style="display:flex;gap:12px;padding:0 16px;align-items:center">` +
+      `<button style="all:unset;padding:8px 16px;background:#1e40af;color:#fff">One</button>` +
+      `<button style="all:unset;padding:8px 16px;background:#1e40af;color:#fff">Two</button></div>` +
       `<a aria-label="WhatsApp" href="#" style="position:fixed;right:16px;bottom:16px;width:56px;height:56px;border-radius:28px;background:#22c55e;z-index:60"></a>` +
       `</body>`,
   );
@@ -193,6 +200,10 @@ test("an agent connects with OAuth, edits a file live, and stops when disconnect
   // Gradients: the section's background, and the text clipped to one.
   expect(await layer({ name: "Section" }, ["fills"])).toContain("linear");
   expect(await layer({ text: `Gradient ${run}` }, ["fills"])).toContain("linear");
+  // The page's structure comes along: the grid as a grid, the flex row as auto layout.
+  expect(imported.autoLayouts).toBeGreaterThanOrEqual(2);
+  expect(await layer({ name: "Cards" }, ["layout"])).toContain('"grid"');
+  expect(await layer({ name: "Buttons" }, ["layout"])).toContain('"horizontal"');
   // A border on the bottom only stays there.
   expect(await layer({ name: "Paragraph" }, ["strokeSides"])).toMatch(/"strokesides":\[0,0,1,0\]/);
 

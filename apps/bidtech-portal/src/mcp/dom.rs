@@ -36,7 +36,8 @@ pub(super) const TOOLS: &[&str] = &["import_dom", "dom_snapshot_script"];
 /// elements of the body: each one's box on the page, the computed styles a design keeps (every
 /// colour as `rgba()`, read back from a canvas, so `lab()`, `oklch()` and `color-mix()` arrive as
 /// sRGB), its stacking (`position`, `z-index`), its text runs with their own boxes, pictures and
-/// inline SVG, and a readable name (its label, else what it is).
+/// inline SVG, a readable name (its label, else what it is), and the flex or grid layout of the
+/// elements that have one.
 pub(super) const SNAPSHOT_SCRIPT: &str = r##"(() => {
   const MAX = 5000, MAX_SVG = 256 * 1024;
   let count = 0;
@@ -94,6 +95,9 @@ pub(super) const SNAPSHOT_SCRIPT: &str = r##"(() => {
     border: { widths: SIDES.map((s) => ["none", "hidden"].includes(cs["border" + s + "Style"]) ? 0 : px(cs["border" + s + "Width"])),
       colors: SIDES.map((s) => rgba(cs["border" + s + "Color"])) },
     shadow: colours(cs.boxShadow), overflow: cs.overflow, objectFit: cs.objectFit, position: cs.position, zIndex: cs.zIndex,
+    layout: /flex|grid/.test(cs.display) ? { display: cs.display, direction: cs.flexDirection, wrap: cs.flexWrap,
+      gap: [px(cs.rowGap), px(cs.columnGap)], padding: [cs.paddingTop, cs.paddingRight, cs.paddingBottom, cs.paddingLeft].map(px),
+      columns: cs.gridTemplateColumns, rows: cs.gridTemplateRows } : undefined,
   });
   const textOf = (node, cs, clip) => {
     const raw = node.textContent || "";
@@ -156,7 +160,7 @@ pub(super) fn tools() -> Vec<Value> {
         json!({
             "name": "import_dom",
             "title": "Import a web page",
-            "description": "Turn a web page snapshot (from dom_snapshot_script) into layers of the open file, in one undo step: a frame per element with a background (colours and linear or radial gradients), border (each side its own width), shadow or clipping, stacked as the page stacks them (z-index), text with its font, size, weight, colour or gradient, line height and alignment, and pictures (fetched from their public https address; inline SVG as vectors). Layers are named by what they are (Header, Button “Sign up”). At most 5000 elements and 50 pictures. Import the same page at another width for another frame (mobile, desktop). Returns the new frame's id, and what was left out.",
+            "description": "Turn a web page snapshot (from dom_snapshot_script) into layers of the open file, in one undo step: a frame per element with a background (colours and linear or radial gradients), border (each side its own width), shadow or clipping, stacked as the page stacks them (z-index), with the page's structure: a flex element becomes auto layout and a grid element a grid (columns, gaps, padding, each item's cell) wherever that puts every layer where the page has it, the rest keep their positions; text with its font, size, weight, colour or gradient, line height and alignment, and pictures (fetched from their public https address; inline SVG as vectors). Layers are named by what they are (Header, Button “Sign up”). At most 5000 elements and 50 pictures. Import the same page at another width for another frame (mobile, desktop). Returns the new frame's id, and what was left out.",
             "inputSchema": {"type": "object", "properties": {
                 "snapshot": {"description": "what the script returned (JSON text, or the object)"},
                 "upload": {"type": "string", "description": "instead of `snapshot`: the id an upload through a create_upload {kind: \"snapshot\"} link answered with"},
@@ -584,6 +588,8 @@ struct Plan<'a> {
     /// Colours and gradients the engine can't read, left out.
     bad_colours: usize,
     bad_gradients: usize,
+    /// Frames given the auto layout or grid of their flex or grid element.
+    layouts: usize,
 }
 
 impl Plan<'_> {
@@ -601,6 +607,7 @@ impl Plan<'_> {
             fixed_left_out: Vec::new(),
             bad_colours: 0,
             bad_gradients: 0,
+            layouts: 0,
         }
     }
 
@@ -708,7 +715,16 @@ impl Plan<'_> {
     /// nothing of their own hand theirs up, keeping their place in the stack.
     /// `inherited`: the place in the stack of the element they were handed up from, and whether
     /// it holds all of them (a stacking context) or only those not positioned.
-    fn collect<'v>(&mut self, kids: &'v [Value], inherited: Option<((i32, i64), bool)>, depth: usize, out: &mut Vec<((i32, i64), &'v Value)>) {
+    /// `keep`: these are the items of a flex or grid layout, each a layer of its own even when it
+    /// draws nothing (the layout places it, and what is inside it).
+    fn collect<'v>(
+        &mut self,
+        kids: &'v [Value],
+        inherited: Option<((i32, i64), bool)>,
+        depth: usize,
+        keep: bool,
+        out: &mut Vec<((i32, i64), &'v Value)>,
+    ) {
         if depth > MAX_DEPTH {
             self.skipped += 1;
             return;
@@ -723,6 +739,7 @@ impl Plan<'_> {
             match self.role(k) {
                 Role::Skip => {}
                 Role::Layer => out.push((key, k)),
+                Role::Through if keep => out.push((key, k)),
                 Role::Through => {
                     let grand = k.get("children").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
                     // A stacking context keeps all of its own together; a positioned element its
@@ -733,7 +750,7 @@ impl Plan<'_> {
                         _ if own != (1, 0) => Some((key, false)),
                         _ => inherited,
                     };
-                    self.collect(grand, pass, depth + 1, out);
+                    self.collect(grand, pass, depth + 1, false, out);
                 }
             }
         }
@@ -742,14 +759,19 @@ impl Plan<'_> {
     /// The layers of `kids` under `parent` (whose top left on the page is `origin`).
     fn children(&mut self, kids: &[Value], parent: &str, origin: (f64, f64), depth: usize) {
         let mut layers = Vec::new();
-        self.collect(kids, None, depth, &mut layers);
+        self.collect(kids, None, depth, false, &mut layers);
         layers.sort_by_key(|(key, _)| *key);
         for (_, el) in layers {
-            if el.get("tag").and_then(Value::as_str) == Some("#text") {
-                self.text(el, parent, origin);
-            } else {
-                self.element(el, parent, origin, depth + 1);
-            }
+            self.emit(el, parent, origin, depth, None);
+        }
+    }
+
+    /// One layer: text or an element, with `extra` props (its place in its parent's layout).
+    fn emit(&mut self, el: &Value, parent: &str, origin: (f64, f64), depth: usize, extra: Option<&Value>) {
+        if el.get("tag").and_then(Value::as_str) == Some("#text") {
+            self.text(el, parent, origin, extra);
+        } else {
+            self.element(el, parent, origin, depth + 1, extra);
         }
     }
 
@@ -761,7 +783,7 @@ impl Plan<'_> {
         p["height"] = json!((num(b.get("h")) * self.scale).max(1.0));
     }
 
-    fn text(&mut self, el: &Value, parent: &str, origin: (f64, f64)) {
+    fn text(&mut self, el: &Value, parent: &str, origin: (f64, f64), extra: Option<&Value>) {
         let Some(b) = el.get("box").and_then(Value::as_object) else { return };
         let text = el.get("text").and_then(Value::as_str).unwrap_or("");
         if text.is_empty() {
@@ -826,13 +848,14 @@ impl Plan<'_> {
                 o.remove("width");
             }
         }
+        merge(&mut p, extra);
         let id = format!("n{}", self.steps.len());
         self.add("node.create", &id, p);
     }
 
     /// Element `el` as a layer under `parent` (its top left on the page is `origin`), and what is
     /// inside it.
-    fn element(&mut self, el: &Value, parent: &str, origin: (f64, f64), depth: usize) {
+    fn element(&mut self, el: &Value, parent: &str, origin: (f64, f64), depth: usize, extra: Option<&Value>) {
         if depth > MAX_DEPTH {
             self.skipped += 1;
             return;
@@ -899,8 +922,29 @@ impl Plan<'_> {
         if let Some(o) = opacity {
             props["opacity"] = json!(o);
         }
+        // What is inside, and the flex or grid layout that places it as the page does (none when
+        // auto layout wouldn't put every layer where the page has it: they keep their positions).
+        let flowing =
+            svg.is_none() && st.pointer("/layout/display").and_then(Value::as_str).is_some_and(|d| d.contains("flex") || d.contains("grid"));
+        let mut layers = Vec::new();
+        if svg.is_none() {
+            self.collect(kids, None, depth, flowing, &mut layers);
+        }
+        let flow = if flowing {
+            let items: Vec<&Value> = layers.iter().map(|(_, l)| *l).collect();
+            flow_of(&st, area, &items, self.scale)
+        } else {
+            None
+        };
+        if let (Some(f), Some(o)) = (&flow, props.as_object_mut()) {
+            for (k, v) in f.props.as_object().into_iter().flatten() {
+                o.insert(k.clone(), v.clone());
+            }
+            self.layouts += 1;
+        }
         let mut p = json!({"type": "frame", "name": name, "parent": {"$ref": parent}, "props": props});
         self.place(&mut p, b, origin);
+        merge(&mut p, extra);
         if !self.add("node.create", &id, p) {
             return;
         }
@@ -919,8 +963,223 @@ impl Plan<'_> {
             };
             self.pictures.push(Picture { target: id.clone(), src, fit, above });
         }
-        self.children(kids, &id, (area.0, area.1), depth);
+        let here = (area.0, area.1);
+        match flow {
+            Some(f) => {
+                for i in f.order {
+                    if let Some((_, el)) = layers.get(i) {
+                        self.emit(el, &id, here, depth, f.each.get(i));
+                    }
+                }
+            }
+            None => {
+                layers.sort_by_key(|(key, _)| *key);
+                for (_, el) in layers {
+                    self.emit(el, &id, here, depth, None);
+                }
+            }
+        }
     }
+}
+
+/// Put `extra` props on a `node.create`'s props.
+fn merge(p: &mut Value, extra: Option<&Value>) {
+    let Some(extra) = extra.and_then(Value::as_object) else { return };
+    if let Some(props) = p.get_mut("props").and_then(Value::as_object_mut) {
+        for (k, v) in extra {
+            props.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+/// How far apart (page pixels) two edges may be and still count as lined up.
+const LINE_UP: f64 = 1.5;
+
+/// The auto layout a flex or grid element gives the layers inside it.
+#[derive(Debug)]
+struct Flow {
+    /// The frame's layout props.
+    props: Value,
+    /// The layers in the order the layout takes them (indices into the list it was made from):
+    /// the flow in the order the page shows it, then those placed on their own.
+    order: Vec<usize>,
+    /// The props each layer takes in it (its cell, filling across, or placed on its own).
+    each: Vec<Value>,
+}
+
+/// Placed on its own, outside its parent's flow.
+fn on_its_own(el: &Value) -> bool {
+    matches!(el.pointer("/style/position").and_then(Value::as_str), Some("absolute" | "fixed"))
+}
+
+/// A computed `grid-template-columns` / `-rows` ("240px 240px [end] 240px") in pixels; None when
+/// it isn't resolved to pixels.
+fn tracks(css: Option<&Value>) -> Option<Vec<f64>> {
+    let s = css?.as_str()?;
+    let mut out = Vec::new();
+    let mut in_name = false;
+    for t in s.split_whitespace() {
+        if t.starts_with('[') || in_name {
+            in_name = !t.ends_with(']');
+            continue;
+        }
+        out.push(t.strip_suffix("px")?.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)?);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Whether the numbers are all the same, give or take [`LINE_UP`].
+fn alike(v: &[f64]) -> bool {
+    v.iter().all(|a| (a - v[0]).abs() <= LINE_UP)
+}
+
+/// The auto layout (flex) or grid (grid) that puts each of `items` (the layers inside an element
+/// whose style is `st` and box `area`) where the page has it, read from where they are, not only
+/// from the CSS: margins and other things auto layout has no word for show up as uneven gaps.
+/// None when it wouldn't put them there (they keep their positions), or for a wrapping flex.
+fn flow_of(st: &Value, area: Rect, items: &[&Value], scale: f64) -> Option<Flow> {
+    let l = st.get("layout")?;
+    let display = l.get("display").and_then(Value::as_str)?;
+    let mut boxes = Vec::with_capacity(items.len());
+    for el in items {
+        boxes.push(rect_of(el.get("box").and_then(Value::as_object))?);
+    }
+    let own: Vec<usize> = (0..items.len()).filter(|&i| on_its_own(items[i])).collect();
+    let flow: Vec<usize> = (0..items.len()).filter(|&i| !on_its_own(items[i])).collect();
+    let mut each = vec![json!({}); items.len()];
+    for &i in &own {
+        each[i] = json!({"absolute": true});
+    }
+    let (x, y, w, h) = area;
+    let sc = |v: f64| v * scale;
+    if display.contains("grid") {
+        let (cols, rows) = (tracks(l.get("columns"))?, tracks(l.get("rows"))?);
+        let gap = |i: usize| num(l.get("gap").and_then(|g| g.get(i)));
+        let (row_gap, col_gap) = (gap(0), gap(1));
+        let pad = |i: usize| num(l.get("padding").and_then(|p| p.get(i)));
+        let border = border_of(st).map(|(b, _)| b).unwrap_or_else(|| vec![0.0; 4]);
+        let (left, top) = (x + pad(3) + border[3], y + pad(0) + border[0]);
+        // Each track's start and end on the page.
+        let lines = |start: f64, sizes: &[f64], gap: f64| -> Vec<(f64, f64)> {
+            let mut at = start;
+            sizes
+                .iter()
+                .map(|s| {
+                    let t = (at, at + s);
+                    at += s + gap;
+                    t
+                })
+                .collect()
+        };
+        let (cl, rl) = (lines(left, &cols, col_gap), lines(top, &rows, row_gap));
+        // The cell an item is in, how many tracks it spans and where it sits in them.
+        let cell = |lo: f64, hi: f64, ts: &[(f64, f64)]| -> Option<(usize, usize, &'static str)> {
+            let first = ts.iter().rposition(|t| t.0 <= lo + LINE_UP)?;
+            let last = ts.iter().position(|t| t.1 >= hi - LINE_UP).filter(|l| *l >= first)?;
+            let (s, e) = (ts[first].0, ts[last].1);
+            let align = if (lo - s).abs() <= LINE_UP {
+                "min"
+            } else if (e - hi).abs() <= LINE_UP {
+                "max"
+            } else if ((lo - s) - (e - hi)).abs() <= LINE_UP {
+                "center"
+            } else {
+                return None;
+            };
+            Some((first, last - first + 1, align))
+        };
+        for &i in &flow {
+            let b = boxes[i];
+            let (c, cs, ch) = cell(b.0, b.0 + b.2, &cl)?;
+            let (r, rs, rv) = cell(b.1, b.1 + b.3, &rl)?;
+            each[i] = json!({"gridColumn": c, "gridRow": r, "gridColumnSpan": cs, "gridRowSpan": rs, "gridAlignH": ch, "gridAlignV": rv});
+        }
+        // Even columns share the width (1fr, as most grids on the web); the rest keep theirs.
+        // The right and bottom padding are what is left, so the tracks come out the same size.
+        let used_w = cols.iter().sum::<f64>() + col_gap * (cols.len() - 1) as f64;
+        let used_h = rows.iter().sum::<f64>() + row_gap * (rows.len() - 1) as f64;
+        let (right, bottom) = (x + w - left - used_w, y + h - top - used_h);
+        let even = alike(&cols) && right >= -LINE_UP;
+        let column_tracks: Vec<Value> = cols.iter().map(|c| if even { json!("1fr") } else { json!(sc(*c)) }).collect();
+        // A row as tall as its tallest item hugs it; others keep their height.
+        let row_tracks: Vec<Value> = rl
+            .iter()
+            .map(|(a, b)| {
+                let fits = flow.iter().any(|&i| (boxes[i].1 - a).abs() <= LINE_UP && (boxes[i].1 + boxes[i].3 - b).abs() <= LINE_UP);
+                if fits { json!("auto") } else { json!(sc(b - a)) }
+            })
+            .collect();
+        let props = json!({
+            "layout": "grid", "gridColumns": cols.len(), "gridRows": rows.len(),
+            "columnTracks": column_tracks, "rowTracks": row_tracks,
+            "columnGap": sc(col_gap), "rowGap": sc(row_gap),
+            "padding": [sc(top - y), sc(right.max(0.0)), sc(bottom.max(0.0)), sc(left - x)],
+            "sizingH": "fixed", "sizingV": "fixed",
+        });
+        let order = flow.iter().chain(&own).copied().collect();
+        return Some(Flow { props, order, each });
+    }
+    if !display.contains("flex") || l.get("wrap").and_then(Value::as_str).is_some_and(|w| w.starts_with("wrap")) {
+        return None;
+    }
+    let vertical = l.get("direction").and_then(Value::as_str).is_some_and(|d| d.starts_with("column"));
+    // Along the flow (main) and across it, for a box and for the frame.
+    let main = |r: Rect| if vertical { (r.1, r.1 + r.3) } else { (r.0, r.0 + r.2) };
+    let across = |r: Rect| if vertical { (r.0, r.0 + r.2) } else { (r.1, r.1 + r.3) };
+    let (m0, m1) = main(area);
+    let (c0, c1) = across(area);
+    // In the order the page shows them (row-reverse and `order` included).
+    let mut f = flow.clone();
+    f.sort_by(|a, b| main(boxes[*a]).0.total_cmp(&main(boxes[*b]).0));
+    let gaps: Vec<f64> = f.windows(2).map(|p| main(boxes[p[1]]).0 - main(boxes[p[0]]).1).collect();
+    let gap = if gaps.is_empty() { 0.0 } else { gaps.iter().sum::<f64>() / gaps.len() as f64 };
+    if !gaps.is_empty() && (!alike(&gaps) || gap < -LINE_UP) {
+        return None;
+    }
+    let (pad_start, pad_end) = match (f.first(), f.last()) {
+        (Some(a), Some(b)) => (main(boxes[*a]).0 - m0, m1 - main(boxes[*b]).1),
+        _ => (0.0, 0.0),
+    };
+    if pad_start < -LINE_UP || pad_end < -LINE_UP {
+        return None;
+    }
+    // Across: all at the start, all at the end, or all centred.
+    let starts: Vec<f64> = f.iter().map(|&i| across(boxes[i]).0 - c0).collect();
+    let ends: Vec<f64> = f.iter().map(|&i| c1 - across(boxes[i]).1).collect();
+    let least = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min).max(0.0);
+    let (align, cs, ce) = if f.is_empty() {
+        ("min", 0.0, 0.0)
+    } else if alike(&starts) {
+        ("min", starts[0].max(0.0), least(&ends))
+    } else if alike(&ends) {
+        ("max", least(&starts), ends[0].max(0.0))
+    } else {
+        let off: Vec<f64> = starts.iter().zip(&ends).map(|(a, e)| a - e).collect();
+        if !alike(&off) {
+            return None;
+        }
+        let p = least(&starts).min(least(&ends));
+        ("center", p, p)
+    };
+    // A frame as wide across as the room it has fills it (stretch), so it keeps up when the
+    // frame is resized.
+    let room = (c1 - c0) - cs - ce;
+    let fill_key = if vertical { "sizingH" } else { "sizingV" };
+    for &i in &f {
+        let (a, b) = across(boxes[i]);
+        if items[i].get("tag").and_then(Value::as_str) != Some("#text") && room > 0.0 && ((b - a) - room).abs() <= LINE_UP {
+            each[i] = json!({ fill_key: "fill" });
+        }
+    }
+    let (ps, pe, cs, ce) = (sc(pad_start.max(0.0)), sc(pad_end.max(0.0)), sc(cs), sc(ce));
+    let padding = if vertical { [ps, ce, pe, cs] } else { [cs, pe, ce, ps] };
+    let props = json!({
+        "layout": if vertical { "vertical" } else { "horizontal" },
+        "gap": sc(gap.max(0.0)), "padding": padding, "mainAlign": "min", "crossAlign": align,
+        "sizingH": "fixed", "sizingV": "fixed",
+    });
+    let order = f.iter().chain(&own).copied().collect();
+    Some(Flow { props, order, each })
 }
 
 /// An element's border: the width of each side (top, right, bottom, left) and the colour of the
@@ -1043,8 +1302,8 @@ impl Worker {
         };
         plan.children(std::slice::from_ref(&body), "page", (frame.0, frame.1), 1);
         let layers = plan.steps.len();
-        let (fixed_left_out, bad_colours, bad_gradients, skipped, svgs) =
-            (std::mem::take(&mut plan.fixed_left_out), plan.bad_colours, plan.bad_gradients, plan.skipped, plan.svgs);
+        let (fixed_left_out, bad_colours, bad_gradients, skipped, svgs, auto_layouts) =
+            (std::mem::take(&mut plan.fixed_left_out), plan.bad_colours, plan.bad_gradients, plan.skipped, plan.svgs, plan.layouts);
         let (mut steps, pictures) = (plan.steps, plan.pictures);
         // Pictures first (each one a fetch, at most MAX_IMAGES in IMAGE_TIME), so they go into the
         // same batch: the import is one undo step.
@@ -1077,6 +1336,7 @@ impl Worker {
         let mut out = json!({
             "id": id, "x": x, "y": y, "width": w, "height": h,
             "layers": layers, "svg": svgs, "pictures": {"placed": placed, "failed": failed},
+            "autoLayouts": auto_layouts,
         });
         if skipped > 0 || snap.get("truncated").and_then(Value::as_bool) == Some(true) {
             out["truncated"] = json!(format!("the page has more than {MAX_NODES} elements: the rest were left out"));
@@ -1196,7 +1456,7 @@ mod tests {
         let mut p = plan(&fonts);
         let el = json!({"tag": "div", "name": "Hero", "box": {"x": 0, "y": 0, "w": 10, "h": 10},
             "style": {"backgroundImage": "conic-gradient(red, blue), linear-gradient(red, blue)"}, "children": []});
-        p.element(&el, "page", (0.0, 0.0), 1);
+        p.element(&el, "page", (0.0, 0.0), 1, None);
         assert_eq!(p.steps[0]["params"]["props"]["fills"].as_array().map(Vec::len), Some(1));
         assert_eq!(p.bad_gradients, 1);
     }
@@ -1236,7 +1496,7 @@ mod tests {
         let mut p = plan(&fonts);
         let el = json!({"tag": "div", "name": "Row", "box": {"x": 0, "y": 0, "w": 100, "h": 40},
             "style": {"border": {"widths": [1, 0, 0, 0], "colors": ["rgb(200, 200, 200)", "rgb(0, 0, 0)", "rgb(0, 0, 0)", "rgb(0, 0, 0)"]}}, "children": []});
-        p.element(&el, "page", (0.0, 0.0), 1);
+        p.element(&el, "page", (0.0, 0.0), 1, None);
         let props = &p.steps[0]["params"]["props"];
         assert_eq!(props["strokeSides"], json!([1.0, 0.0, 0.0, 0.0]));
         assert_eq!(props["strokes"], json!(["#C8C8C8"]));
@@ -1254,7 +1514,7 @@ mod tests {
              "style": {"size": 32, "color": "rgba(0, 0, 0, 0)", "gradient": gradient, "gradientBox": {"x": 0, "y": 0, "w": 200, "h": 40}}},
             {"tag": "#text", "text": "there", "box": {"x": 0, "y": 0, "w": 200, "h": 40}, "style": {"size": 32, "color": "rgba(0, 0, 0, 0)"}}
         ]});
-        p.element(&el, "page", (0.0, 0.0), 1);
+        p.element(&el, "page", (0.0, 0.0), 1, None);
         assert_eq!(p.steps[0]["params"]["props"]["fills"], json!([]));
         let text = &p.steps[1]["params"]["props"]["fills"];
         assert_eq!(text[0]["type"], "linearGradient", "{text}");
@@ -1275,6 +1535,77 @@ mod tests {
         assert_eq!(names, ["Section", "Card"], "what lies outside the part imported is left out");
         assert_eq!(p.steps[0]["params"]["y"], json!(0.0));
         assert_eq!(p.steps[1]["params"]["y"], json!(40.0));
+    }
+
+    fn item(x: f64, y: f64, w: f64, h: f64) -> Value {
+        json!({"tag": "div", "name": "Item", "box": {"x": x, "y": y, "w": w, "h": h}, "style": {}, "children": []})
+    }
+
+    fn flex(direction: &str) -> Value {
+        json!({"layout": {"display": "flex", "direction": direction, "wrap": "nowrap", "gap": [0, 0], "padding": [0, 0, 0, 0]}})
+    }
+
+    #[test]
+    fn a_flex_row_with_even_gaps_becomes_auto_layout_that_puts_each_item_where_it_was() {
+        // Three buttons 100 wide, 16 apart, 24 in from the left, centred in a 60 tall bar.
+        let items = [item(24.0, 15.0, 100.0, 30.0), item(140.0, 10.0, 100.0, 40.0), item(256.0, 20.0, 100.0, 20.0)];
+        let refs: Vec<&Value> = items.iter().collect();
+        let f = flow_of(&flex("row"), (0.0, 0.0, 600.0, 60.0), &refs, 1.0).expect("auto layout");
+        assert_eq!(f.props["layout"], "horizontal");
+        assert_eq!(f.props["gap"], json!(16.0));
+        assert_eq!(f.props["crossAlign"], "center");
+        assert_eq!(f.props["padding"][3], json!(24.0), "the left padding: {}", f.props);
+        assert_eq!(f.order, [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_flex_column_takes_items_in_the_order_the_page_shows_them_and_wide_ones_fill() {
+        // Shown bottom to top (column-reverse), each as wide as the column.
+        let items = [item(0.0, 120.0, 300.0, 50.0), item(0.0, 60.0, 300.0, 50.0), item(0.0, 0.0, 300.0, 50.0)];
+        let refs: Vec<&Value> = items.iter().collect();
+        let f = flow_of(&flex("column-reverse"), (0.0, 0.0, 300.0, 170.0), &refs, 1.0).expect("auto layout");
+        assert_eq!(f.props["layout"], "vertical");
+        assert_eq!(f.order, [2, 1, 0]);
+        assert_eq!(f.each[0]["sizingH"], "fill");
+    }
+
+    #[test]
+    fn uneven_gaps_keep_their_positions_rather_than_move() {
+        // Margins: 10 then 30 apart. Auto layout has one gap, so the items stay where they are.
+        let items = [item(0.0, 0.0, 50.0, 20.0), item(60.0, 0.0, 50.0, 20.0), item(140.0, 0.0, 50.0, 20.0)];
+        let refs: Vec<&Value> = items.iter().collect();
+        assert!(flow_of(&flex("row"), (0.0, 0.0, 400.0, 20.0), &refs, 1.0).is_none());
+        let mut wrapping = flex("row");
+        wrapping["layout"]["wrap"] = json!("wrap");
+        let even = [item(0.0, 0.0, 50.0, 20.0), item(60.0, 0.0, 50.0, 20.0)];
+        let refs: Vec<&Value> = even.iter().collect();
+        assert!(flow_of(&wrapping, (0.0, 0.0, 400.0, 20.0), &refs, 1.0).is_none(), "a wrapping flex isn't read");
+    }
+
+    #[test]
+    fn a_css_grid_becomes_a_grid_with_each_item_in_its_cell() {
+        // Three 200 wide columns 24 apart, 32 padding; the first card spans two columns, and a
+        // badge is placed on its own.
+        let st = json!({"layout": {"display": "grid", "gap": [24, 24], "padding": [32, 32, 32, 32],
+            "columns": "200px 200px [last] 200px", "rows": "120px 120px"}});
+        let mut badge = item(600.0, 0.0, 20.0, 20.0);
+        badge["style"]["position"] = json!("absolute");
+        let items = [item(32.0, 32.0, 424.0, 120.0), item(480.0, 32.0, 200.0, 120.0), item(32.0, 176.0, 200.0, 100.0), badge];
+        let refs: Vec<&Value> = items.iter().collect();
+        let f = flow_of(&st, (0.0, 0.0, 712.0, 328.0), &refs, 1.0).expect("a grid");
+        assert_eq!(f.props["layout"], "grid");
+        assert_eq!(f.props["gridColumns"], json!(3));
+        assert_eq!(f.props["columnTracks"], json!(["1fr", "1fr", "1fr"]));
+        assert_eq!(f.props["padding"], json!([32.0, 32.0, 32.0, 32.0]));
+        assert_eq!((f.each[0]["gridColumn"].clone(), f.each[0]["gridColumnSpan"].clone()), (json!(0), json!(2)));
+        assert_eq!((f.each[2]["gridColumn"].clone(), f.each[2]["gridRow"].clone()), (json!(0), json!(1)));
+        assert_eq!(f.each[2]["gridAlignV"], "min", "shorter than its row: at the top");
+        assert_eq!(f.props["rowTracks"], json!(["auto", 120.0]));
+        assert_eq!(f.each[3]["absolute"], json!(true));
+        // An item between the lines: the grid can't place it, so nothing is laid out.
+        let off = [item(100.0, 32.0, 50.0, 50.0)];
+        let refs: Vec<&Value> = off.iter().collect();
+        assert!(flow_of(&st, (0.0, 0.0, 712.0, 328.0), &refs, 1.0).is_none());
     }
 
     #[test]
