@@ -81,6 +81,43 @@ pub(super) fn tools() -> Vec<Value> {
     ]
 }
 
+/// A screenshot as the agent sees it: a model shows the transparent parts of a picture as black,
+/// so a frame without a fill or a picture with a clear background looked broken. Transparent parts
+/// are drawn over a light checkerboard instead, with a word on it; files and exports keep theirs.
+pub(super) fn show_transparency(result: &mut Value) {
+    use base64::Engine as _;
+    let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) else { return };
+    let mut shown = false;
+    for block in content.iter_mut() {
+        if block.get("type").and_then(Value::as_str) != Some("image") || block.get("mimeType").and_then(Value::as_str) != Some("image/png") {
+            continue;
+        }
+        let Some(data) = block.get("data").and_then(Value::as_str) else { continue };
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else { continue };
+        let Ok(img) = image::load_from_memory(&bytes) else { continue };
+        let mut img = img.to_rgba8();
+        if img.pixels().all(|p| p[3] == 255) {
+            continue;
+        }
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            let a = u32::from(p[3]);
+            let under: u32 = if (x / 8 + y / 8) % 2 == 0 { 255 } else { 222 };
+            for c in 0..3 {
+                p[c] = u8::try_from((u32::from(p[c]) * a + under * (255 - a)) / 255).unwrap_or(255);
+            }
+            p[3] = 255;
+        }
+        let mut out = std::io::Cursor::new(Vec::new());
+        if img.write_to(&mut out, image::ImageFormat::Png).is_ok() {
+            block["data"] = json!(base64::engine::general_purpose::STANDARD.encode(out.into_inner()));
+            shown = true;
+        }
+    }
+    if shown {
+        content.push(json!({"type": "text", "text": "Transparent parts of this screenshot are drawn over a light grey checkerboard (they are transparent in the design, not black or grey)."}));
+    }
+}
+
 /// What `export` and `export_link` render with: the engine's `file.export` parameters, the
 /// result's MIME type and file extension.
 pub(super) fn export_params(args: &Value) -> Result<(Value, &'static str, &'static str), String> {
@@ -142,10 +179,14 @@ fn run(app: &App, doc: figcraft_engine::doc::Document, page: figcraft_engine::do
             let headless = Rc::new(RefCell::new(Headless::with_session(session)));
             let mut server = Server::new(Box::new(Guard { inner: headless })).with_roots(Some(Roots::none()));
             let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
-            server
+            let mut r = server
                 .handle(msg)
                 .and_then(|mut r| r.get_mut("result").map(Value::take))
-                .unwrap_or_else(|| ToolResult::error("the render returned nothing").to_value())
+                .unwrap_or_else(|| ToolResult::error("the render returned nothing").to_value());
+            if name == "screenshot" {
+                show_transparency(&mut r);
+            }
+            r
         }
         Work::Link { params, mime, ext, user, file } => {
             let done = session.execute("file.export", &params).map_err(|e| e.to_string()).and_then(|r| keep_export(app, user, &file, &r, mime, ext));

@@ -244,7 +244,8 @@ fn file_tools() -> Vec<Value> {
             "x": {"type": "number"}, "y": {"type": "number"},
             "width": {"type": "number"}, "height": {"type": "number", "description": "leave out to keep the picture's proportion"},
             "mode": {"type": "string", "enum": ["fill", "fit", "crop", "tile"]},
-            "target": {"type": "integer", "description": "an existing layer to give the picture as its fill, instead of a new layer"},
+            "target": {"type": "integer", "description": "an existing layer to give the picture as its fill, instead of a new layer: it replaces the layer's picture fills (its colour and gradient fills stay)"},
+            "append": {"type": "boolean", "description": "with target: add the picture over its fills instead of replacing its pictures"},
             "name": {"type": "string"},
             "opId": op_id_schema(),
         });
@@ -653,7 +654,13 @@ impl Worker {
                     "The server is busy rendering for other people: try again in a minute, or ask for a smaller picture (maxSize).",
                 );
             };
-            self.server.handle(msg.take()).unwrap_or(Value::Null)
+            let mut r = self.server.handle(msg.take()).unwrap_or(Value::Null);
+            if name == "screenshot"
+                && let Some(result) = r.get_mut("result")
+            {
+                render::show_transparency(result);
+            }
+            r
         } else {
             self.server.handle(msg.take()).unwrap_or(Value::Null)
         };
@@ -848,10 +855,35 @@ impl Worker {
                 p[key] = v.clone();
             }
         }
-        let done = self.exec("image.place", &p)?;
+        // On an existing layer the picture takes the place of its pictures (one undo step), unless
+        // `append` asks to add it over them.
+        let target = args.get("target").and_then(Value::as_u64);
+        let append = args.get("append").and_then(Value::as_bool) == Some(true);
+        let done = match target.filter(|_| !append).map(|t| self.fills_without_pictures(t)).transpose()? {
+            Some(kept) => {
+                let t = target.unwrap_or_default();
+                let steps = json!([
+                    {"command": "node.set", "params": {"ids": [t], "props": {"fills": kept}}},
+                    {"command": "image.place", "params": p},
+                ]);
+                let r = self.exec("command.batch", &json!({"commands": steps, "label": "Replace picture"}))?;
+                r.get(1).cloned().unwrap_or(Value::Null)
+            }
+            None => self.exec("image.place", &p)?,
+        };
         let id = done.get("id").and_then(Value::as_u64).ok_or("the picture made no layer")?;
         let (x, y, w, h) = self.bounds(id).unwrap_or_default();
         Ok(json!({"id": id, "x": x, "y": y, "width": w, "height": h}))
+    }
+
+    /// Layer `id`'s fills without its pictures (its colours and gradients), as `node.set` takes them.
+    fn fills_without_pictures(&self, id: u64) -> Result<Value, String> {
+        let h = self.headless.borrow();
+        let doc = h.session.doc().map_err(|e| e.to_string())?;
+        let n = doc.node(NodeId(id)).ok_or("`target` isn't a layer of this file")?;
+        let all = serde_json::to_value(&n.fills).map_err(|e| e.to_string())?;
+        let kept: Vec<Value> = all.as_array().into_iter().flatten().filter(|f| f.get("type").and_then(Value::as_str) != Some("image")).cloned().collect();
+        Ok(Value::Array(kept))
     }
 
     /// Queue the cursor's way over the layers a call worked on: the ones it made or names, at most

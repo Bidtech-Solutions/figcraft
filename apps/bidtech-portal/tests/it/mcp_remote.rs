@@ -722,3 +722,63 @@ async fn repeated_cards_become_one_component_and_instances_that_keep_their_text(
     assert_eq!(count("INSTANCE").await, 0);
     assert_eq!(count("COMPONENT").await, 0);
 }
+
+/// A WebP picture whose left half is opaque red and right half fully transparent: lossless, or
+/// lossy with a separate alpha channel (VP8X + ALPH + VP8, as sites serve photos and mockups; made
+/// for this test with `cwebp -q 80 -alpha_q 100` from that picture as PNG).
+fn half_clear_webp(lossy: bool) -> Vec<u8> {
+    if lossy {
+        return base64::engine::general_purpose::STANDARD.decode(HALF_CLEAR_LOSSY_WEBP).unwrap();
+    }
+    let img = image::RgbaImage::from_fn(40, 20, |x, _| if x < 20 { image::Rgba([220, 30, 30, 255]) } else { image::Rgba([0, 0, 0, 0]) });
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::WebP).unwrap();
+    out.into_inner()
+}
+
+const HALF_CLEAR_LOSSY_WEBP: &str = "UklGRpoAAABXRUJQVlA4WAoAAAAQAAAAJwAAEwAAQUxQSBQAAAABDzD/ERFCIEA48F9rQEBE/6OEPVZQOCBgAAAA0AMAnQEqKAAUAD5tLJJFpCKhmAQAQAbEoAvf6Vsr/AlThRwmkpsAAP7vKUf+A4p2NO7/9zgf+zgf+zgfxkf2gFNL8pB2UdXPwV/28x7kxvf/28x7hZYLqP1O0BsAAAAA";
+
+/// Layer `id` rendered alone as PNG.
+async fn rendered(w: &Web, token: &str, session: &str, id: u64) -> image::RgbaImage {
+    let shot = payload(&tool(w, token, session, "run_command", json!({"command": "file.export", "params": {"ids": [id], "format": "png"}})).await);
+    let png = base64::engine::general_purpose::STANDARD.decode(shot["data"].as_str().unwrap()).unwrap();
+    image::load_from_memory(&png).unwrap().to_rgba8()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transparent_webp_stays_transparent_and_a_new_picture_replaces_the_old_one() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let mut id = 0;
+    let mut asset = String::new();
+    for lossy in [false, true] {
+        let link = payload(&tool(&w, &ada, &s, "create_upload", json!({"name": "Clear"})).await);
+        let path = link["url"].as_str().unwrap().strip_prefix(SITE).unwrap().to_string();
+        asset = json_of(put(&w, &path, half_clear_webp(lossy)).await).await["asset"].as_str().unwrap().to_string();
+        let placed = payload(&tool(&w, &ada, &s, "place_asset", json!({"asset": asset, "x": 0, "y": 0, "width": 40})).await);
+        id = placed["id"].as_u64().unwrap();
+        let img = rendered(&w, &ada, &s, id).await;
+        let (left, right) = (img.get_pixel(img.width() / 4, img.height() / 2), img.get_pixel(img.width() * 3 / 4, img.height() / 2));
+        assert!(left[3] > 200 && left[0] > 150, "lossy {lossy}: the red half: {left:?}");
+        assert!(right[3] < 30, "lossy {lossy}: the clear half stays clear: {right:?}");
+    }
+    // The agent's own screenshot shows the clear half light (over a checkerboard), never black.
+    let shot = tool(&w, &ada, &s, "screenshot", json!({"ids": [id]})).await;
+    let block = shot["result"]["content"].as_array().unwrap().iter().find(|c| c["type"] == "image").unwrap().clone();
+    let seen = image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(block["data"].as_str().unwrap()).unwrap()).unwrap().to_rgba8();
+    let p = seen.get_pixel(seen.width() * 3 / 4, seen.height() / 2);
+    assert!(p[3] == 255 && p[0] > 200 && p[1] > 200 && p[2] > 200, "light, not black: {p:?}");
+    assert!(shot.to_string().contains("checkerboard"), "and said so");
+
+    // Placing on a layer that has a picture swaps the picture; `append` adds one over it.
+    let fills = |v: &Value| v["fills"].as_array().map(Vec::len).unwrap_or(0);
+    let again = tool(&w, &ada, &s, "place_asset", json!({"asset": asset, "target": id})).await;
+    assert!(!failed(&again), "{again}");
+    let got = payload(&tool(&w, &ada, &s, "get_node", json!({"id": id, "fields": ["fills"]})).await);
+    assert_eq!(fills(&got), 1, "replaced: {got}");
+    assert!(!failed(&tool(&w, &ada, &s, "place_asset", json!({"asset": asset, "target": id, "append": true})).await));
+    let got = payload(&tool(&w, &ada, &s, "get_node", json!({"id": id, "fields": ["fills"]})).await);
+    assert_eq!(fills(&got), 2, "added: {got}");
+}
