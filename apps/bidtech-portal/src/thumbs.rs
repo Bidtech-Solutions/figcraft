@@ -7,27 +7,16 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
-
-use figcraft_collab_net::Invite;
-use figcraft_engine::Session;
-use figcraft_engine::live::Status;
-use serde_json::json;
 
 use crate::browse;
 use crate::web::App;
 
-/// Pictures made at once (each joins the hub and renders).
-const AT_ONCE: usize = 2;
-/// How long a request waits for its turn to make one.
+/// How long a request waits for its turn to make one (joins are shared: [`crate::snapshot`]).
 const WAIT: Duration = Duration::from_secs(20);
-/// How long joining a file may take.
-const JOIN: Duration = Duration::from_secs(20);
 /// How long the hub's list of files (versions, people in them) is reused.
 const LIST: Duration = Duration::from_secs(5);
-/// The ticket a picture is made with lasts this long (seconds).
-const TICKET_SECS: i64 = 120;
 
 /// A file's version and the people in it now, as the hub lists them.
 #[derive(Clone, Copy)]
@@ -39,13 +28,11 @@ struct State {
 pub struct Thumbs {
     dir: PathBuf,
     list: Mutex<Option<(Instant, HashMap<String, State>)>>,
-    busy: Mutex<usize>,
-    turn: Condvar,
 }
 
 impl Thumbs {
     pub fn new(data: &Path) -> Thumbs {
-        Thumbs { dir: data.join("thumbs"), list: Mutex::new(None), busy: Mutex::new(0), turn: Condvar::new() }
+        Thumbs { dir: data.join("thumbs"), list: Mutex::new(None) }
     }
 
     /// The picture of `file` for `user`, a PNG; None when the file has none (an empty page), when
@@ -61,7 +48,7 @@ impl Thumbs {
         if state.people > 0 {
             return Ok(self.latest(file));
         }
-        let Some(_turn) = self.wait_turn() else { return Ok(self.latest(file)) };
+        let Some(_turn) = app.joins.turn(WAIT) else { return Ok(self.latest(file)) };
         // Another request may have made it while this one waited.
         if let Some(kept) = self.kept(file, state.seq) {
             return Ok(kept);
@@ -148,27 +135,6 @@ impl Thumbs {
             }
         }
     }
-
-    fn wait_turn(&self) -> Option<Turn<'_>> {
-        let busy = self.busy.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut busy, timeout) = self.turn.wait_timeout_while(busy, WAIT, |b| *b >= AT_ONCE).unwrap_or_else(PoisonError::into_inner);
-        if timeout.timed_out() && *busy >= AT_ONCE {
-            return None;
-        }
-        *busy += 1;
-        Some(Turn(self))
-    }
-}
-
-/// A turn at making a picture, given back when dropped.
-struct Turn<'a>(&'a Thumbs);
-
-impl Drop for Turn<'_> {
-    fn drop(&mut self) {
-        let mut busy = self.0.busy.lock().unwrap_or_else(PoisonError::into_inner);
-        *busy = busy.saturating_sub(1);
-        self.0.turn.notify_one();
-    }
 }
 
 /// A file id as the store makes them (also names the picture on disk).
@@ -178,29 +144,6 @@ fn valid(file: &str) -> bool {
 
 /// Join `file` as `user` for a moment and render its picture.
 fn make(app: &App, user: i64, file: &str) -> Result<Option<Vec<u8>>, String> {
-    let (_, link) = browse::open_role(&app.db, user, file)?.ok_or("no access")?;
-    let token = app.db.create_ticket(file, user, link, None, crate::db::TicketKind::Web, TICKET_SECS)?;
-    let mut s = Session::empty();
-    s.execute("pref.userName", &json!({ "name": "Preview" })).map_err(|e| e.to_string())?;
-    s.live.install(Box::new(figcraft_collab_net::NetLink::new(Arc::new(|| {}))));
-    let invite = Invite::new(format!("127.0.0.1:{}", app.hub.addr().port()), file, &token).link();
-    s.execute("collab.join", &json!({ "link": invite })).map_err(|e| e.to_string())?;
-    let start = Instant::now();
-    loop {
-        while s.live_poll() && s.live_backlog() {}
-        s.live_sync();
-        let l = s.live();
-        if l.status == Status::Live && l.syncing() {
-            break;
-        }
-        if matches!(l.status, Status::Failed { .. }) || start.elapsed() > JOIN {
-            let _ = s.execute("collab.leave", &json!({}));
-            return Err("couldn't join the file".into());
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let uid = s.live().doc_uid;
-    let doc = s.docs.iter().find(|d| Some(d.uid) == uid).map(|d| d.doc.clone());
-    let _ = s.execute("collab.leave", &json!({}));
-    Ok(doc.and_then(|d| figcraft_engine::cmd::file::thumbnail(&d)))
+    let doc = crate::snapshot::document(app, user, file, "Preview")?;
+    Ok(figcraft_engine::cmd::file::thumbnail(&doc))
 }

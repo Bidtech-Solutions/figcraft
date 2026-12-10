@@ -332,6 +332,14 @@ fn indonesian(en: &str) -> Option<&'static str> {
         "This upload link was used already or has run out. Ask the AI app for a new one." => {
             "Link unggah ini sudah dipakai atau sudah kedaluwarsa. Minta link baru ke aplikasi AI."
         }
+        // Downloads
+        "Download" => "Unduh",
+        "Download as .figcraft" => "Unduh sebagai .figcraft",
+        "Editors and owners can download the file as it is now, to open in FigCraft or keep a copy." => {
+            "Editor dan pemilik bisa mengunduh file dalam keadaan sekarang, untuk dibuka di FigCraft atau disimpan sebagai salinan."
+        }
+        "Only the file's editors and owners can download it." => "Hanya editor dan pemilik file yang bisa mengunduhnya.",
+        "The server is busy: try again in a minute." => "Server sedang sibuk: coba lagi sebentar lagi.",
         // An agent's cursor, as people in the file see it
         "Building {}" => "Membangun {}",
         "Adjusting {}" => "Mengatur {}",

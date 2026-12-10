@@ -86,3 +86,19 @@ async fn editors_add_pictures_viewers_see_them_and_others_find_nothing() {
     assert!(w.f.db.asset(&hero.id).unwrap().is_none());
     assert_eq!(w.get(&format!("/asset/{}", hero.id), Some(&ada)).await.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn editors_download_the_file_as_it_is_now_and_viewers_cannot() {
+    let w = web();
+    let (ada, _) = w.sign_in("ada@example.com").await;
+    let (bo, _) = w.sign_in("bo@example.com").await;
+    let (cy, _) = w.sign_in("cy@example.com").await;
+    let r = w.get(&format!("/file/{}/download", w.f.file), Some(&ada)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(r.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().contains("Poster.figcraft"));
+    let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+    let (doc, _) = figcraft_format::load_bytes(&bytes).unwrap();
+    assert!(!doc.pages.is_empty(), "the download opens as a design");
+    assert_eq!(w.get(&format!("/file/{}/download", w.f.file), Some(&bo)).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(w.get(&format!("/file/{}/download", w.f.file), Some(&cy)).await.status(), StatusCode::NOT_FOUND);
+}

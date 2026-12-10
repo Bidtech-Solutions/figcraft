@@ -95,7 +95,8 @@ fn serve() -> Result<(), String> {
     served
 }
 
-/// Every minute: tickets that expired disconnect; every hour, old rows go.
+/// Every minute: tickets that expired disconnect; at start and every hour, old rows go (with the
+/// exports and upload links past their time).
 async fn housekeeping(app: Arc<App>) {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
     let mut n: u64 = 0;
@@ -103,10 +104,15 @@ async fn housekeeping(app: Arc<App>) {
         tick.tick().await;
         n += 1;
         let a = app.clone();
-        let sweep = n.is_multiple_of(60);
+        let sweep = n == 1 || n.is_multiple_of(60);
         let done = tokio::task::spawn_blocking(move || -> Result<(), String> {
             hub::reconcile(&a.db, &a.hub)?;
-            if sweep { a.db.sweep().and_then(|()| a.db.sweep_oauth()) } else { Ok(()) }
+            if sweep {
+                a.db.sweep()?;
+                a.db.sweep_oauth()?;
+                bidtech_portal::exports::sweep(&a.db, a.blobs.as_ref())?;
+            }
+            Ok(())
         })
         .await;
         match done {

@@ -390,6 +390,14 @@ fn view(me: &Signed, v: &View, error: Option<&str>, said: &Said<'_>) -> Markup {
         @if let Some((email, link)) = said.invited { (invited_note(lang, email, link)) }
         (access_section(me, v))
         @if matches!(v.item, Item::File(_)) { (links_section(me, v, said.new_link)) }
+        @if let Item::File(f) = &v.item {
+            h2 { (lang.t("Download")) }
+            p {
+                a href={ "/file/" (f.id) "/download" } download { (lang.t("Download as .figcraft")) }
+                " "
+                span.muted { (lang.t("Editors and owners can download the file as it is now, to open in FigCraft or keep a copy.")) }
+            }
+        }
         @if !v.embed { (settings_section(me, v)) }
     }
 }

@@ -59,13 +59,14 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "wait_for_changes",
     "select",
     "list_assets",
+    "export_link",
 ];
 /// Layers the cursor visits after one call.
 const CURSOR_STOPS: usize = 12;
 /// The cursor hides after resting this long.
 const CURSOR_REST: Duration = Duration::from_secs(10);
 /// The portal's tools that act on the open file.
-const FILE_TOOLS: &[&str] = &["place_svg", "place_asset", "place_image_url"];
+const FILE_TOOLS: &[&str] = &["place_svg", "place_asset", "place_image_url", "export_link"];
 /// The largest SVG `place_svg` takes.
 const MAX_SVG: usize = 2 * 1024 * 1024;
 /// Tools that render, and so wait for a turn.
@@ -236,6 +237,19 @@ fn file_tools() -> Vec<Value> {
     };
     vec![
         json!({
+            "name": "export_link",
+            "title": "Export as a download link",
+            "description": "Render layers of the open file (PNG, JPG, WebP, SVG or PDF) and keep the result on the portal for a day: returns a link for the person who connected you to download it (signed in, while they may open the file). Use it to hand over finished pictures instead of export, which sends the picture back to you.",
+            "inputSchema": {"type": "object", "properties": {
+                "ids": {"type": "array", "items": {"type": "integer"}, "description": "the layers (default the selection, else the page)"},
+                "format": {"type": "string", "enum": ["png", "jpg", "webp", "svg", "pdf"]},
+                "scale": {"type": "number"},
+                "size": {"type": "string", "description": "e.g. 2x, 1200w, 800h"},
+                "quality": {"type": "number", "description": "JPG and WebP, 0 to 100"},
+            }, "additionalProperties": false},
+            "annotations": annotations("Export as a download link", true, false),
+        }),
+        json!({
             "name": "place_asset",
             "title": "Place asset",
             "description": "Place a picture from list_assets in the open file: a layer with the picture as its fill (SVG becomes vector layers). Returns the layer's id and bounds.",
@@ -347,7 +361,8 @@ export with {\"format\": \"jpg\", \"quality\": 80} is much smaller. Render one s
 - Pictures for the design: from a public address, place_image_url. From the user's computer or your sandbox, \
 create_upload, then upload to the link (`curl -T file <url>`, or the user opens it), then place_asset; pictures already \
 on the portal: list_assets and place_asset. SVG markup: place_svg. Base64 in image.place only for small icons. A \
-sandbox that blocks the network needs the portal's address allowed.";
+sandbox that blocks the network needs the portal's address allowed.
+- Handing over finished pictures or PDFs: export_link gives the person a download link (export sends the picture to you instead).";
 
 /// The engine behind an agent, with only what [`allowed`] lets through.
 struct Guard {
@@ -602,6 +617,7 @@ impl Worker {
             "place_svg" => self.place_svg(args),
             "place_asset" => self.place_asset(args),
             "place_image_url" => self.place_image_url(args),
+            "export_link" => self.export_link(args),
             other => Err(format!("unknown tool `{other}`")),
         }
     }
@@ -703,6 +719,46 @@ impl Worker {
         let mut r = self.place_picture(args, pic.mime, pic.bytes, &name)?;
         r["asset"] = saved;
         Ok(r)
+    }
+
+    /// `export_link`: render, keep the result for a day, and answer with the link to it.
+    fn export_link(&mut self, args: &Value) -> Result<Value, String> {
+        let format = args.get("format").and_then(Value::as_str).unwrap_or("png").to_ascii_lowercase();
+        let (mime, ext) = match format.as_str() {
+            "png" => ("image/png", "png"),
+            "jpg" | "jpeg" => ("image/jpeg", "jpg"),
+            "webp" => ("image/webp", "webp"),
+            "svg" => ("image/svg+xml", "svg"),
+            "pdf" => ("application/pdf", "pdf"),
+            other => return Err(format!("`format` {other} isn't one of png, jpg, webp, svg, pdf")),
+        };
+        let mut p = json!({"format": ext});
+        for key in ["ids", "scale", "size", "quality"] {
+            if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
+                p[key] = v.clone();
+            }
+        }
+        let file = self.file.clone().ok_or("Open a file first")?;
+        let app = self.app.clone();
+        let rendered = {
+            let Some(_turn) = app.mcp.render_turn() else {
+                return Err("The server is busy rendering for other people: try again in a minute.".into());
+            };
+            self.exec("file.export", &p)?
+        };
+        let data = rendered.get("data").and_then(Value::as_str).ok_or("the export returned nothing")?;
+        let data = data.split_once(',').map_or(data, |(_, b)| b);
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|e| format!("the export couldn't be read: {e}"))?;
+        let name = format!("{}.{ext}", app.db.file(&file)?.map(|f| f.name).unwrap_or_else(|| "Export".into()));
+        let token = crate::exports::keep(&app.db, app.blobs.as_ref(), self.user, &file, &name, mime, &bytes)?;
+        Ok(json!({
+            "url": format!("{}/x/{token}", app.cfg.public_url),
+            "name": name,
+            "bytes": bytes.len(),
+            "expiresInSeconds": crate::exports::EXPORT_SECS,
+            "who": "the person who connected you, signed in to the portal",
+        }))
     }
 
     /// Place a kept picture: SVG as vector layers, anything else as a layer filled with it.

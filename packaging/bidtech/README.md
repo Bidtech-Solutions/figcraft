@@ -144,6 +144,10 @@ Halaman **Assets** (sidebar, atau tautan di halaman folder) menyimpan gambar unt
 - Aset di folder mengikuti izin folder itu: viewer ke atas bisa melihat dan memakai, editor ke atas bisa mengunggah, mengganti nama dan menghapus.
 - Aset di tingkat atas hanya untuk pemiliknya.
 - Folder yang dihapus permanen dari Trash ikut menghapus asetnya.
+
+**Unduh `.figcraft`:** editor dan pemilik file bisa mengunduh file dalam keadaan sekarang dari halaman Bagikan (juga dialog Share di editor). Viewer, commenter dan pengunjung lewat link share tidak bisa. Setiap unduhan dicatat di log aktivitas.
+
+Export dari agen dan link unggah yang kedaluwarsa dihapus saat portal mulai dan setiap jam.
 - SVG dikirim dengan `Content-Security-Policy: sandbox`, jadi skrip di dalamnya tidak berjalan.
 
 ## Backup
@@ -189,6 +193,7 @@ Alamat connector: `https://<domain>/mcp`. Claude bekerja **atas nama orang yang 
   - `create_upload` membuat link `https://<domain>/u/<token>` untuk satu gambar: berlaku 10 menit dan sekali pakai, maksimal 20 link aktif per orang. Agen mengunggah dengan `curl -T gambar.png <link>`, atau orangnya membuka link itu di browser. Hasilnya aset biasa, dengan izin orang yang menghubungkan agen.
   - `place_image_url` mengambil gambar dari alamat `https://` publik: maksimal 20 MB, 15 detik, 3 redirect. Alamat loopback, jaringan privat, link-local dan CGNAT ditolak di setiap redirect. Server portal perlu akses internet keluar untuk tool ini.
   - Sandbox claude.ai yang membatasi jaringan perlu domain portal diizinkan supaya `curl` ke link unggah berjalan.
+- `export_link` merender layer (PNG, JPG, WebP, SVG, PDF) dan memberi link `https://<domain>/x/<token>` yang berlaku 24 jam. Link hanya bisa dipakai orang yang menghubungkan agen, setelah login, selama ia masih bisa membuka file asalnya.
 - Font: image portal memuat font antarmuka FigCraft (craft-fonts) dan font brand dari `fonts.lock` (saat ini Plus Jakarta Sans). Font lain bisa dimuat agen per sesi dengan `text.loadFont`.
 - Memori container dibatasi `PORTAL_MEM_LIMIT` (bawaan `6g`). Kalau terlampaui, Docker me-restart container dan editor semua orang tersambung ulang beberapa detik kemudian.
 

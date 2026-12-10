@@ -443,3 +443,30 @@ async fn an_agent_uploads_a_picture_by_a_one_time_link_and_places_it() {
         assert!(failed(&r), "{url}: {r}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_export_link_downloads_for_its_person_only_while_they_may_open_the_file() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let card = json!({"command": "node.create", "params": {"type": "rectangle", "name": "Card", "width": 40, "height": 30}});
+    assert!(!failed(&tool(&w, &ada, &s, "batch", json!({"commands": [card]})).await));
+    let made = tool(&w, &ada, &s, "export_link", json!({"format": "png"})).await;
+    assert!(!failed(&made), "{made}");
+    let path = payload(&made)["url"].as_str().unwrap().strip_prefix(SITE).unwrap().to_string();
+    assert!(path.starts_with("/x/"));
+
+    let (ada_web, _) = w.sign_in("ada@example.com").await;
+    let (bo_web, _) = w.sign_in("bo@example.com").await;
+    let r = w.get(&path, Some(&ada_web)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(r.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().starts_with("attachment"));
+    let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+    assert!(image::load_from_memory(&bytes).is_ok());
+    assert_eq!(w.get(&path, Some(&bo_web)).await.status(), StatusCode::NOT_FOUND, "only for its person");
+    assert_ne!(w.get(&path, None).await.status(), StatusCode::OK, "only signed in");
+    // Once Ada can't open the file (here: it is in the trash), the link stops working too.
+    w.f.db.set_file_trashed(&w.f.file, true).unwrap();
+    assert_eq!(w.get(&path, Some(&ada_web)).await.status(), StatusCode::NOT_FOUND);
+}

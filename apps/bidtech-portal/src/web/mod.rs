@@ -22,6 +22,7 @@ use crate::i18n::Lang;
 mod account;
 mod admin;
 mod assets;
+mod downloads;
 mod editor;
 pub(crate) mod files;
 mod library;
@@ -46,6 +47,8 @@ pub struct App {
     pub mcp: crate::mcp::Sessions,
     /// Pictures of files for the home page.
     pub thumbs: crate::thumbs::Thumbs,
+    /// Turns at joining a file for the portal itself (thumbnails, downloads).
+    pub joins: crate::snapshot::Joins,
     /// Assets, export downloads and fonts ([`crate::blobs`]).
     pub blobs: Arc<dyn crate::blobs::Blobs>,
     /// Where invitation emails go; none without a mail server (the link is shown instead).
@@ -80,6 +83,7 @@ impl App {
             mcp: crate::mcp::Sessions::default(),
             blobs,
             thumbs,
+            joins: crate::snapshot::Joins::default(),
             mail,
             // Twenty invitations a person an hour: enough for a team, too few for spam.
             invites: Limiter::new(3600, 20, u32::MAX),
@@ -126,6 +130,8 @@ pub fn router(app: Shared) -> Router {
         .route("/asset/{id}", get(library::picture).post(library::change))
         .route("/u/{token}", get(library::link_page).post(library::link_upload).put(library::link_upload).layer(DefaultBodyLimit::max(max_upload)))
         .route("/file/{id}/share", get(manage::file_page).post(manage::file_act))
+        .route("/file/{id}/download", get(downloads::file))
+        .route("/x/{token}", get(downloads::export))
         .route("/folder/{id}/share", get(manage::folder_page).post(manage::folder_act))
         .route("/s/{token}", get(manage::open_link))
         .route("/trash", get(trash::trash_page).post(trash::act))

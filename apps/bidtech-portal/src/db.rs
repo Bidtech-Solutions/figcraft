@@ -342,6 +342,18 @@ pub struct UploadLink {
     pub asset: Option<String>,
 }
 
+/// A rendered export kept for its maker to download (`export_link`).
+#[derive(Clone, Debug)]
+pub struct ExportRow {
+    pub blob: String,
+    pub user: i64,
+    pub file: String,
+    /// The download's file name.
+    pub name: String,
+    pub mime: String,
+    pub expires: i64,
+}
+
 /// A picture kept for designs ([`crate::assets`]); its bytes are the blob `assets/<id>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetRow {
@@ -860,6 +872,41 @@ impl Db {
             .execute("UPDATE upload_links SET asset_id = ?2 WHERE hash = ?1 AND asset_id IS NULL AND expires > ?3", params![hash, asset, now])
             .map_err(sql)
             .map(|n| n == 1)
+    }
+
+    pub fn add_export(&self, hash: &str, e: &ExportRow) -> Result<()> {
+        self.c()
+            .execute(
+                "INSERT INTO exports (hash, blob, user_id, file_id, name, mime, expires) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![hash, e.blob, e.user, e.file, e.name, e.mime, e.expires],
+            )
+            .map_err(sql)
+            .map(|_| ())
+    }
+
+    pub fn export(&self, hash: &str) -> Result<Option<ExportRow>> {
+        self.c()
+            .query_row("SELECT blob, user_id, file_id, name, mime, expires FROM exports WHERE hash = ?1", [hash], |r| {
+                Ok(ExportRow { blob: r.get(0)?, user: r.get(1)?, file: r.get(2)?, name: r.get(3)?, mime: r.get(4)?, expires: r.get(5)? })
+            })
+            .optional()
+            .map_err(sql)
+    }
+
+    /// Forget export downloads and upload links past their time at `now`: the blobs of the
+    /// exports, for the caller to delete.
+    pub fn sweep_links(&self, now: i64) -> Result<Vec<String>> {
+        let c = self.c();
+        let blobs = c
+            .prepare("SELECT blob FROM exports WHERE expires <= ?1")
+            .map_err(sql)?
+            .query_map([now], |r| r.get(0))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(sql)?;
+        c.execute("DELETE FROM exports WHERE expires <= ?1", [now]).map_err(sql)?;
+        c.execute("DELETE FROM upload_links WHERE expires <= ?1", [now]).map_err(sql)?;
+        Ok(blobs)
     }
 
     /// `user` opened `file` now (the home page's Recents).
