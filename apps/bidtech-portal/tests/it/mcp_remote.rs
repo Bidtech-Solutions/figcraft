@@ -669,6 +669,30 @@ async fn a_page_snapshot_becomes_frames_text_and_pictures_in_one_undo_step() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_file_the_agent_just_made_opens_and_takes_a_design() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    // As Codex did: make a file no one has opened yet, open it, build in it, list the files.
+    let made = tool(&w, &ada, &s, "create_file", json!({"name": "Masterkos — Desain Dashboard"})).await;
+    assert!(!failed(&made), "{made}");
+    let file = payload(&made)["id"].as_str().unwrap().to_string();
+    let opened = tool(&w, &ada, &s, "open_file", json!({"file": file})).await;
+    assert!(!failed(&opened), "{opened}");
+    let r = tool(
+        &w,
+        &ada,
+        &s,
+        "batch",
+        json!({"commands": [{"command": "node.create", "params": {"type": "frame", "name": "Dashboard", "width": 1440, "height": 900}}]}),
+    )
+    .await;
+    assert!(!failed(&r), "{r}");
+    let listed = tool(&w, &ada, &s, "list_files", json!({})).await;
+    assert!(!failed(&listed) && listed.to_string().contains(&file), "{listed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_uploaded_snapshot_imports_a_band_of_the_page_stacked_as_the_page_stacks_it() {
     let w = web();
     let ada = token_for(&w, "ada@example.com").await;

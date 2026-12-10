@@ -456,6 +456,21 @@ struct Worker {
     measurer: Option<Session>,
 }
 
+/// Takes a worker's session off the open ones when its thread ends, however it ends.
+struct Gone(Arc<App>, String);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        self.0.mcp.open().remove(&self.1);
+    }
+}
+
+/// What a caught panic said (at most 200 characters), for the log and the agent.
+fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    let s = p.downcast_ref::<&str>().map(|s| (*s).to_string()).or_else(|| p.downcast_ref::<String>().cloned());
+    s.unwrap_or_else(|| "no message".into()).chars().take(200).collect()
+}
+
 /// Take `opId` off a tool's arguments: the engine's tools don't know it.
 fn take_op_id(args: &mut Value) -> Result<Option<String>, String> {
     let Some(v) = args.as_object_mut().and_then(|o| o.remove("opId")) else { return Ok(None) };
@@ -1080,6 +1095,23 @@ impl Worker {
         }
     }
 
+    /// After a panic: forget the file and start a fresh engine session, so whatever the panic left
+    /// half done can't fail every later call (list_files included). The agent opens the file again.
+    fn recover(&mut self) {
+        self.file = None;
+        self.cursor.clear();
+        self.cursor_moved = None;
+        self.measurer = None;
+        let fresh = Headless::with_session(Session::new());
+        // The old session may be what is broken: dropping it must not take the worker down too.
+        let old = self.headless.try_borrow_mut().map(|mut h| std::mem::replace(&mut *h, fresh));
+        if let Ok(old) = old
+            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(old))).is_err()
+        {
+            log::error!("mcp {}: the broken session panicked as it closed", self.tag);
+        }
+    }
+
     fn leave(&mut self) {
         self.cursor.clear();
         self.hide_cursor();
@@ -1150,6 +1182,9 @@ impl Sessions {
         }
         let (a, sid) = (app.clone(), id.clone());
         let spawned = std::thread::Builder::new().name("mcp-worker".into()).spawn(move || {
+            // However the thread ends (a panic included), the session goes: a call to it then
+            // says "start again with initialize" instead of waiting on a worker that is gone.
+            let _gone = Gone(a.clone(), sid.clone());
             let mut w = Worker::new(a.clone(), user, grant, &sid);
             let mut last = Instant::now();
             loop {
@@ -1163,17 +1198,42 @@ impl Sessions {
                             continue;
                         }
                         let id = m.get("id").cloned().filter(|i| !i.is_null());
-                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.handle(m))).unwrap_or_else(|_| {
-                            log::error!("mcp {}: a request panicked", w.tag);
-                            // A request (it has an id) always gets an answer.
-                            id.map(|id| json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "internal error: the request failed on the server"}}))
-                        });
+                        let call = m
+                            .pointer("/params/name")
+                            .or_else(|| m.get("method"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("request")
+                            .chars()
+                            .take(40)
+                            .collect::<String>();
+                        let r = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.handle(m))) {
+                            Ok(r) => r,
+                            Err(p) => {
+                                let what = panic_text(p.as_ref());
+                                log::error!("mcp {}: {call} panicked: {what}", w.tag);
+                                let had_file = w.file.is_some();
+                                w.recover();
+                                // A request (it has an id) always gets an answer, which says what
+                                // failed and how to go on.
+                                let next = if had_file { "; the agent left the open file: open_file again to go on" } else { "" };
+                                id.map(|id| {
+                                    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603,
+                                        "message": format!("internal error in {call} on the server ({what}){next}")}})
+                                })
+                            }
+                        };
                         let _ = reply.send(r);
                     }
                     Ok(Job::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                     Err(RecvTimeoutError::Timeout) => {
-                        w.poll();
-                        w.step_cursor();
+                        let kept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            w.poll();
+                            w.step_cursor();
+                        }));
+                        if let Err(p) = kept {
+                            log::error!("mcp {}: keeping the file live panicked: {}", w.tag, panic_text(p.as_ref()));
+                            w.recover();
+                        }
                         if last.elapsed() > IDLE {
                             break;
                         }
@@ -1181,7 +1241,6 @@ impl Sessions {
                 }
             }
             w.leave();
-            a.mcp.open().remove(&sid);
         });
         if let Err(e) = spawned {
             app.mcp.open().remove(&id);

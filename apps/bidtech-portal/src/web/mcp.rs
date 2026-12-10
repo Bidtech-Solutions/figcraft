@@ -104,9 +104,13 @@ pub async fn post(State(app): State<Shared>, headers: HeaderMap, body: Bytes) ->
         let once = futures_util::stream::once(async move {
             let v = match tokio::time::timeout(ANSWER, answer).await {
                 Ok(Ok(Some(v))) => v,
-                Ok(Ok(None)) | Ok(Err(_)) => {
+                Ok(Ok(None)) => {
                     json!({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32603, "message": "the request failed on the server"}})
                 }
+                // The worker went away with the request (the portal restarted, or the session
+                // ended): a new session is the way on.
+                Ok(Err(_)) => json!({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32001,
+                    "message": "the agent session ended on the server: start again with initialize (reconnect the connector)"}}),
                 Err(_) => json!({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": "the request took too long"}}),
             };
             Ok::<_, std::convert::Infallible>(Event::default().event("message").data(v.to_string()))
@@ -119,7 +123,14 @@ pub async fn post(State(app): State<Shared>, headers: HeaderMap, body: Bytes) ->
     }
     let reply = match tokio::time::timeout(ANSWER, answer).await {
         Ok(Ok(r)) => r,
-        _ => return rpc_error(StatusCode::GATEWAY_TIMEOUT, -32000, "the request took too long"),
+        Ok(Err(_)) => {
+            return rpc_error(
+                StatusCode::NOT_FOUND,
+                -32001,
+                "the agent session ended on the server: start again with initialize (reconnect the connector)",
+            );
+        }
+        Err(_) => return rpc_error(StatusCode::GATEWAY_TIMEOUT, -32000, "the request took too long"),
     };
     let mut r = match reply {
         Some(v) => (StatusCode::OK, axum::Json(v)).into_response(),
