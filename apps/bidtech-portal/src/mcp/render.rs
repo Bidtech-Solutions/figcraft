@@ -259,7 +259,7 @@ impl Worker {
             let made = session.execute("node.create", &p).map_err(|e| e.to_string())?;
             let id = made.get("id").and_then(Value::as_u64).ok_or("no text layer")?;
             let b = session.doc().ok().and_then(|d| d.world_bounds(figcraft_engine::doc::NodeId(id)));
-            let _ = session.execute("node.delete", &json!({"ids": [id]}));
+            let _ = session.execute("edit.delete", &json!({"ids": [id]}));
             let b = b.ok_or("the text has no size")?;
             Ok((b.width(), b.height()))
         };

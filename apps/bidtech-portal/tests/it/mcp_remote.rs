@@ -667,3 +667,58 @@ async fn a_page_snapshot_becomes_frames_text_and_pictures_in_one_undo_step() {
     // A page address alone can't be imported.
     assert!(failed(&tool(&w, &ada, &s, "import_dom", json!({"snapshot": "https://example.com/"})).await));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repeated_cards_become_one_component_and_instances_that_keep_their_text() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let mut steps = vec![
+        json!({"command": "node.create", "as": "list", "params": {"type": "frame", "name": "List", "x": 0, "y": 0, "width": 240, "height": 380, "props": {"fill": "#F1F5F9"}}}),
+    ];
+    for (i, title) in ["Card one", "Card two", "Card three"].iter().enumerate() {
+        let card = format!("card{i}");
+        steps.push(json!({"command": "node.create", "as": card, "params": {"type": "frame", "name": format!("Card {i}"), "parent": {"$ref": "list"}, "x": 20, "y": 20 + i * 120, "width": 200, "height": 100, "props": {"fill": "#FFFFFF", "cornerRadius": 8}}}));
+        steps.push(json!({"command": "node.create", "params": {"type": "rectangle", "name": "Badge", "parent": {"$ref": card}, "x": 16, "y": 16, "width": 24, "height": 24, "props": {"fill": "#1E40AF"}}}));
+        steps.push(json!({"command": "node.create", "params": {"type": "text", "text": title, "name": "Title", "parent": {"$ref": card}, "x": 56, "y": 18, "props": {"fontSize": 16}}}));
+    }
+    assert!(!failed(&tool(&w, &ada, &s, "batch", json!({"commands": steps})).await));
+    let list = payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "List"})).await)["layers"][0]["id"].as_u64().unwrap();
+    let before =
+        payload(&tool(&w, &ada, &s, "run_command", json!({"command": "file.export", "params": {"ids": [list], "format": "png"}})).await)["data"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let count = |ty: &'static str| {
+        let (w, ada, s) = (&w, &ada, &s);
+        async move { payload(&tool(w, ada, s, "find_nodes", json!({"type": ty})).await)["total"].as_u64().unwrap() }
+    };
+
+    let plan = payload(&tool(&w, &ada, &s, "tidy_structure", json!({"id": list, "dryRun": true})).await);
+    assert_eq!(plan["components"].as_array().unwrap().len(), 1, "{plan}");
+    assert_eq!(plan["components"][0]["instances"].as_array().unwrap().len(), 2, "{plan}");
+    assert_eq!(count("INSTANCE").await, 0, "a dry run changes nothing");
+
+    let done = tool(&w, &ada, &s, "tidy_structure", json!({"id": list})).await;
+    assert!(!failed(&done), "{done}");
+    assert_eq!(count("COMPONENT").await, 1);
+    assert_eq!(count("INSTANCE").await, 2);
+    for title in ["Card one", "Card two", "Card three"] {
+        assert_eq!(payload(&tool(&w, &ada, &s, "find_nodes", json!({"text": title})).await)["total"], json!(1), "{title} kept");
+    }
+    let laid = payload(&tool(&w, &ada, &s, "get_node", json!({"id": list, "fields": ["layout"]})).await);
+    assert!(!laid["layout"].is_null(), "auto layout: {laid}");
+    // It looks as it did: at most layers lined up a little (auto layout aligns them where the
+    // gaps were uneven), nothing recoloured or lost.
+    let same = payload(&tool(&w, &ada, &s, "compare_reference", json!({"id": list, "data": before})).await);
+    for d in same["differences"].as_array().unwrap() {
+        assert_eq!(d["kind"], "position", "{same}");
+        assert!(d["offset"]["x"].as_f64().unwrap().abs() <= 2.0 && d["offset"]["y"].as_f64().unwrap().abs() <= 2.0, "{same}");
+    }
+
+    // One undo step back.
+    assert!(!failed(&tool(&w, &ada, &s, "undo", json!({})).await));
+    assert_eq!(count("INSTANCE").await, 0);
+    assert_eq!(count("COMPONENT").await, 0);
+}

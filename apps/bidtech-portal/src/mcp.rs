@@ -28,6 +28,7 @@ use crate::roles::Role;
 mod dom;
 mod history;
 mod render;
+mod tidy;
 use crate::web::App;
 
 /// MCP sessions per person, and in all.
@@ -382,7 +383,7 @@ sandbox that blocks the network needs the portal's address allowed.
 - Handing over finished pictures or PDFs: export_link gives the person a download link (export sends the picture to you instead).
 - Before a large change, snapshot_save; snapshot_restore puts the design back (snapshot_list shows them). find_nodes finds layers by name, type or text; compare_reference checks a frame against a screenshot or mock-up.
 - Large frames or long pages: render_start, keep working, then render_result (the connection never waits on the render). measure_text tells how large text sets with the server's fonts before you size a box for it.
-- A web page as a design: run dom_snapshot_script's script in a browser you control, then import_dom with what it returns (the server can't load pages itself).";
+- A web page as a design: run dom_snapshot_script's script in a browser you control, then import_dom with what it returns (the server can't load pages itself). tidy_structure then makes repeated frames components and adds auto layout (try dryRun first).";
 
 /// The engine behind an agent, with only what [`allowed`] lets through.
 struct Guard {
@@ -534,6 +535,7 @@ impl Worker {
                     tools.extend(history::tools());
                     tools.extend(render::tools());
                     tools.extend(dom::tools());
+                    tools.extend(tidy::tools());
                 }
                 Some(r)
             }
@@ -601,6 +603,7 @@ impl Worker {
             && !history::TOOLS.contains(&name)
             && !render::TOOLS.contains(&name)
             && !dom::TOOLS.contains(&name)
+            && !tidy::TOOLS.contains(&name)
         {
             return json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": format!("unknown tool `{name}`")}});
         }
@@ -625,9 +628,11 @@ impl Worker {
                 Err(e) => tool_error(id, e),
             };
         }
-        if FILE_TOOLS.contains(&name) || history::TOOLS.contains(&name) || dom::TOOLS.contains(&name) {
+        if FILE_TOOLS.contains(&name) || history::TOOLS.contains(&name) || dom::TOOLS.contains(&name) || tidy::TOOLS.contains(&name) {
             let done = if FILE_TOOLS.contains(&name) {
                 self.file_tool(name, &args)
+            } else if tidy::TOOLS.contains(&name) {
+                self.tidy_tool(&args)
             } else if dom::TOOLS.contains(&name) {
                 self.dom_tool(name, &args)
             } else {
