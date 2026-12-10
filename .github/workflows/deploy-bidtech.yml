@@ -191,6 +191,11 @@ jobs:
           FIGCRAFT_WASM_MAX_BYTES: ${{ env.WASM_MAX_BYTES }}
         run: packaging/web/package.sh
       - name: Build the portal
+        # With craft-fonts built in: the image has no system fonts, and the agents' engine and the
+        # thumbnails measure and draw text with these (without them, text.fonts was empty).
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: "1"
         run: cargo build --release --locked -p bidtech-portal
       - name: Build and push the image
         env:

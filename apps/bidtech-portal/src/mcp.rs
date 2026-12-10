@@ -8,10 +8,10 @@
 //! ([`allowed`]), checked again for every step of a `command.batch`.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use figcraft_collab_net::Invite;
@@ -34,6 +34,23 @@ const IDLE: Duration = Duration::from_secs(30 * 60);
 const TICKET_SECS: i64 = 12 * 3600;
 /// How long a tool call waits for the server to confirm the agent's changes.
 const CONFIRM: Duration = Duration::from_secs(15);
+/// Renders (screenshots, exports) at once across every session: one agent's large render must not
+/// slow everyone's editor, which shares the process.
+const RENDERS_AT_ONCE: usize = 2;
+/// How long a render waits for its turn.
+const RENDER_WAIT: Duration = Duration::from_secs(60);
+/// The largest side of a screenshot for an agent, in pixels: a model scales larger pictures down
+/// before looking at them, so more pixels only cost time and transfer.
+const SCREENSHOT_MAX: f64 = 1400.0;
+/// Answers kept per session for `opId`, so a call retried after a lost answer isn't run twice.
+const KEPT_ANSWERS: usize = 128;
+/// The longest `opId`.
+const MAX_OP_ID: usize = 64;
+/// Tools that only read: no `saved` status after them, no cursor.
+const READ_ONLY_TOOLS: &[&str] =
+    &["list_commands", "inspect_document", "get_node", "design_context", "screenshot", "export", "export_assets", "wait_for_changes", "select"];
+/// Tools that render, and so wait for a turn.
+const RENDER_TOOLS: &[&str] = &["screenshot", "export", "export_assets"];
 
 /// Engine command namespaces an agent may use: the design itself, not files, preferences,
 /// windows, plugins, libraries or other servers.
@@ -88,6 +105,11 @@ pub fn allowed(cmd: &str, params: &Value) -> Result<(), String> {
 }
 
 fn allowed_at(cmd: &str, params: &Value, depth: usize) -> Result<(), String> {
+    if matches!(cmd, "file.save" | "file.saveAs") {
+        return Err(format!(
+            "`{cmd}` isn't needed here: changes save to the portal automatically, and every call that changes the design says whether the server has saved it (`saved`)"
+        ));
+    }
     let listed = ALLOWED_EXACT.contains(&cmd) || ALLOWED_PREFIXES.iter().any(|p| cmd.starts_with(p));
     if !listed || DENIED.contains(&cmd) {
         return Err(format!("`{cmd}` isn't available to agents on this portal"));
@@ -124,31 +146,74 @@ const ALLOWED_TOOLS: &[&str] = &[
     "wait_for_changes",
 ];
 
+/// The MCP annotations of a portal tool: clients such as Codex ask before tools that may change
+/// something, so the reading ones say they only read.
+fn annotations(title: &str, read_only: bool, idempotent: bool) -> Value {
+    json!({"title": title, "readOnlyHint": read_only, "destructiveHint": false, "idempotentHint": idempotent, "openWorldHint": false})
+}
+
 /// The tools the portal answers itself.
 fn portal_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "list_files",
+            "title": "List files",
             "description": "List the folders and design files you may open on the Bidtech portal: the top level, or inside `folder` (an id). Each has its id and your access (viewer, commenter, editor, owner).",
             "inputSchema": {"type": "object", "properties": {"folder": {"type": "integer", "description": "a folder id from an earlier list_files"}}, "additionalProperties": false},
+            "annotations": annotations("List files", true, true),
         }),
         json!({
             "name": "create_file",
+            "title": "Create file",
             "description": "Make a new, empty design file on the portal, at your top level or inside `folder` (you need editor access there). Returns its id; open it with open_file.",
-            "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "folder": {"type": "integer"}}, "required": ["name"], "additionalProperties": false},
+            "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "folder": {"type": "integer"}, "opId": op_id_schema()}, "required": ["name"], "additionalProperties": false},
+            "annotations": annotations("Create file", false, false),
         }),
         json!({
             "name": "open_file",
+            "title": "Open file",
             "description": "Open a design file from list_files by its id and join it live: every other tool then works on it, and people who have it open see your changes as you make them. Your access is the person's who connected you.",
             "inputSchema": {"type": "object", "properties": {"file": {"type": "string", "description": "a file id from list_files or create_file"}}, "required": ["file"], "additionalProperties": false},
+            "annotations": annotations("Open file", true, true),
         }),
     ]
+}
+
+fn op_id_schema() -> Value {
+    json!({"type": "string", "maxLength": MAX_OP_ID, "description": "Any unique text for this change. Call again with the same opId after a lost answer: if the first call ran, its answer comes back and nothing runs twice."})
+}
+
+/// `tools/list` as agents here see it: the offered tools, with `opId` on those that change the
+/// design and `document` described as the portal takes it.
+fn adjust_tool(t: &mut Value) {
+    let name = t.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+    let Some(props) = t.pointer_mut("/inputSchema/properties").and_then(Value::as_object_mut) else { return };
+    if let Some(d) = props.get_mut("document") {
+        d["description"] = json!("Leave out: you work on the file you opened. Its id or figcraft://file/<id> also works.");
+    }
+    if !READ_ONLY_TOOLS.contains(&name.as_str()) {
+        props.insert("opId".into(), op_id_schema());
+    }
+    if name == "screenshot"
+        && let Some(m) = props.get_mut("maxSize")
+    {
+        m["description"] = json!(format!("Largest side in pixels (default and most {SCREENSHOT_MAX})"));
+    }
 }
 
 const INSTRUCTIONS: &str = "This is the Bidtech FigCraft portal. Files live on the portal, not on this computer: \
 call list_files, then open_file with a file's id (or create_file) before using the other tools. You act with the access of \
 the person who connected you; people in the file see your edits live. Paths on disk, other servers and UI input are not \
-available.";
+available.\n\
+- Saving: changes save to the portal automatically. A call that changes the design ends with `{\"saved\": true}` once the \
+server has them; `saved: false` with a `stage` means they are still on their way.\n\
+- Retrying: give a call that changes the design an `opId` (any unique text). If the answer is lost (a dropped connection, \
+a gateway error), call again with the same `opId`: when the first call already ran, you get its answer and nothing runs \
+twice.\n\
+- `document`: you work on one file at a time, the one you opened; leave `document` out, or pass the file's id or its \
+link figcraft://file/<id>.\n\
+- Pictures for yourself: screenshot is capped at 1400 pixels on its longest side. For a frame full of photos, \
+export with {\"format\": \"jpg\", \"quality\": 80} is much smaller. Render one section at a time on long pages.";
 
 /// The engine behind an agent, with only what [`allowed`] lets through.
 struct Guard {
@@ -204,6 +269,35 @@ struct Worker {
     server: Server,
     /// The file joined, if any.
     file: Option<String>,
+    /// Answers to calls that carried an `opId`, newest last.
+    answers: VecDeque<(String, Value)>,
+    /// A short name for the logs (the start of the session id).
+    tag: String,
+}
+
+/// Take `opId` off a tool's arguments: the engine's tools don't know it.
+fn take_op_id(args: &mut Value) -> Result<Option<String>, String> {
+    let Some(v) = args.as_object_mut().and_then(|o| o.remove("opId")) else { return Ok(None) };
+    match v {
+        Value::Null => Ok(None),
+        Value::String(s) if !s.trim().is_empty() && s.len() <= MAX_OP_ID => Ok(Some(s)),
+        _ => Err(format!("`opId` must be text of 1 to {MAX_OP_ID} characters")),
+    }
+}
+
+/// Whether a `document` argument names the file the worker has open: the portal file id `file`,
+/// its link `figcraft://file/<file>`, or the engine's id `uid` for it (a number, or its link).
+fn names_open_file(document: &Value, file: Option<&str>, uid: Option<u64>) -> bool {
+    match document {
+        Value::Null => true,
+        Value::Number(n) => n.as_u64().is_some_and(|n| Some(n) == uid),
+        Value::String(s) => {
+            let t = s.trim();
+            let t = t.strip_prefix(Session::FILE_LINK_PREFIX).unwrap_or(t);
+            Some(t) == file || (uid.is_some() && t.parse::<u64>().ok() == uid)
+        }
+        _ => false,
+    }
 }
 
 fn tool_error(id: &Value, text: impl Into<String>) -> Value {
@@ -215,10 +309,11 @@ fn tool_json(id: &Value, v: &Value) -> Value {
 }
 
 impl Worker {
-    fn new(app: Arc<App>, user: i64, grant: i64) -> Worker {
+    fn new(app: Arc<App>, user: i64, grant: i64, session: &str) -> Worker {
         let headless = Rc::new(RefCell::new(Headless::with_session(Session::new())));
         let server = Server::new(Box::new(Guard { inner: headless.clone() })).with_roots(Some(Roots::none()));
-        Worker { app, user, grant, agent: "Claude".into(), headless, server, file: None }
+        let tag = session.chars().take(6).collect();
+        Worker { app, user, grant, agent: "Claude".into(), headless, server, file: None, answers: VecDeque::new(), tag }
     }
 
     fn handle(&mut self, msg: Value) -> Option<Value> {
@@ -241,6 +336,7 @@ impl Worker {
                 let mut r = self.server.handle(msg)?;
                 if let Some(Value::Array(tools)) = r.pointer_mut("/result/tools") {
                     tools.retain(|t| t.get("name").and_then(Value::as_str).is_some_and(|n| ALLOWED_TOOLS.contains(&n)));
+                    tools.iter_mut().for_each(adjust_tool);
                     tools.extend(portal_tools());
                 }
                 Some(r)
@@ -250,10 +346,34 @@ impl Worker {
         }
     }
 
-    fn tool(&mut self, id: &Value, msg: Value) -> Value {
+    fn tool(&mut self, id: &Value, mut msg: Value) -> Value {
+        let start = Instant::now();
         let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("").to_string();
-        let args = msg.pointer("/params/arguments").cloned().unwrap_or(json!({}));
-        let portal = match name.as_str() {
+        let mut args = msg.pointer("/params/arguments").cloned().unwrap_or(json!({}));
+        let op = match take_op_id(&mut args) {
+            Ok(op) => op,
+            Err(e) => return tool_error(id, e),
+        };
+        if let Some(kept) = op.as_ref().and_then(|op| self.answers.iter().find(|(o, _)| o == op)) {
+            log::info!("mcp {} {name}: answered again for its opId", self.tag);
+            let mut again = kept.1.clone();
+            again["id"] = id.clone();
+            return again;
+        }
+        let r = self.run_tool(id, &name, args, &mut msg);
+        let ok = r.get("error").is_none() && r.pointer("/result/isError") != Some(&json!(true));
+        log::info!("mcp {} {name}: {} ms, {}", self.tag, start.elapsed().as_millis(), if ok { "ok" } else { "error" });
+        if let Some(op) = op.filter(|_| ok) {
+            if self.answers.len() >= KEPT_ANSWERS {
+                self.answers.pop_front();
+            }
+            self.answers.push_back((op, r.clone()));
+        }
+        r
+    }
+
+    fn run_tool(&mut self, id: &Value, name: &str, mut args: Value, msg: &mut Value) -> Value {
+        let portal = match name {
             "list_files" => Some(self.list_files(&args)),
             "create_file" => Some(self.create_file(&args)),
             "open_file" => Some(self.open_file(&args)),
@@ -265,7 +385,7 @@ impl Worker {
                 Err(e) => tool_error(id, e),
             };
         }
-        if !ALLOWED_TOOLS.contains(&name.as_str()) {
+        if !ALLOWED_TOOLS.contains(&name) {
             return json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": format!("unknown tool `{name}`")}});
         }
         if name != "list_commands" {
@@ -276,9 +396,46 @@ impl Worker {
                 return tool_error(id, "You are no longer in the file (your access changed, or the connection ended): call open_file again.");
             }
         }
-        let r = self.server.handle(msg).unwrap_or(Value::Null);
-        self.confirm();
+        if let Err(e) = self.own_document(&mut args) {
+            return tool_error(id, e);
+        }
+        if name == "screenshot" {
+            let asked = args.get("maxSize").and_then(Value::as_f64).unwrap_or(SCREENSHOT_MAX);
+            args["maxSize"] = json!(asked.min(SCREENSHOT_MAX));
+        }
+        msg["params"]["arguments"] = args;
+        let mut r = if RENDER_TOOLS.contains(&name) {
+            let app = self.app.clone();
+            let Some(_turn) = app.mcp.render_turn() else {
+                return tool_error(
+                    id,
+                    "The server is busy rendering for other people: try again in a minute, or ask for a smaller picture (maxSize).",
+                );
+            };
+            self.server.handle(msg.take()).unwrap_or(Value::Null)
+        } else {
+            self.server.handle(msg.take()).unwrap_or(Value::Null)
+        };
+        if !READ_ONLY_TOOLS.contains(&name) {
+            let saved = self.confirm();
+            if let Some(content) = r.pointer_mut("/result/content").and_then(Value::as_array_mut) {
+                content.push(json!({"type": "text", "text": saved.to_string()}));
+            }
+        }
         r
+    }
+
+    /// Take `document` off `args` when it names the open file (its portal id, its link, or the
+    /// engine's own id for it): the worker holds that file only. Another file is refused.
+    fn own_document(&self, args: &mut Value) -> Result<(), String> {
+        let Some(obj) = args.as_object_mut() else { return Ok(()) };
+        let Some(d) = obj.get("document") else { return Ok(()) };
+        let uid = self.headless.borrow().session.live().doc_uid;
+        if names_open_file(d, self.file.as_deref(), uid) {
+            obj.remove("document");
+            return Ok(());
+        }
+        Err(format!("`document` {d} isn't the file you opened: call open_file with that file's id first (one file at a time)"))
     }
 
     fn live(&self) -> bool {
@@ -286,14 +443,24 @@ impl Worker {
         h.session.live().status == figcraft_engine::live::Status::Live
     }
 
-    /// Wait (a while) until the server has confirmed the agent's changes.
-    fn confirm(&mut self) {
+    /// Wait (a while) until the server has confirmed the agent's changes: `{"saved": true}`, or
+    /// `{"saved": false, "stage": …}` with how far they got.
+    fn confirm(&mut self) -> Value {
         let start = Instant::now();
-        while start.elapsed() < CONFIRM {
+        loop {
             self.poll();
-            let stage = self.headless.borrow().session.live_summary().pointer("/upload/stage").and_then(Value::as_str).map(str::to_string);
-            if !self.live() || matches!(stage.as_deref(), None | Some("saved")) {
-                return;
+            let upload = self.headless.borrow().session.live_summary().get("upload").cloned();
+            let stage = upload.as_ref().and_then(|u| u.get("stage")).and_then(Value::as_str);
+            if matches!(stage, None | Some("saved")) {
+                return json!({"saved": true});
+            }
+            if !self.live() || start.elapsed() >= CONFIRM {
+                let mut v = upload.unwrap_or(Value::Null);
+                v["saved"] = json!(false);
+                if !self.live() {
+                    v["note"] = json!("you left the file before the server confirmed these changes: call open_file again and check them");
+                }
+                return v;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -361,7 +528,7 @@ impl Worker {
                 (l.status == figcraft_engine::live::Status::Live && l.syncing(), matches!(l.status, figcraft_engine::live::Status::Failed { .. }))
             };
             if live {
-                return Ok(json!({"file": file, "name": name, "access": role.id()}));
+                return Ok(json!({"file": file, "name": name, "access": role.id(), "document": format!("{}{file}", Session::FILE_LINK_PREFIX)}));
             }
             if failed || start.elapsed() > Duration::from_secs(30) {
                 self.file = None;
@@ -393,11 +560,37 @@ struct Handle {
 #[derive(Default)]
 pub struct Sessions {
     open: Mutex<HashMap<String, Handle>>,
+    /// Renders running now, across sessions ([`RENDERS_AT_ONCE`]).
+    renders: Mutex<usize>,
+    render_done: Condvar,
+}
+
+/// A turn at rendering, given back when dropped.
+pub struct RenderTurn<'a>(&'a Sessions);
+
+impl Drop for RenderTurn<'_> {
+    fn drop(&mut self) {
+        let mut busy = self.0.renders.lock().unwrap_or_else(PoisonError::into_inner);
+        *busy = busy.saturating_sub(1);
+        self.0.render_done.notify_one();
+    }
 }
 
 impl Sessions {
     fn open(&self) -> std::sync::MutexGuard<'_, HashMap<String, Handle>> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wait for a turn at rendering; None after [`RENDER_WAIT`].
+    pub fn render_turn(&self) -> Option<RenderTurn<'_>> {
+        let busy = self.renders.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut busy, waited) =
+            self.render_done.wait_timeout_while(busy, RENDER_WAIT, |b| *b >= RENDERS_AT_ONCE).unwrap_or_else(PoisonError::into_inner);
+        if waited.timed_out() && *busy >= RENDERS_AT_ONCE {
+            return None;
+        }
+        *busy += 1;
+        Some(RenderTurn(self))
     }
 
     /// Start a session for `user` under `grant`: its id. Refused past the limits.
@@ -413,15 +606,23 @@ impl Sessions {
         }
         let (a, sid) = (app.clone(), id.clone());
         let spawned = std::thread::Builder::new().name("mcp-worker".into()).spawn(move || {
-            let mut w = Worker::new(a.clone(), user, grant);
+            let mut w = Worker::new(a.clone(), user, grant, &sid);
             let mut last = Instant::now();
             loop {
                 match rx.recv_timeout(Duration::from_millis(200)) {
                     Ok(Job::Message(m, reply)) => {
                         last = Instant::now();
+                        // The client gave up waiting (its connection closed) before this request's
+                        // turn: don't run it, so its retry doesn't queue behind work nobody reads.
+                        if reply.is_closed() {
+                            log::info!("mcp {}: skipped a request whose client had left", w.tag);
+                            continue;
+                        }
+                        let id = m.get("id").cloned().filter(|i| !i.is_null());
                         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.handle(m))).unwrap_or_else(|_| {
-                            log::error!("an MCP worker's request panicked");
-                            None
+                            log::error!("mcp {}: a request panicked", w.tag);
+                            // A request (it has an id) always gets an answer.
+                            id.map(|id| json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "internal error: the request failed on the server"}}))
                         });
                         let _ = reply.send(r);
                     }
@@ -481,8 +682,31 @@ impl Sessions {
 
 #[cfg(test)]
 mod tests {
-    use super::allowed;
+    use super::{allowed, names_open_file, take_op_id};
     use serde_json::json;
+
+    #[test]
+    fn document_names_the_open_file_by_portal_id_link_or_engine_id() {
+        let (file, uid) = (Some("724f73bfe0435d0e"), Some(19));
+        for same in [json!("724f73bfe0435d0e"), json!("figcraft://file/724f73bfe0435d0e"), json!(19), json!("figcraft://file/19"), json!(null)] {
+            assert!(names_open_file(&same, file, uid), "{same}");
+        }
+        for other in [json!("c305214df094ee46"), json!("figcraft://file/c305214df094ee46"), json!(17), json!("figcraft://file/17"), json!([1])] {
+            assert!(!names_open_file(&other, file, uid), "{other}");
+        }
+        assert!(!names_open_file(&json!("19"), file, None), "no engine id before the file is joined");
+    }
+
+    #[test]
+    fn op_id_comes_off_the_arguments_and_must_be_short_text() {
+        let mut a = json!({"opId": "abc", "x": 1});
+        assert_eq!(take_op_id(&mut a).unwrap().as_deref(), Some("abc"));
+        assert_eq!(a, json!({"x": 1}), "the engine never sees it");
+        assert_eq!(take_op_id(&mut json!({})).unwrap(), None);
+        for bad in [json!({"opId": 5}), json!({"opId": ""}), json!({"opId": "x".repeat(65)})] {
+            assert!(take_op_id(&mut bad.clone()).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn agents_get_design_commands_only_also_inside_batches() {

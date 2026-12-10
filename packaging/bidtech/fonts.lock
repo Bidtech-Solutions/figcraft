@@ -1,0 +1,11 @@
+# Fonts installed in the portal image (/usr/share/fonts/bidtech): the agents' engine sessions and
+# the file thumbnails measure and draw text with them, as the browser editor does with the fonts
+# built into it. The FigCraft interface fonts (Inter and others) come from craft-fonts, built into
+# the binary; these are the brand typefaces Bidtech's designs use besides them.
+#
+# One file per line: SHA-256, the file name in the image, and the address it is fetched from (a
+# fixed commit). portal-context.sh fetches each and checks it. Licences: ATTRIBUTION.md.
+# Bidtech fork only: AGENTS.md rule 25 keeps fonts in storytold/craft-fonts; this image is ours.
+89b3fb38aa0d275d7a731d0d817a4f1622b316b4d7fbdedcf02ee9099ff68bc8  PlusJakartaSans[wght].ttf  https://raw.githubusercontent.com/google/fonts/8b11abe44fd77de37dc0b451d782c2b21335d684/ofl/plusjakartasans/PlusJakartaSans%5Bwght%5D.ttf
+9529eb888668b6a3c6dd75b6341a2fc5263fb6c9e788822e6117c29dd9e8b115  PlusJakartaSans-Italic[wght].ttf  https://raw.githubusercontent.com/google/fonts/8b11abe44fd77de37dc0b451d782c2b21335d684/ofl/plusjakartasans/PlusJakartaSans-Italic%5Bwght%5D.ttf
+995c7199cab65954f545996326755daee7b63cc6b42b06c13da1f9502ab08a99  PlusJakartaSans-OFL.txt  https://raw.githubusercontent.com/google/fonts/8b11abe44fd77de37dc0b451d782c2b21335d684/ofl/plusjakartasans/OFL.txt

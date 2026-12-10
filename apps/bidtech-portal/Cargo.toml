@@ -39,6 +39,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 tower-http = { version = "0.6", features = ["fs"] }
 # Calling the static file service from a handler (already in the tree through axum).
 tower = { version = "0.5", default-features = false, features = ["util"] }
+# One server-sent event per streamed MCP answer (already in the tree through axum; MIT or Apache-2.0).
+futures-util = { version = "0.3", default-features = false }
 # HTML with escaping checked at compile time.
 maud = { version = "0.27", features = ["axum"] }
 # Passwords.

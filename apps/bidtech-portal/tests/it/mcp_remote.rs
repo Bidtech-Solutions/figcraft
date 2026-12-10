@@ -279,3 +279,75 @@ async fn an_agent_s_edits_show_live_and_disconnecting_it_stops_it() {
     let r = post_json(&w, "/mcp", &json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}), Some(&ada), Some(&s)).await;
     assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
 }
+
+/// The data of the one event a streamed answer carries.
+async fn streamed(r: Response) -> Value {
+    let ct = r.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    assert!(ct.starts_with("text/event-stream"), "{ct}");
+    let body = text(r).await;
+    let data = body.lines().find_map(|l| l.strip_prefix("data:")).unwrap_or_else(|| panic!("no event in {body:?}"));
+    serde_json::from_str(data.trim()).unwrap()
+}
+
+/// How many layers are named `name`.
+async fn named(w: &Web, token: &str, session: &str, name: &str) -> u64 {
+    let found = tool(w, token, session, "run_command", json!({"command": "node.find", "params": {"name": name}})).await;
+    payload(&found)["total"].as_u64().unwrap_or_else(|| panic!("{found}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_name_the_file_by_its_portal_id_retry_safely_and_hear_when_it_is_saved() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+
+    // Reading tools say they only read (clients like Codex ask before the others); tools that change
+    // the design take an opId.
+    let tools = json_of(post_json(&w, "/mcp", &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), Some(&ada), Some(&s)).await).await;
+    let find = |n: &str| tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == n).cloned().unwrap();
+    assert_eq!(find("list_files")["annotations"]["readOnlyHint"], json!(true));
+    assert_eq!(find("create_file")["annotations"]["readOnlyHint"], json!(false));
+    assert!(find("batch")["inputSchema"]["properties"]["opId"].is_object());
+
+    let opened = payload(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await);
+    let link = opened["document"].as_str().unwrap().to_string();
+    assert!(link.ends_with(&w.f.file), "{link}");
+    for d in [json!(w.f.file), json!(link)] {
+        let r = tool(&w, &ada, &s, "inspect_document", json!({"document": d})).await;
+        assert!(!failed(&r), "{d}: {r}");
+    }
+    assert!(failed(&tool(&w, &ada, &s, "inspect_document", json!({"document": "c305214df094ee46"})).await), "another file");
+    // Opened again, the same portal id still works (the engine's own id changes).
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    assert!(!failed(&tool(&w, &ada, &s, "inspect_document", json!({"document": link})).await));
+
+    // A change says it reached the server; the same opId twice runs once.
+    let once = json!({"opId": "make-once", "commands": [{"command": "node.create", "params": {"type": "rectangle", "name": "Once", "x": 0, "y": 0, "width": 10, "height": 10}}]});
+    let first = tool(&w, &ada, &s, "batch", once.clone()).await;
+    assert!(!failed(&first), "{first}");
+    let last = first["result"]["content"].as_array().unwrap().last().unwrap()["text"].as_str().unwrap().to_string();
+    assert_eq!(serde_json::from_str::<Value>(&last).unwrap()["saved"], json!(true), "{first}");
+    let again = tool(&w, &ada, &s, "batch", once).await;
+    assert_eq!(again["result"], first["result"], "the kept answer");
+    assert_eq!(named(&w, &ada, &s, "Once").await, 1, "ran once");
+
+    // Clients that take server-sent events get the answer as one.
+    let call = json!({"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "inspect_document", "arguments": {}}});
+    let r = w
+        .send(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header(header::AUTHORIZATION, format!("Bearer {ada}"))
+                .header("mcp-session-id", &s)
+                .body(Body::from(call.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let v = streamed(r).await;
+    assert_eq!(v["id"], json!(11));
+    assert!(!failed(&v), "{v}");
+}

@@ -1,12 +1,14 @@
 //! `/mcp`: the MCP Streamable HTTP endpoint. Every request carries an OAuth access token; a
-//! session starts with `initialize` and is named by the `Mcp-Session-Id` header after it. Answers
-//! are plain JSON (no server-sent events: the portal never calls the client first).
+//! session starts with `initialize` and is named by the `Mcp-Session-Id` header after it. A tool
+//! call's answer comes as one server-sent event when the client accepts them (with keep-alives
+//! while it runs), else as plain JSON; the portal never calls the client first (GET is refused).
 
 use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
@@ -18,6 +20,8 @@ use crate::mcp::Sessions;
 const SESSION: &str = "mcp-session-id";
 /// The longest a request waits for its worker (a large render or batch).
 const ANSWER: Duration = Duration::from_secs(300);
+/// How often a streamed answer sends a keep-alive comment while it waits.
+const KEEP_ALIVE: Duration = Duration::from_secs(10);
 
 fn rpc_error(status: StatusCode, code: i64, message: &str) -> Response {
     (status, axum::Json(json!({"jsonrpc": "2.0", "id": null, "error": {"code": code, "message": message}}))).into_response()
@@ -87,9 +91,32 @@ pub async fn post(State(app): State<Shared>, headers: HeaderMap, body: Bytes) ->
         },
         (None, false) => return rpc_error(StatusCode::BAD_REQUEST, -32600, "no Mcp-Session-Id: start with initialize"),
     };
+    // A tool call can take minutes (a large render or batch). Answered as server-sent events, the
+    // connection carries a keep-alive comment every few seconds meanwhile, so proxies on the way
+    // (Traefik, the connector's own) don't close it as idle.
+    let streams = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("text/event-stream"));
+    let tool_call = msg.get("method").and_then(Value::as_str) == Some("tools/call");
+    let request_id = msg.get("id").cloned().unwrap_or(Value::Null);
     let Some(answer) = app.mcp.send(&id, grant.id, msg) else {
         return rpc_error(StatusCode::NOT_FOUND, -32001, "no such session: start again with initialize");
     };
+    if streams && tool_call && !new {
+        let once = futures_util::stream::once(async move {
+            let v = match tokio::time::timeout(ANSWER, answer).await {
+                Ok(Ok(Some(v))) => v,
+                Ok(Ok(None)) | Ok(Err(_)) => {
+                    json!({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32603, "message": "the request failed on the server"}})
+                }
+                Err(_) => json!({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": "the request took too long"}}),
+            };
+            Ok::<_, std::convert::Infallible>(Event::default().event("message").data(v.to_string()))
+        });
+        let mut r = Sse::new(once).keep_alive(KeepAlive::new().interval(KEEP_ALIVE)).into_response();
+        r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        // Nginx-style proxies would otherwise hold the events back.
+        r.headers_mut().insert("x-accel-buffering", HeaderValue::from_static("no"));
+        return r;
+    }
     let reply = match tokio::time::timeout(ANSWER, answer).await {
         Ok(Ok(r)) => r,
         _ => return rpc_error(StatusCode::GATEWAY_TIMEOUT, -32000, "the request took too long"),

@@ -40,6 +40,9 @@ services:
       - traefik
     # The hub saves open files on SIGTERM.
     stop_grace_period: 30s
+    # One process holds the pages, the hub, every agent session and the thumbnails: a cap keeps one
+    # runaway render from taking the whole server (Docker restarts the container past it).
+    mem_limit: ${PORTAL_MEM_LIMIT:-6g}
     logging:
       driver: json-file
       options:

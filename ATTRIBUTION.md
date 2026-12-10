@@ -35,6 +35,16 @@ Release builds embed fonts from the optional craft-fonts build input
 The central catalog also contains Adobe-authored Source Sans 3 and Source Serif 4.
 FigCraft filters both families from every build in accordance with its asset policy.
 
+### Fonts in the Bidtech portal image (fork only)
+
+`packaging/bidtech/fonts.lock` lists fonts fetched at a fixed commit, checked by SHA-256 and copied into
+the portal's container image (`/usr/share/fonts/bidtech`), with their licence file. They are not in
+this repository. Bidtech fork only: upstream FigCraft keeps fonts in craft-fonts (AGENTS.md rule 25).
+
+| Family | Licence | Upstream |
+|---|---|---|
+| Plus Jakarta Sans | SIL Open Font License 1.1 | [Google Fonts / Plus Jakarta Sans](https://github.com/google/fonts/tree/8b11abe44fd77de37dc0b451d782c2b21335d684/ofl/plusjakartasans), [tokotype/PlusJakartaSans](https://github.com/tokotype/PlusJakartaSans) |
+
 egui's default fonts (compiled into the `egui`/`epaint` crates) keep their own licences (OFL / Apache-2.0 / Ubuntu Font Licence); see those crates.
 
 ## egui dependency font icons

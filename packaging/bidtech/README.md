@@ -166,6 +166,14 @@ Alamat connector: `https://<domain>/mcp`. Claude bekerja **atas nama orang yang 
 - Alat yang tersedia: `list_files`, `open_file` (wajib sebelum alat desain), `create_file`, lalu alat desain bawaan FigCraft (`run_command`, `batch`, `create_node`, `set_properties`, `inspect_document`, `get_node`, `screenshot`, `export`, `undo`, `redo`, dan lainnya). Perintah dibatasi ke perintah desain, juga di dalam `batch`. Agen tidak bisa menulis atau membaca file di server: `export` mengembalikan hasilnya di balasan.
 - Memutus: menu **Aplikasi terhubung** (`/account/apps`) mencabut aplikasi dan menghentikan agennya seketika. Menonaktifkan orang juga menghentikan agennya; mencabut aksesnya ke sebuah file mengeluarkan agennya dari file itu.
 - Batas: 4 sesi MCP per orang dan 32 total; sesi berhenti setelah 30 menit diam. Token akses berlaku 1 jam dan diperbarui otomatis; tanpa dipakai 30 hari aplikasi harus dihubungkan lagi.
+- Penyimpanan: perubahan agen tersimpan otomatis di server. Setiap alat yang mengubah desain diakhiri `{"saved": true}` setelah server menerimanya. `file.save` tidak diperlukan dan ditolak dengan penjelasan.
+- Mengulang dengan aman: alat yang mengubah desain menerima `opId`. Kalau balasan hilang (koneksi putus, 502), agen memanggil lagi dengan `opId` yang sama dan mendapat jawaban pertama tanpa perintahnya dijalankan dua kali. Permintaan yang ditinggal klien sebelum gilirannya tidak dijalankan.
+- `document` boleh dikosongkan, atau diisi id file portal atau `figcraft://file/<id>`. Agen bekerja pada satu file, yaitu yang dibuka lewat `open_file`.
+- Render: screenshot untuk agen paling besar 1400 px di sisi terpanjang. Paling banyak 2 render berjalan sekaligus untuk semua orang; render lain menunggu maksimal 1 menit.
+- Jawaban alat dikirim sebagai server-sent event dengan keep-alive setiap 10 detik bila klien menerimanya (claude.ai dan Claude Code menerimanya), supaya render atau batch yang lama tidak diputus proxy sebagai koneksi diam. **Jangan pasang middleware `compress` atau `buffering` Traefik di route situs ini**: keduanya menahan event sampai selesai.
+- Codex: "MCP tool call requires approval, but approval policy is never" adalah pengaturan persetujuan di Codex, bukan penolakan server. Alat yang hanya membaca ditandai `readOnlyHint`.
+- Font: image portal memuat font antarmuka FigCraft (craft-fonts) dan font brand dari `fonts.lock` (saat ini Plus Jakarta Sans). Font lain bisa dimuat agen per sesi dengan `text.loadFont`.
+- Memori container dibatasi `PORTAL_MEM_LIMIT` (bawaan `6g`). Kalau terlampaui, Docker me-restart container dan editor semua orang tersambung ulang beberapa detik kemudian.
 
 ## Workflow upstream dan sinkron dengan FigCraft asli
 

@@ -9,6 +9,9 @@
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY bidtech-portal /usr/local/bin/bidtech-portal
 COPY site /srv/app
+# The brand fonts (fonts.lock): the image has no others, and the agents' engine and the thumbnails
+# find fonts here as on any Linux.
+COPY fonts /usr/share/fonts/bidtech
 COPY --chown=nonroot:nonroot data /data
 ENV PORTAL_DATA=/data \
     PORTAL_SITE=/srv/app \
