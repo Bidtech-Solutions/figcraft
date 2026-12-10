@@ -127,6 +127,21 @@ button.danger:hover { background: var(--danger); border-color: var(--danger); fi
 .item .sub { color: var(--muted); }
 .item a.act { position: relative; z-index: 1; color: var(--link); white-space: nowrap; }
 
+.lead { margin: -10px 0 22px; max-width: 70ch; }
+label.check { display: flex; gap: 8px; align-items: flex-start; margin: 14px 0 4px; }
+label.check input { margin-top: 3px; }
+.empty { border: 1px dashed var(--line-strong); border-radius: 8px; padding: 36px 20px; text-align: center; color: var(--muted); }
+.empty svg.i { width: 36px; height: 36px; stroke-width: 1.2; }
+.empty p { margin: 8px 0 0; color: var(--fg); }
+.empty p.muted { margin-top: 2px; color: var(--muted); }
+.items.fonts { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+.font .specimen { display: flex; flex-direction: column; gap: 6px; padding: 18px 18px 16px; background: var(--canvas); border-bottom: 1px solid var(--line); min-height: 150px; overflow: hidden; }
+.font .specimen .aa { font-size: 44px; line-height: 1; }
+.font .specimen .pangram { font-size: 16px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.font .specimen .weights { display: flex; gap: 12px; margin-top: auto; font-size: 13px; color: var(--muted); }
+.font .meta strong.name { display: block; font-size: 14px; padding-right: 40px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.font .meta .sub { display: block; }
+
 .center { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--canvas); }
 .authbox { width: min(420px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 28px 32px; }
 .authbox .brandmark { padding: 0 0 18px; justify-content: center; }

@@ -5,12 +5,13 @@ use axum::Form;
 use axum::extract::{Multipart, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use maud::html;
+use maud::{Markup, html};
 use serde::Deserialize;
 
-use super::pages::{self, csrf, page};
+use super::pages::{self, csrf, icon, page};
 use super::{Problem, Shared, Signed, blocking, internal, no_store, see_other};
 use crate::db::FontRow;
+use crate::i18n::Lang;
 
 /// `GET /admin/fonts`.
 pub async fn list(State(app): State<Shared>, me: Signed) -> Result<Response, Problem> {
@@ -20,43 +21,105 @@ pub async fn list(State(app): State<Shared>, me: Signed) -> Result<Response, Pro
     Ok(view(&me, &fonts, None, StatusCode::OK))
 }
 
+/// The weights to show a font in: a few common ones inside a variable font's range, or its one.
+fn sample_weights(f: &FontRow) -> Vec<i64> {
+    if f.weight_min == f.weight_max {
+        return vec![f.weight_min];
+    }
+    let mut w: Vec<i64> = [300, 400, 600, 800].into_iter().filter(|w| (f.weight_min..=f.weight_max).contains(w)).collect();
+    if w.is_empty() {
+        w = vec![f.weight_min, f.weight_max];
+    }
+    w
+}
+
+/// How the font draws, in words: its style and weights.
+fn shape(lang: Lang, f: &FontRow) -> String {
+    if f.weight_min == f.weight_max {
+        format!("{} · {}", f.style, f.weight_min)
+    } else {
+        lang.f("Variable · weights {}", &format!("{}–{}", f.weight_min, f.weight_max))
+    }
+}
+
+fn card(lang: Lang, token: &str, f: &FontRow) -> Markup {
+    let action = format!("/admin/font/{}", f.id);
+    let ask_id = format!("delete-font-{}", f.id);
+    let name = format!("{} {}", f.family, f.style);
+    let ask = pages::Ask {
+        id: &ask_id,
+        question: &lang.f("Delete {}?", &name),
+        detail: lang
+            .t("A deleted font stays in use on the server until it restarts. Text that used it keeps its words and is drawn with another font."),
+        action: &action,
+        yes: lang.t("Delete"),
+    };
+    // Each card draws in its own font (the @font-face rules on the page); the family name is
+    // the portal's own (`lib-<id>`), never the font's text.
+    let face = format!("font-family: \"lib-{}\", system-ui, sans-serif;{}", f.id, if f.italic { " font-style: italic;" } else { "" });
+    html! {
+        li.item.font {
+            div.specimen style=(face) aria-hidden="true" {
+                span.aa { "Aa" }
+                span.pangram { (lang.t("The quick brown fox jumps over the lazy dog")) }
+                @if f.weight_min != f.weight_max {
+                    span.weights { @for w in sample_weights(f) { span style={ "font-weight: " (w) } { (w) } } }
+                }
+            }
+            div.meta {
+                div {
+                    strong.name { (f.family) }
+                    span.sub { (shape(lang, f)) }
+                    span.sub { (f.file_name) " · " (super::library::size(f.bytes)) " · " (pages::date(f.created)) }
+                }
+                div.acts {
+                    (pages::confirm(
+                        lang,
+                        &ask,
+                        html! { button.iconbtn type="button" popovertarget=(ask_id) aria-label=(lang.f("Delete {}", &name)) title=(lang.t("Delete")) { (icon("trash")) } },
+                        html! { (csrf(token)) input type="hidden" name="action" value="delete"; },
+                    ))
+                }
+            }
+        }
+    }
+}
+
 fn view(me: &Signed, fonts: &[FontRow], error: Option<&str>, status: StatusCode) -> Response {
     let lang = me.lang;
+    let faces: String = fonts
+        .iter()
+        .map(|f| {
+            format!(
+                "@font-face {{ font-family: \"lib-{0}\"; src: url(\"/fonts/{0}\"); font-weight: {1} {2}; font-display: swap; }}\n",
+                f.id, f.weight_min, f.weight_max
+            )
+        })
+        .collect();
     let body = html! {
+        @if !faces.is_empty() { style { (maud::PreEscaped(faces)) } }
         h1 { (lang.t("Fonts")) }
-        p.muted { (lang.t("Fonts here are used by everyone's editor, by the AI apps and by the pictures the portal makes, so designs look the same for everyone.")) }
+        p.muted.lead { (lang.t("Fonts here are used by everyone's editor, by the AI apps and by the pictures the portal makes, so designs look the same for everyone.")) }
         (pages::message(error, None))
-        h2 { (lang.t("Add a font")) }
-        form.panel method="post" action="/admin/fonts" enctype="multipart/form-data" {
-            (csrf(&me.csrf))
-            label for="font-files" { (lang.t("Font files (TTF, OTF, TTC or OTC)")) }
-            input #font-files type="file" name="files" multiple required accept=".ttf,.otf,.ttc,.otc,font/ttf,font/otf,font/collection";
-            p { label { input type="checkbox" name="licence" value="1" required; " " (lang.t("Our licence lets us use these fonts on this server and share them with everyone in the organisation.")) } }
-            p { button type="submit" { (lang.t("Add")) } }
-        }
-        @if fonts.is_empty() {
-            p.muted { (lang.t("No fonts in the library yet.")) }
-        } @else {
-            table {
-                thead { tr { th scope="col" { (lang.t("Family")) } th scope="col" { (lang.t("Style")) } th scope="col" { (lang.t("File")) } th scope="col" { (lang.t("Added")) } th scope="col" { (lang.t("Actions")) } } }
-                tbody {
-                    @for f in fonts {
-                        tr {
-                            td { (f.family) }
-                            td { (f.style) }
-                            td.muted { (f.file_name) " · " (super::library::size(f.bytes)) }
-                            td.muted { (pages::date(f.created)) }
-                            td {
-                                form method="post" action={ "/admin/font/" (f.id) } {
-                                    (csrf(&me.csrf))
-                                    button.quiet type="submit" name="action" value="delete" aria-label=(lang.f("Delete {}", &format!("{} {}", f.family, f.style))) { (lang.t("Delete")) }
-                                }
-                            }
-                        }
+        div.cards {
+            details open[fonts.is_empty() || error.is_some()] {
+                summary { span.ico { (icon("type")) } span { strong { (lang.t("Add a font")) } span.sub { (lang.t("TTF, OTF, TTC or OTC, up to 50 MB each")) } } }
+                div.more {
+                    form method="post" action="/admin/fonts" enctype="multipart/form-data" {
+                        (csrf(&me.csrf))
+                        label for="font-files" { (lang.t("Font files (TTF, OTF, TTC or OTC)")) }
+                        input #font-files type="file" name="files" multiple required accept=".ttf,.otf,.ttc,.otc,font/ttf,font/otf,font/collection";
+                        label.check { input type="checkbox" name="licence" value="1" required; span { (lang.t("Our licence lets us use these fonts on this server and share them with everyone in the organisation.")) } }
+                        p { button type="submit" { (lang.t("Add")) } }
                     }
                 }
             }
-            p.muted { (lang.t("A deleted font stays in use on the server until it restarts. Text that used it keeps its words and is drawn with another font.")) }
+        }
+        @if fonts.is_empty() {
+            div.empty { (icon("type")) p { (lang.t("No fonts in the library yet.")) } p.muted { (lang.t("Add the typefaces your designs use, such as the brand font.")) } }
+        } @else {
+            h2 { (lang.f("In the library ({})", &fonts.len().to_string())) }
+            ul.items.fonts role="list" { @for f in fonts { (card(lang, &me.csrf, f)) } }
         }
     };
     let mut r = (status, page(lang, lang.t("Fonts"), Some((&me.user.name, &me.csrf, me.user.admin)), body)).into_response();

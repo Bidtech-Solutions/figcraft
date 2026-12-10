@@ -361,6 +361,11 @@ fn indonesian(en: &str) -> Option<&'static str> {
         "That isn't a font file (TTF, OTF, TTC or OTC)." => "Itu bukan file font (TTF, OTF, TTC atau OTC).",
         "That font file is in the library already." => "File font itu sudah ada di library.",
         "Confirm that your licence allows it." => "Pastikan lisensinya mengizinkan.",
+        "Variable · weights {}" => "Variable · ketebalan {}",
+        "The quick brown fox jumps over the lazy dog" => "Muharjo seorang xenofobia universal yang takut pada warga jazirah, contohnya Qatar",
+        "TTF, OTF, TTC or OTC, up to 50 MB each" => "TTF, OTF, TTC atau OTC, maksimal 50 MB per file",
+        "Add the typefaces your designs use, such as the brand font." => "Tambahkan font yang dipakai desain Anda, misalnya font brand.",
+        "In the library ({})" => "Di library ({})",
         // An agent's cursor, as people in the file see it
         "Building {}" => "Membangun {}",
         "Adjusting {}" => "Mengatur {}",

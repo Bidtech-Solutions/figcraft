@@ -25,19 +25,35 @@ pub fn blob_key(id: &str) -> String {
     format!("fonts/{id}")
 }
 
-/// The family and style of the first face in `bytes` (a .ttf, .otf, .ttc or .otc file).
-pub fn read_names(bytes: &[u8]) -> std::result::Result<(String, String), Refused> {
+/// What a font file holds, from its first face.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontInfo {
+    pub family: String,
+    pub style: String,
+    /// The weights it draws: one for a static font, the `wght` axis's range for a variable one.
+    pub weight_min: i64,
+    pub weight_max: i64,
+    pub italic: bool,
+}
+
+/// What the first face in `bytes` (a .ttf, .otf, .ttc or .otc file) is.
+pub fn read_names(bytes: &[u8]) -> std::result::Result<FontInfo, Refused> {
     if bytes.len() > MAX_BYTES {
         return Err("The font file is too large.");
     }
     let shared = figcraft_text::fontdb::FontBytes::Shared(Arc::new(bytes.to_vec()));
     let face = figcraft_text::fontdb::Face::from_bytes(shared, 0, None, None).ok_or("That isn't a font file (TTF, OTF, TTC or OTC).")?;
-    Ok((face.family.clone(), face.style.clone()))
+    let (weight_min, weight_max) = match face.axes.iter().find(|a| a.tag == "wght") {
+        // Whole weights, within what CSS takes.
+        Some(a) => (a.min.round().clamp(1.0, 1000.0) as i64, a.max.round().clamp(1.0, 1000.0) as i64),
+        None => (i64::from(face.weight), i64::from(face.weight)),
+    };
+    Ok(FontInfo { family: face.family.clone(), style: face.style.clone(), weight_min, weight_max, italic: face.italic })
 }
 
 /// Add a font file `user` (an administrator) uploaded, and load it. `Ok(Err)`: refused, with why.
 pub fn add(db: &Db, blobs: &dyn Blobs, user: i64, file_name: &str, bytes: &[u8]) -> Result<std::result::Result<FontRow, Refused>> {
-    let (family, style) = match read_names(bytes) {
+    let info = match read_names(bytes) {
         Ok(n) => n,
         Err(why) => return Ok(Err(why)),
     };
@@ -48,13 +64,16 @@ pub fn add(db: &Db, blobs: &dyn Blobs, user: i64, file_name: &str, bytes: &[u8])
     let base = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
     let f = FontRow {
         id: crate::assets::new_id()?,
-        family,
-        style,
+        family: info.family,
+        style: info.style,
         file_name: crate::db::clean_name(base).unwrap_or_else(|_| "font".into()),
         sha256,
         bytes: i64::try_from(bytes.len()).unwrap_or(i64::MAX),
         added_by: Some(user),
         created: crate::secret::now(),
+        weight_min: info.weight_min,
+        weight_max: info.weight_max,
+        italic: info.italic,
     };
     blobs.put(&blob_key(&f.id), bytes)?;
     if let Err(e) = db.add_font(&f) {
@@ -81,7 +100,15 @@ pub fn load_all(db: &Db, blobs: &dyn Blobs) -> Result<Vec<String>> {
     let mut families = Vec::new();
     for f in db.fonts()? {
         match blobs.get(&blob_key(&f.id)) {
-            Ok(Some(bytes)) => families.extend(figcraft_text::load_font_bytes(bytes)),
+            Ok(Some(bytes)) => {
+                // Fonts added before the weights were kept get them now.
+                if let Ok(i) = read_names(&bytes)
+                    && (i.weight_min, i.weight_max, i.italic) != (f.weight_min, f.weight_max, f.italic)
+                {
+                    db.set_font_shape(&f.id, i.weight_min, i.weight_max, i.italic)?;
+                }
+                families.extend(figcraft_text::load_font_bytes(bytes));
+            }
             Ok(None) => log::warn!("font {} ({} {}) has no file in {}", f.id, f.family, f.style, blobs.describe()),
             Err(e) => log::warn!("font {} ({} {}): {e}", f.id, f.family, f.style),
         }

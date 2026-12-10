@@ -202,6 +202,13 @@ CREATE TABLE fonts (
     created INTEGER NOT NULL
 );
 ",
+    // The weights a library font draws (a variable font: its range) and whether it is italic, for
+    // its preview on /admin/fonts.
+    r"
+ALTER TABLE fonts ADD COLUMN weight_min INTEGER NOT NULL DEFAULT 400;
+ALTER TABLE fonts ADD COLUMN weight_max INTEGER NOT NULL DEFAULT 400;
+ALTER TABLE fonts ADD COLUMN italic INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -354,9 +361,13 @@ pub struct FontRow {
     pub bytes: i64,
     pub added_by: Option<i64>,
     pub created: i64,
+    /// The weights it draws: one for a static font, a range for a variable one.
+    pub weight_min: i64,
+    pub weight_max: i64,
+    pub italic: bool,
 }
 
-const FONT_COLS: &str = "id, family, style, file_name, sha256, bytes, added_by, created";
+const FONT_COLS: &str = "id, family, style, file_name, sha256, bytes, added_by, created, weight_min, weight_max, italic";
 
 fn font_row(r: &Row<'_>) -> rusqlite::Result<FontRow> {
     Ok(FontRow {
@@ -368,6 +379,9 @@ fn font_row(r: &Row<'_>) -> rusqlite::Result<FontRow> {
         bytes: r.get(5)?,
         added_by: r.get(6)?,
         created: r.get(7)?,
+        weight_min: r.get(8)?,
+        weight_max: r.get(9)?,
+        italic: r.get(10)?,
     })
 }
 
@@ -906,8 +920,8 @@ impl Db {
     pub fn add_font(&self, f: &FontRow) -> Result<()> {
         self.c()
             .execute(
-                &format!("INSERT INTO fonts ({FONT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"),
-                params![f.id, f.family, f.style, f.file_name, f.sha256, f.bytes, f.added_by, f.created],
+                &format!("INSERT INTO fonts ({FONT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"),
+                params![f.id, f.family, f.style, f.file_name, f.sha256, f.bytes, f.added_by, f.created, f.weight_min, f.weight_max, f.italic],
             )
             .map_err(sql)
             .map(|_| ())
@@ -926,6 +940,14 @@ impl Db {
 
     pub fn font_by_hash(&self, sha256: &str) -> Result<Option<FontRow>> {
         self.c().query_row(&format!("SELECT {FONT_COLS} FROM fonts WHERE sha256 = ?1"), [sha256], font_row).optional().map_err(sql)
+    }
+
+    /// Font `id`'s weights and italic, as read from its file.
+    pub fn set_font_shape(&self, id: &str, weight_min: i64, weight_max: i64, italic: bool) -> Result<()> {
+        self.c()
+            .execute("UPDATE fonts SET weight_min = ?2, weight_max = ?3, italic = ?4 WHERE id = ?1", params![id, weight_min, weight_max, italic])
+            .map_err(sql)
+            .map(|_| ())
     }
 
     pub fn delete_font(&self, id: &str) -> Result<()> {
