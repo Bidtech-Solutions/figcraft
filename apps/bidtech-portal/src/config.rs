@@ -18,6 +18,10 @@ pub struct PortalConfig {
     pub max_file_mb: u64,
     /// Download the icon libraries agents place icons from (`PORTAL_ICONS`, default on; `0` off).
     pub icons: bool,
+    /// Agent (MCP) sessions one person may have open at once (`PORTAL_MCP_PER_USER`, default 16).
+    pub mcp_per_user: usize,
+    /// Agent sessions open at once on the server (`PORTAL_MCP_SESSIONS`, default 64).
+    pub mcp_sessions: usize,
     /// How long a sign-in lasts, in seconds.
     pub session_secs: i64,
     /// The first administrator, made when there are no accounts.
@@ -95,6 +99,8 @@ impl PortalConfig {
             trusted_proxy: get("PORTAL_TRUSTED_PROXY"),
             max_file_mb: number("PORTAL_MAX_FILE_MB", 64)?,
             icons: get("PORTAL_ICONS").is_none_or(|v| v != "0"),
+            mcp_per_user: usize::try_from(number("PORTAL_MCP_PER_USER", 16)?.clamp(1, 256)).unwrap_or(16),
+            mcp_sessions: usize::try_from(number("PORTAL_MCP_SESSIONS", 64)?.clamp(1, 1024)).unwrap_or(64),
             session_secs: i64::try_from(days * 86_400).unwrap_or(i64::MAX),
             bootstrap_email: get("PORTAL_BOOTSTRAP_ADMIN_EMAIL"),
             bootstrap_password: get("PORTAL_BOOTSTRAP_ADMIN_PASSWORD"),

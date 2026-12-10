@@ -33,8 +33,6 @@ mod tidy;
 use crate::web::App;
 
 /// MCP sessions per person, and in all.
-const PER_USER: usize = 4;
-const IN_ALL: usize = 32;
 /// A session nobody used for this long ends.
 const IDLE: Duration = Duration::from_secs(30 * 60);
 /// How long a worker's ticket to a file works (opening the file again makes a new one).
@@ -220,7 +218,10 @@ fn portal_tools() -> Vec<Value> {
             "name": "open_file",
             "title": "Open file",
             "description": "Open a design file from list_files by its id and join it live: every other tool then works on it, and people who have it open see your changes as you make them. Your access is the person's who connected you.",
-            "inputSchema": {"type": "object", "properties": {"file": {"type": "string", "description": "a file id from list_files or create_file"}}, "required": ["file"], "additionalProperties": false},
+            "inputSchema": {"type": "object", "properties": {
+                "file": {"type": "string", "description": "a file id from list_files or create_file"},
+                "as": {"type": "string", "description": "a name for this session, when several of your agents work in the file at once (e.g. Builder-2): people see it on its cursor"},
+            }, "required": ["file"], "additionalProperties": false},
             "annotations": annotations("Open file", true, true),
         }),
         json!({
@@ -429,7 +430,7 @@ network needs the portal's address allowed.
 - Speed: the calls of one session run one after another, so don't send many small calls at once; put the work in one \
 call: batch (SVG inside it with edit.pasteReplace, icons with icons.insert then node.reparent), or the items of \
 place_svg, place_icon and place_image_url (one undo step each; place_image_url fetches its pictures at the same \
-time). For work truly side by side, open more sessions.
+time). For work truly side by side, open more sessions, each with its own name (open_file {as}).
 - Handing over finished pictures or PDFs: export_link gives the person a download link (export sends the picture to you instead).
 - Before a large change, snapshot_save; snapshot_restore puts the design back (snapshot_list shows them). find_nodes finds layers by name, type or text; compare_reference checks a frame against a screenshot or mock-up.
 - Large frames or long pages: render_start, keep working, then render_result (the connection never waits on the render). measure_text tells how large text sets with the server's fonts before you size a box for it.
@@ -505,6 +506,8 @@ struct Worker {
     measurer: Option<Session>,
     /// The current call joined the file again first (its answer says so).
     rejoined: bool,
+    /// This session's own name (`open_file {as}`), before the app's.
+    label: Option<String>,
     /// Changes not yet confirmed by the server when the last answer was given: the next answer
     /// says where they got.
     unsaved: bool,
@@ -583,6 +586,7 @@ impl Worker {
             renders: render::Jobs::new(),
             measurer: None,
             rejoined: false,
+            label: None,
             unsaved: false,
             lost: None,
             status_given: false,
@@ -1074,6 +1078,10 @@ impl Worker {
 
     fn open_file(&mut self, args: &Value) -> Result<Value, String> {
         let file = args.get("file").and_then(Value::as_str).ok_or("`file` must be a file id")?.to_string();
+        if let Some(label) = args.get("as").and_then(Value::as_str) {
+            let label: String = label.chars().filter(|c| !c.is_control()).take(40).collect::<String>().trim().to_string();
+            self.label = (!label.is_empty()).then_some(label);
+        }
         let (role, name) = self.join(&file)?;
         self.app.db.audit(Some(self.user), "agent opened file", &file, &self.agent)?;
         Ok(json!({"file": file, "name": name, "access": role.id(), "document": format!("{}{file}", Session::FILE_LINK_PREFIX)}))
@@ -1097,7 +1105,11 @@ impl Worker {
         self.leave();
         // A fresh engine session per file: nothing of the last one lingers.
         let mut session = Session::new();
-        session.execute("pref.userName", &json!({"name": format!("{} ({person})", self.agent)})).map_err(|e| e.to_string())?;
+        let who = match &self.label {
+            Some(label) => format!("{label} · {} ({person})", self.agent),
+            None => format!("{} ({person})", self.agent),
+        };
+        session.execute("pref.userName", &json!({"name": who})).map_err(|e| e.to_string())?;
         *self.headless.borrow_mut() = Headless::with_session(session);
         let invite = Invite::new(format!("127.0.0.1:{}", self.app.hub.addr().port()), file, &token).link();
         self.headless.borrow_mut().session.execute("collab.join", &json!({"link": invite})).map_err(|e| e.to_string())?;
@@ -1191,6 +1203,9 @@ struct Handle {
     user: i64,
     grant: i64,
     jobs: mpsc::Sender<Job>,
+    /// When it last had a request: the person's quietest session goes first when they open more
+    /// than they may.
+    used: Instant,
 }
 
 /// The MCP sessions open now.
@@ -1236,10 +1251,21 @@ impl Sessions {
         let (tx, rx) = mpsc::channel();
         {
             let mut open = app.mcp.open();
-            if open.len() >= IN_ALL || open.values().filter(|h| h.user == user).count() >= PER_USER {
-                return Err("too many agent sessions are open: close one, or wait for idle ones to end".into());
+            let (per_user, in_all) = (app.cfg.mcp_per_user, app.cfg.mcp_sessions);
+            // At their limit, the person's quietest session ends to make room (agents that
+            // reconnect leave their old sessions behind).
+            let theirs: Vec<(String, Instant)> = open.iter().filter(|(_, h)| h.user == user).map(|(k, h)| (k.clone(), h.used)).collect();
+            if theirs.len() >= per_user
+                && let Some((quiet, _)) = theirs.into_iter().min_by_key(|(_, used)| *used)
+                && let Some(h) = open.remove(&quiet)
+            {
+                let _ = h.jobs.send(Job::Stop);
+                log::info!("mcp: a person opened more than {per_user} agent sessions: their quietest one ended");
             }
-            open.insert(id.clone(), Handle { user, grant, jobs: tx });
+            if open.len() >= in_all {
+                return Err("too many agent sessions are open on the server: try again in a few minutes".into());
+            }
+            open.insert(id.clone(), Handle { user, grant, jobs: tx, used: Instant::now() });
         }
         let (a, sid) = (app.clone(), id.clone());
         let spawned = std::thread::Builder::new().name("mcp-worker".into()).spawn(move || {
@@ -1312,8 +1338,9 @@ impl Sessions {
 
     /// Hand `msg` to session `id` if it belongs to `grant`: its answer comes on the receiver.
     pub fn send(&self, id: &str, grant: i64, msg: Value) -> Option<oneshot::Receiver<Option<Value>>> {
-        let open = self.open();
-        let h = open.get(id).filter(|h| h.grant == grant)?;
+        let mut open = self.open();
+        let h = open.get_mut(id).filter(|h| h.grant == grant)?;
+        h.used = Instant::now();
         let (tx, rx) = oneshot::channel();
         h.jobs.send(Job::Message(msg, tx)).ok()?;
         Some(rx)

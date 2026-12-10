@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::util::{join, live, pump};
-use crate::web::{SITE, Web, location, text, web, web_through_relay};
+use crate::web::{SITE, Web, location, text, web, web_through_relay, web_with};
 
 const REDIRECT: &str = "http://localhost:4567/callback";
 const VERIFIER: &str = "a-verifier-of-enough-length-0123456789abcdefghijk";
@@ -852,6 +852,52 @@ async fn pictures_by_address_that_cant_be_fetched_are_listed_not_fatal() {
     let out = payload(&r);
     assert_eq!(out["placed"], json!([]));
     assert_eq!(out["failed"].as_array().map(Vec::len), Some(2), "{out}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_agents_of_one_person_build_in_one_file_at_once() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let (one, two) = (initialize(&w, &ada).await, initialize(&w, &ada).await);
+    assert!(!failed(&tool(&w, &ada, &one, "open_file", json!({"file": w.f.file, "as": "Builder-1"})).await));
+    assert!(!failed(&tool(&w, &ada, &two, "open_file", json!({"file": w.f.file, "as": "Builder-2"})).await));
+    let fifty = |who: &str| {
+        let steps: Vec<Value> = (0..50).map(|i| json!({"command": "node.create", "params": {"type": "frame", "name": format!("{who} {i}"), "x": i * 12, "y": 0, "width": 10, "height": 10}})).collect();
+        json!({"commands": steps})
+    };
+    let (a, b) = tokio::join!(tool(&w, &ada, &one, "batch", fifty("Left")), tool(&w, &ada, &two, "batch", fifty("Right")));
+    assert!(!failed(&a) && !failed(&b), "{a} {b}");
+    // Each sees the other by its name.
+    let peers = tool(&w, &ada, &one, "run_command", json!({"command": "collab.peers", "params": {}})).await;
+    assert!(peers.to_string().contains("Builder-2"), "{peers}");
+    // Someone opening the file after has all of both, each layer once.
+    let three = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &three, "open_file", json!({"file": w.f.file})).await));
+    let mut ids = Vec::new();
+    for who in ["Left", "Right"] {
+        let found = payload(&tool(&w, &ada, &three, "find_nodes", json!({"name": who, "limit": 200})).await);
+        assert_eq!(found["total"], json!(50), "{who}: {found}");
+        ids.extend(found["layers"].as_array().unwrap().iter().map(|l| l["id"].as_u64().unwrap()));
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 100, "no two layers share an id");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn past_the_limit_a_persons_quietest_session_makes_room() {
+    let w = web_with(&[("PORTAL_MCP_PER_USER", "2")], None);
+    let ada = token_for(&w, "ada@example.com").await;
+    let first = initialize(&w, &ada).await;
+    let second = initialize(&w, &ada).await;
+    // The first is busy again; the second is now the quietest.
+    assert!(!failed(&tool(&w, &ada, &first, "list_files", json!({})).await));
+    let third = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &third, "list_files", json!({})).await));
+    assert!(!failed(&tool(&w, &ada, &first, "list_files", json!({})).await), "the busy one stays");
+    let call = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "list_files", "arguments": {}}});
+    let gone = post_json(&w, "/mcp", &call, Some(&ada), Some(&second)).await;
+    assert_eq!(gone.status(), StatusCode::NOT_FOUND, "the quietest one ended");
 }
 
 #[tokio::test(flavor = "multi_thread")]

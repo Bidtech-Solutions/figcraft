@@ -24,6 +24,9 @@ services:
       # Icon libraries for agents (Phosphor, Bootstrap; MIT), downloaded once into the data
       # volume when the portal starts; 0 turns them off (agents then place icons as SVG).
       PORTAL_ICONS: ${PORTAL_ICONS:-1}
+      # Agent (MCP) sessions: per person (several agents in one file at once) and on the server.
+      PORTAL_MCP_PER_USER: ${PORTAL_MCP_PER_USER:-16}
+      PORTAL_MCP_SESSIONS: ${PORTAL_MCP_SESSIONS:-64}
       # The first administrator, used only while there are no accounts (or, with no secrets:
       # docker compose exec figcraft-portal bidtech-portal invite-admin EMAIL).
       PORTAL_BOOTSTRAP_ADMIN_EMAIL: ${PORTAL_BOOTSTRAP_ADMIN_EMAIL:-}
