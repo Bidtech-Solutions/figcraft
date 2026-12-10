@@ -325,8 +325,7 @@ async fn agents_name_the_file_by_its_portal_id_retry_safely_and_hear_when_it_is_
     let once = json!({"opId": "make-once", "commands": [{"command": "node.create", "params": {"type": "rectangle", "name": "Once", "x": 0, "y": 0, "width": 10, "height": 10}}]});
     let first = tool(&w, &ada, &s, "batch", once.clone()).await;
     assert!(!failed(&first), "{first}");
-    let last = first["result"]["content"].as_array().unwrap().last().unwrap()["text"].as_str().unwrap().to_string();
-    assert_eq!(serde_json::from_str::<Value>(&last).unwrap()["saved"], json!(true), "{first}");
+    assert_eq!(saved_of(&first), Some(json!(true)), "{first}");
     let again = tool(&w, &ada, &s, "batch", once).await;
     assert_eq!(again["result"], first["result"], "the kept answer");
     assert_eq!(named(&w, &ada, &s, "Once").await, 1, "ran once");
@@ -927,6 +926,130 @@ async fn a_search_finds_a_file_in_a_folder_and_says_when_one_is_in_the_trash() {
     let cs = initialize(&w, &cy).await;
     let theirs = payload(&tool(&w, &cy, &cs, "list_files", json!({"search": "f-binned"})).await);
     assert!(theirs.get("inTrash").is_none() && theirs["files"] == json!([]), "{theirs}");
+}
+
+/// A block of an answer (by its key), if it has one.
+fn block_of(v: &Value, key: &str) -> Option<Value> {
+    v["result"]["content"]
+        .as_array()?
+        .iter()
+        .filter_map(|c| serde_json::from_str::<Value>(c["text"].as_str()?).ok())
+        .find_map(|b| b.get(key).cloned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_say_how_long_the_server_took_and_warn_of_fonts_it_lacks() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    let listed = tool(&w, &ada, &s, "list_files", json!({})).await;
+    assert!(block_of(&listed, "durationMs").and_then(|d| d.as_u64()).is_some(), "{listed}");
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let family = figcraft_text::CRAFT_FONTS.first().unwrap().family;
+    let have = tool(&w, &ada, &s, "create_node", json!({"type": "text", "text": "Hi", "props": {"fontFamily": family}})).await;
+    assert!(block_of(&have, "warnings").is_none(), "a font the server has: {have}");
+    let lacking = tool(&w, &ada, &s, "create_node", json!({"type": "text", "text": "Hi", "props": {"fontFamily": "Nowhere Grotesk"}})).await;
+    assert!(block_of(&lacking, "warnings").is_some_and(|w| w.to_string().contains("Nowhere Grotesk")), "{lacking}");
+    // measure_text says the same of it.
+    let measured = payload(&tool(&w, &ada, &s, "measure_text", json!({"text": "Hi", "fontFamily": "Nowhere Grotesk", "fontSize": 16})).await);
+    assert_eq!(measured["fontFound"], json!(false), "{measured}");
+    // A dry run changes nothing and doesn't say it saved.
+    let frame = tool(&w, &ada, &s, "create_node", json!({"type": "frame", "name": "Dry", "width": 100, "height": 100})).await;
+    let id =
+        payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "Dry"})).await)["layers"][0]["id"].as_u64().unwrap_or_else(|| panic!("{frame}"));
+    let dry = tool(&w, &ada, &s, "tidy_structure", json!({"id": id, "dryRun": true})).await;
+    assert_eq!(saved_of(&dry), None, "{dry}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_svg_picture_on_a_frame_goes_inside_it() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let card = tool(&w, &ada, &s, "create_node", json!({"type": "frame", "name": "Logo slot", "x": 300, "y": 200, "width": 64, "height": 32})).await;
+    let card = payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "Logo slot"})).await)["layers"][0]["id"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{card}"));
+    // An SVG asset, placed with target: in the frame, as wide as it.
+    let link = payload(&tool(&w, &ada, &s, "create_upload", json!({"name": "Mark"})).await);
+    let path = link["url"].as_str().unwrap().strip_prefix(SITE).unwrap().to_string();
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="20" height="10" fill="red"/></svg>"#;
+    let up = json_of(put(&w, &path, svg.to_vec()).await).await;
+    let r = tool(&w, &ada, &s, "place_asset", json!({"asset": up["asset"], "target": card})).await;
+    assert!(!failed(&r), "{r}");
+    let placed = payload(&r);
+    assert_eq!((placed["x"].as_f64(), placed["y"].as_f64()), (Some(300.0), Some(200.0)), "in the frame, at its top left: {placed}");
+    assert!((placed["width"].as_f64().unwrap() - 64.0).abs() < 0.5, "as wide as the frame: {placed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_brings_turned_dashed_patterned_and_embedded_things_and_names_fonts_as_people_do() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let family = figcraft_text::CRAFT_FONTS.first().unwrap().family;
+    // How Next.js names a font in CSS: underscores and a hash.
+    let css_name = format!("__{}_a1b2c3, \"__{}_Fallback_a1b2c3\", sans-serif", family.replace(' ', "_"), family.replace(' ', "_"));
+    let snapshot = json!({
+        "version": 3, "title": "Shapes", "viewport": {"width": 800, "height": 600}, "page": {"width": 800, "height": 600},
+        "root": {"tag": "body", "name": "Page", "box": {"x": 0, "y": 0, "w": 800, "h": 600}, "style": {}, "children": [
+            {"tag": "div", "name": "Turned card", "rotate": 10, "box": {"x": 40, "y": 40, "w": 200, "h": 120}, "style": {"background": "rgb(255, 255, 255)"}, "children": []},
+            {"tag": "div", "name": "Dashed", "box": {"x": 300, "y": 40, "w": 200, "h": 120},
+             "style": {"border": {"widths": [2, 2, 2, 2], "colors": ["rgb(0, 0, 0)", "rgb(0, 0, 0)", "rgb(0, 0, 0)", "rgb(0, 0, 0)"], "styles": ["dashed", "dashed", "dashed", "dashed"]}}, "children": []},
+            {"tag": "div", "name": "Grid pattern", "box": {"x": 0, "y": 200, "w": 400, "h": 200},
+             "style": {"backgroundImage": "linear-gradient(to right, rgba(0, 0, 0, 0.1) 1px, rgba(0, 0, 0, 0) 1px), linear-gradient(rgba(0, 0, 0, 0.1) 1px, rgba(0, 0, 0, 0) 1px)",
+                       "backgroundSize": "40px 40px", "backgroundRepeat": "repeat"}, "children": []},
+            {"tag": "iframe", "name": "Frame", "embed": {"kind": "iframe", "host": "maps.example.com"}, "box": {"x": 420, "y": 200, "w": 300, "h": 200}, "style": {}, "children": []},
+            {"tag": "#text", "text": "Heading", "box": {"x": 40, "y": 450, "w": 300, "h": 40},
+             "style": {"family": css_name, "size": 32, "weight": 800, "style": "normal", "lineHeight": "normal", "letterSpacing": "normal", "align": "left", "transform": "none", "decoration": "none", "color": "rgb(0, 0, 0)"}},
+        ]},
+    });
+    let r = tool(&w, &ada, &s, "import_dom", json!({"snapshot": snapshot})).await;
+    assert!(!failed(&r), "{r}");
+    assert_eq!(payload(&r)["pictures"]["placed"], json!(1), "the grid pattern, drawn as a picture: {r}");
+    let get = |name: &'static str, fields: Value| {
+        let (w, ada, s) = (&w, &ada, &s);
+        async move {
+            let id = payload(&tool(w, ada, s, "find_nodes", json!({"name": name})).await)["layers"][0]["id"].clone();
+            payload(&tool(w, ada, s, "get_node", json!({"id": id, "fields": fields})).await).to_string()
+        }
+    };
+    assert!(get("Turned card", json!(["rotation"])).await.contains("-10"), "turned as on the page");
+    assert!(get("Dashed", json!(["dashes"])).await.contains("[6.0,4.0]"), "dashed");
+    assert!(get("Grid pattern", json!(["fills"])).await.to_lowercase().contains("image"), "a picture fill");
+    assert!(payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "maps.example.com"})).await)["total"].as_u64() >= Some(1), "an embed is named");
+    let heading = get("Heading", json!(["fontFamily"])).await;
+    assert!(heading.contains(family), "the family the CSS name stands for: {heading}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decoration_placed_on_its_own_stays_put_in_a_grid() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let card = |name: &str, x: f64| json!({"tag": "div", "name": name, "box": {"x": x, "y": 32, "w": 200, "h": 100}, "style": {"background": "rgb(241, 245, 249)"}, "children": []});
+    let snapshot = json!({
+        "version": 3, "title": "Deco", "viewport": {"width": 800, "height": 400}, "page": {"width": 800, "height": 400},
+        "root": {"tag": "body", "name": "Page", "box": {"x": 0, "y": 0, "w": 800, "h": 400}, "style": {}, "children": [
+            {"tag": "section", "name": "Cards", "box": {"x": 0, "y": 0, "w": 496, "h": 164},
+             "style": {"position": "relative", "layout": {"display": "grid", "gap": [0, 32], "padding": [32, 32, 32, 32], "columns": "200px 200px", "rows": "100px"}},
+             "children": [
+                card("Card one", 32.0), card("Card two", 264.0),
+                {"tag": "div", "name": "Glow", "box": {"x": 380, "y": -20, "w": 150, "h": 150}, "style": {"background": "rgba(37, 99, 235, 0.2)", "position": "absolute", "zIndex": "-1"}, "children": []},
+             ]},
+        ]},
+    });
+    let r = tool(&w, &ada, &s, "import_dom", json!({"snapshot": snapshot})).await;
+    assert!(!failed(&r), "{r}");
+    let at = |name: &'static str| {
+        let (w, ada, s) = (&w, &ada, &s);
+        async move { payload(&tool(w, ada, s, "find_nodes", json!({"name": name})).await)["layers"][0]["bounds"].clone() }
+    };
+    assert_eq!(at("Glow").await, json!({"x": 380.0, "y": -20.0, "width": 150.0, "height": 150.0}), "where the page has it");
+    assert_eq!(at("Card two").await["x"], json!(264.0), "and the cards in their cells");
 }
 
 #[tokio::test(flavor = "multi_thread")]

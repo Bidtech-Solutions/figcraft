@@ -291,6 +291,8 @@ impl Worker {
                 props[key] = v.clone();
             }
         }
+        let missing = self.missing_fonts(&json!({"fontFamily": family}));
+        let mut face: Option<Value> = None;
         let session = self.measurer.get_or_insert_with(Session::new);
         let mut size_of = |t: &str| -> Result<(f64, f64), String> {
             let mut p = json!({"type": "text", "text": t, "x": 0, "y": 0, "props": props});
@@ -300,6 +302,9 @@ impl Worker {
             let made = session.execute("node.create", &p).map_err(|e| e.to_string())?;
             let id = made.get("id").and_then(Value::as_u64).ok_or("no text layer")?;
             let b = session.doc().ok().and_then(|d| d.world_bounds(figcraft_engine::doc::NodeId(id)));
+            if face.is_none() {
+                face = session.execute("node.get", &json!({"id": id, "fields": ["fontFamily", "fontStyle", "fontWeight"]})).ok();
+            }
             let _ = session.execute("edit.delete", &json!({"ids": [id]}));
             let b = b.ok_or("the text has no size")?;
             Ok((b.width(), b.height()))
@@ -311,6 +316,14 @@ impl Worker {
             .ok()
             .is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()) && !v.is_null());
         let lines = if line > 0.0 { (h / line).round().max(1.0) } else { 1.0 };
-        Ok(json!({"width": w, "height": h, "lines": lines, "lineHeight": line, "fontFound": found}))
+        let mut out = json!({"width": w, "height": h, "lines": lines, "lineHeight": line, "fontFound": found && missing.is_empty()});
+        // The face it was set in, as set_properties would set it.
+        if let Some(f) = face {
+            out["setIn"] = f;
+        }
+        if !missing.is_empty() {
+            out["warnings"] = json!(missing);
+        }
+        Ok(out)
     }
 }

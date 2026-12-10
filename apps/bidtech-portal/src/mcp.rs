@@ -431,6 +431,9 @@ const INSTRUCTIONS: &str = "This is the Bidtech FigCraft portal. Files live on t
 call list_files, then open_file with a file's id (or create_file) before using the other tools. You act with the access of \
 the person who connected you; people in the file see your edits live. Paths on disk, other servers and UI input are not \
 available.\n\
+- Moving and turning: rotation turns a layer about its centre, so its x and y then describe the turned box. \
+transform.scale scales about the centre of what it scales, which moves the layers: to make one layer larger or \
+smaller where it is, set its width and height instead (place_svg and place_icon take a size).
 - Staying in the file: if the connection to it ends while you think, your next call joins it again first and its answer says `rejoined`; open_file again only when a call says joining failed.
 - Saving: changes save to the portal automatically. A call that changes the design ends with `{\"saved\": true}` when the \
 server has them within a second; `saved: \"pending\"` means they are on their way in order while you carry on (don't wait \
@@ -689,7 +692,12 @@ impl Worker {
             content.push(json!({"type": "text", "text": note.to_string()}));
         }
         let ok = r.get("error").is_none() && r.pointer("/result/isError") != Some(&json!(true));
-        log::info!("mcp {} {name}: {} ms, {}", self.tag, start.elapsed().as_millis(), if ok { "ok" } else { "error" });
+        let ms = start.elapsed().as_millis();
+        log::info!("mcp {} {name}: {ms} ms, {}", self.tag, if ok { "ok" } else { "error" });
+        // How long the server took over it (what the agent waits for besides is the network).
+        if let Some(content) = r.pointer_mut("/result/content").and_then(Value::as_array_mut) {
+            content.push(json!({"type": "text", "text": json!({"durationMs": ms}).to_string()}));
+        }
         if let Some(op) = op.filter(|_| ok) {
             if self.answers.len() >= KEPT_ANSWERS {
                 self.answers.pop_front();
@@ -799,8 +807,15 @@ impl Worker {
     /// After a tool ran: when it may have changed the design, wait for the server to confirm and
     /// say so in the answer, and point the agent's cursor at what it worked on.
     fn finish(&mut self, name: &str, args: &Value, mut r: Value) -> Value {
-        if history::reads_only(name) {
+        // A dry run changes nothing: no `saved`, no cursor.
+        if history::reads_only(name) || args.get("dryRun").and_then(Value::as_bool) == Some(true) {
             return r;
+        }
+        let missing = self.missing_fonts(args);
+        if !missing.is_empty()
+            && let Some(content) = r.pointer_mut("/result/content").and_then(Value::as_array_mut)
+        {
+            content.push(json!({"type": "text", "text": json!({"warnings": missing}).to_string()}));
         }
         let saved = self.confirm();
         if let Some(content) = r.pointer_mut("/result/content").and_then(Value::as_array_mut) {
@@ -811,6 +826,46 @@ impl Worker {
             self.point_at(name, args, &r);
         }
         r
+    }
+
+    /// Warnings for the font families a call names that the server doesn't have: their text is
+    /// drawn in a stand-in, whose weights may not match.
+    pub(super) fn missing_fonts(&mut self, args: &Value) -> Vec<String> {
+        let mut asked: Vec<String> = Vec::new();
+        let mut stack = vec![args];
+        while let Some(v) = stack.pop() {
+            match v {
+                Value::Object(o) => {
+                    for (k, x) in o {
+                        if k == "fontFamily"
+                            && let Some(f) = x.as_str()
+                            && !asked.iter().any(|a| a.eq_ignore_ascii_case(f))
+                        {
+                            asked.push(f.to_string());
+                        }
+                        stack.push(x);
+                    }
+                }
+                Value::Array(a) => stack.extend(a.iter()),
+                _ => {}
+            }
+        }
+        if asked.is_empty() {
+            return Vec::new();
+        }
+        let have: Vec<String> = self
+            .exec("text.fonts", &json!({}))
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|f| f.as_str().or_else(|| f.get("family").and_then(Value::as_str)).map(str::to_lowercase))
+            .collect();
+        asked
+            .into_iter()
+            .filter(|f| !have.contains(&f.to_lowercase()))
+            .map(|f| format!("the font `{f}` isn't on this server: its text is drawn in a stand-in font, whose weights may not match (bold can come out regular); pick a family from run_command text.fonts, or have an administrator add it (install_font)"))
+            .collect()
     }
 
     /// The portal's own tools on the open file.

@@ -68,8 +68,8 @@ fn signature(doc: &Document, id: NodeId, depth: usize) -> Option<String> {
         o.remove("width");
         o.remove("height");
     } else {
-        o.insert("width".into(), json!(n.width.round()));
-        o.insert("height".into(), json!(n.height.round()));
+        o.insert("width".into(), json!((n.width / SIZE_STEP).round()));
+        o.insert("height".into(), json!((n.height / SIZE_STEP).round()));
     }
     for key in ["fills", "strokes"] {
         if let Some(Value::Array(paints)) = o.get_mut(key) {
@@ -130,7 +130,8 @@ fn groups(starts: &[f64]) -> (usize, Vec<usize>) {
 fn grid_like(doc: &Document, frame: NodeId) -> bool {
     let Some(n) = doc.node(frame) else { return false };
     let boxes: Vec<_> = n.children.iter().filter(|c| doc.node(**c).is_some_and(|k| k.visible)).filter_map(|c| doc.world_bounds(*c)).collect();
-    if boxes.len() < 3 {
+    // Icons and other small things side by side are a row, not a grid of cards.
+    if boxes.len() < 3 || boxes.iter().any(|b| b.width() < MIN_CELL || b.height() < MIN_CELL) {
         return false;
     }
     let (cols, col_of) = groups(&boxes.iter().map(|b| b.x0).collect::<Vec<_>>());
@@ -140,6 +141,12 @@ fn grid_like(doc: &Document, frame: NodeId) -> bool {
     cells.dedup();
     cols >= 2 && rows >= 2 && cells.len() == boxes.len()
 }
+
+/// The smallest layer a grid of cards is made of, in points.
+const MIN_CELL: f64 = 40.0;
+/// Sizes this close count as the same when matching repeated layers (cards a pixel or two apart,
+/// as an imported page has them).
+const SIZE_STEP: f64 = 4.0;
 
 /// `v` rounded to a multiple of `scale`.
 fn snap(v: f64, scale: f64) -> f64 {

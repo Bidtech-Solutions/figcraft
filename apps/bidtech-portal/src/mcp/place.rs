@@ -246,6 +246,28 @@ impl Worker {
             let mut a = item.clone();
             a["svg"] = json!(svg);
             a["name"] = json!(name);
+            // On a layer: inside it when it is a frame, else in its place; as wide as it is.
+            if let Some(t) = item.get("target").and_then(Value::as_u64) {
+                let (inside, parent, x, y, width) = {
+                    let h = self.headless.borrow();
+                    let doc = h.session.doc().map_err(|e| e.to_string())?;
+                    let n = doc.node(figcraft_engine::doc::NodeId(t)).ok_or("`target` isn't a layer of this file")?;
+                    let c = n.transform.as_coeffs();
+                    (n.kind.is_frame_like(), n.parent.map(|p| p.0), c[4], c[5], n.width)
+                };
+                if inside {
+                    a["parent"] = json!(t);
+                    a["x"] = json!(0);
+                    a["y"] = json!(0);
+                } else {
+                    a["parent"] = parent.map_or(Value::Null, |p| json!(p));
+                    a["x"] = json!(x);
+                    a["y"] = json!(y);
+                }
+                if a.get("width").is_none_or(Value::is_null) {
+                    a["width"] = json!(width);
+                }
+            }
             return svg_steps(&a, k);
         }
         // On an existing layer the picture takes the place of its pictures, unless `append` asks

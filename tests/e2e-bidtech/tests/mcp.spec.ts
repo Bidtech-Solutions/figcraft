@@ -169,6 +169,8 @@ test("an agent connects with OAuth, edits a file live, and stops when disconnect
       `<div aria-label="Buttons" style="display:flex;gap:12px;padding:0 16px;align-items:center">` +
       `<button style="all:unset;padding:8px 16px;background:#1e40af;color:#fff">One</button>` +
       `<button style="all:unset;padding:8px 16px;background:#1e40af;color:#fff">Two</button></div>` +
+      // An icon sized and coloured by CSS (currentColor), as icon sets draw them.
+      `<p aria-label="Alert" style="margin:16px;color:#ef4444"><svg viewBox="0 0 24 24" style="width:16px;height:16px;display:block"><path fill="currentColor" d="M0 0h24v24H0z"/></svg></p>` +
       `<a aria-label="WhatsApp" href="#" style="position:fixed;right:16px;bottom:16px;width:56px;height:56px;border-radius:28px;background:#22c55e;z-index:60"></a>` +
       `</body>`,
   );
@@ -204,6 +206,17 @@ test("an agent connects with OAuth, edits a file live, and stops when disconnect
   expect(imported.autoLayouts).toBeGreaterThanOrEqual(2);
   expect(await layer({ name: "Cards" }, ["layout"])).toContain('"grid"');
   expect(await layer({ name: "Buttons" }, ["layout"])).toContain('"horizontal"');
+  // The icon comes in at its size on the page, in its colour.
+  const everything = (await tool(request, token, session, "find_nodes", { limit: 2000 })).layers as { id: number; type: string; bounds: { width: number; height: number } }[];
+  const small = everything.filter((v) => v.type !== "TEXT" && Math.abs(v.bounds.width - 16) < 1 && Math.abs(v.bounds.height - 16) < 1);
+  expect(small.length).toBeGreaterThan(0);
+  const fills = await Promise.all(small.map(async (v) => JSON.stringify(await tool(request, token, session, "get_node", { id: v.id, fields: ["fills"] })).toLowerCase()));
+  expect(fills.some((f) => f.includes("ef4444") || f.includes("0.937"))).toBe(true);
+  // The brand font in the image has its weights: ExtraBold sets wider than Regular.
+  const regular = await tool(request, token, session, "measure_text", { text: "Bidtech heading", fontFamily: "Plus Jakarta Sans", fontSize: 32, fontWeight: 400 });
+  const heavy = await tool(request, token, session, "measure_text", { text: "Bidtech heading", fontFamily: "Plus Jakarta Sans", fontSize: 32, fontWeight: 800 });
+  expect(regular.fontFound).toBe(true);
+  expect(heavy.width).toBeGreaterThan(regular.width);
   // A border on the bottom only stays there.
   expect(await layer({ name: "Paragraph" }, ["strokeSides"])).toMatch(/"strokesides":\[0,0,1,0\]/);
 
