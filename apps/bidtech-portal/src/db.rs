@@ -330,6 +330,18 @@ fn file_row(r: &Row<'_>) -> rusqlite::Result<FileRow> {
 
 const FILE_COLS: &str = "id, folder_id, name, created_by, created, trashed";
 
+/// A link to upload one picture by ([`crate::assets::new_upload_link`]).
+#[derive(Clone, Debug)]
+pub struct UploadLink {
+    pub user: i64,
+    pub folder: Option<i64>,
+    /// The asset's name when the upload gives none.
+    pub name: String,
+    pub expires: i64,
+    /// The asset it made, once used.
+    pub asset: Option<String>,
+}
+
 /// A picture kept for designs ([`crate::assets`]); its bytes are the blob `assets/<id>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetRow {
@@ -813,6 +825,41 @@ impl Db {
 
     pub fn delete_asset(&self, id: &str) -> Result<()> {
         self.c().execute("DELETE FROM assets WHERE id = ?1", [id]).map_err(sql).map(|_| ())
+    }
+
+    pub fn add_upload_link(&self, hash: &str, user: i64, folder: Option<i64>, name: &str, expires: i64) -> Result<()> {
+        self.c()
+            .execute(
+                "INSERT INTO upload_links (hash, user_id, folder_id, name, expires) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![hash, user, folder, name, expires],
+            )
+            .map_err(sql)
+            .map(|_| ())
+    }
+
+    pub fn upload_link(&self, hash: &str) -> Result<Option<UploadLink>> {
+        self.c()
+            .query_row("SELECT user_id, folder_id, name, expires, asset_id FROM upload_links WHERE hash = ?1", [hash], |r| {
+                Ok(UploadLink { user: r.get(0)?, folder: r.get(1)?, name: r.get(2)?, expires: r.get(3)?, asset: r.get(4)? })
+            })
+            .optional()
+            .map_err(sql)
+    }
+
+    /// How many of `user`'s upload links still work at `now`.
+    pub fn live_upload_links(&self, user: i64, now: i64) -> Result<i64> {
+        self.c()
+            .query_row("SELECT COUNT(*) FROM upload_links WHERE user_id = ?1 AND asset_id IS NULL AND expires > ?2", params![user, now], |r| r.get(0))
+            .map_err(sql)
+    }
+
+    /// Mark the link used by `asset`, if it was still unused and current at `now`. False: it wasn't
+    /// (another upload got there first, or it ran out).
+    pub fn use_upload_link(&self, hash: &str, asset: &str, now: i64) -> Result<bool> {
+        self.c()
+            .execute("UPDATE upload_links SET asset_id = ?2 WHERE hash = ?1 AND asset_id IS NULL AND expires > ?3", params![hash, asset, now])
+            .map_err(sql)
+            .map(|n| n == 1)
     }
 
     /// `user` opened `file` now (the home page's Recents).

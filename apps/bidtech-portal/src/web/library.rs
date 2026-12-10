@@ -259,3 +259,95 @@ pub fn picture_response(mime: &str, name: &str, bytes: Vec<u8>) -> Response {
     }
     r
 }
+
+/// `GET /u/{token}`: the form to upload one picture by a link an agent made (the link is the
+/// permission: no sign-in).
+pub async fn link_page(State(app): State<Shared>, lang: Lang, Path(token): Path<String>) -> Result<Response, Problem> {
+    let db = app.db.clone();
+    let link = blocking(move || assets::upload_link(&db, &token)).await?.map_err(internal)?;
+    if link.is_none() {
+        return Err(link_gone(lang));
+    }
+    let title = lang.t("Upload a picture");
+    let body = html! {
+        h1 { (title) }
+        p.muted { (lang.t("An AI app asked for this picture. It is kept as an asset on the portal; this link works once.")) }
+        form method="post" enctype="multipart/form-data" {
+            label for="picture" { (lang.t("Choose a picture")) }
+            input #picture type="file" name="file" required accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg";
+            p.muted { (lang.f("Pictures larger than {} pixels are made smaller.", &assets::MAX_SIDE.to_string())) }
+            p { button type="submit" { (lang.t("Upload")) } }
+        }
+    };
+    Ok(private(page(lang, title, None, body).into_response()))
+}
+
+#[derive(Deserialize)]
+pub struct LinkQuery {
+    name: Option<String>,
+}
+
+/// `PUT` or `POST /u/{token}`: one picture through an upload link. A form from [`link_page`] gets a
+/// page back; a raw body (`curl -T picture.png URL`) gets JSON with the asset's id.
+pub async fn link_upload(
+    State(app): State<Shared>,
+    lang: Lang,
+    Path(token): Path<String>,
+    Query(q): Query<LinkQuery>,
+    request: axum::extract::Request,
+) -> Result<Response, Problem> {
+    let form = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| t.trim_start().to_ascii_lowercase().starts_with("multipart/form-data"));
+    let max = app.cfg.max_file_mb.to_string();
+    let too_big = || Problem::new(StatusCode::PAYLOAD_TOO_LARGE, lang.f("The file is larger than {} MB.", &max));
+    let (file_name, bytes) = if form {
+        let mut parts = <Multipart as axum::extract::FromRequest<_>>::from_request(request, &()).await.map_err(|_| too_big())?;
+        let mut found = None;
+        while let Some(field) = parts.next_field().await.map_err(|_| too_big())? {
+            if field.name() == Some("file") {
+                let name = field.file_name().unwrap_or("").to_string();
+                found = Some((name, field.bytes().await.map_err(|_| too_big())?));
+                break;
+            }
+        }
+        found.ok_or_else(|| Problem::new(StatusCode::BAD_REQUEST, lang.t("Choose a file.")))?
+    } else {
+        let bytes = axum::body::to_bytes(request.into_body(), usize::MAX).await.map_err(|_| too_big())?;
+        (q.name.unwrap_or_default(), bytes)
+    };
+    if bytes.is_empty() {
+        return Err(Problem::new(StatusCode::BAD_REQUEST, lang.t("Choose a file.")));
+    }
+    let a = app.clone();
+    let done = blocking(move || assets::upload_by_link(&a.db, a.blobs.as_ref(), &token, &file_name, &bytes)).await?.map_err(internal)?;
+    let kept = match done {
+        assets::LinkUpload::Kept(k) => k,
+        assets::LinkUpload::Gone => return Err(link_gone(lang)),
+        assets::LinkUpload::Refused(why) => return Err(Problem::new(StatusCode::UNPROCESSABLE_ENTITY, lang.t(why))),
+    };
+    if !form {
+        let v = serde_json::json!({"asset": kept.id, "name": kept.name, "mime": kept.mime, "width": kept.width, "height": kept.height});
+        return Ok(private(axum::Json(v).into_response()));
+    }
+    let title = lang.t("Picture uploaded");
+    let body = html! {
+        h1 { (title) }
+        p { (lang.f("“{}” is kept as an asset. Tell the AI app it is done.", &kept.name)) }
+        p.muted { (lang.t("Asset ID")) " " code { (kept.id) } }
+    };
+    Ok(private(page(lang, title, None, body).into_response()))
+}
+
+fn link_gone(lang: Lang) -> Problem {
+    Problem::new(StatusCode::GONE, lang.t("This upload link was used already or has run out. Ask the AI app for a new one."))
+}
+
+/// Not kept by browsers, and the link's token never sent on as a referrer.
+fn private(mut r: Response) -> Response {
+    no_store(r.headers_mut());
+    r.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    r
+}

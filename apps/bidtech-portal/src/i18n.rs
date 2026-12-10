@@ -317,6 +317,21 @@ fn indonesian(en: &str) -> Option<&'static str> {
             "Itu bukan gambar yang bisa disimpan portal (PNG, JPEG, WebP, GIF atau SVG)."
         }
         "The picture is too large." => "Gambarnya terlalu besar.",
+        // Upload links agents make (create_upload)
+        "Too many upload links are open: use or let some run out first." => {
+            "Terlalu banyak link unggah yang masih terbuka: pakai dulu atau tunggu sebagian kedaluwarsa."
+        }
+        "Upload a picture" => "Unggah gambar",
+        "An AI app asked for this picture. It is kept as an asset on the portal; this link works once." => {
+            "Aplikasi AI meminta gambar ini. Gambar disimpan sebagai aset di portal; link ini hanya bisa dipakai sekali."
+        }
+        "Choose a picture" => "Pilih gambar",
+        "Picture uploaded" => "Gambar terunggah",
+        "“{}” is kept as an asset. Tell the AI app it is done." => "“{}” disimpan sebagai aset. Beri tahu aplikasi AI bahwa sudah selesai.",
+        "Asset ID" => "ID aset",
+        "This upload link was used already or has run out. Ask the AI app for a new one." => {
+            "Link unggah ini sudah dipakai atau sudah kedaluwarsa. Minta link baru ke aplikasi AI."
+        }
         // An agent's cursor, as people in the file see it
         "Building {}" => "Membangun {}",
         "Adjusting {}" => "Mengatur {}",

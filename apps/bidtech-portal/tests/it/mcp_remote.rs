@@ -390,3 +390,56 @@ async fn people_in_the_file_see_the_agent_s_cursor_on_what_it_made_and_svg_becom
     assert_eq!(named(&w, &ada, &s, "Logo").await, 1);
     assert!(failed(&tool(&w, &ada, &s, "place_svg", json!({"svg": "not svg"})).await));
 }
+
+/// A plain PNG of `w` × `h` pixels.
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(w, h, image::Rgb([20, 120, 220])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+async fn put(w: &Web, uri: &str, body: Vec<u8>) -> Response {
+    w.send(Request::put(uri).header(header::CONTENT_TYPE, "image/png").body(Body::from(body)).unwrap()).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_uploads_a_picture_by_a_one_time_link_and_places_it() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    assert_eq!(payload(&tool(&w, &ada, &s, "list_assets", json!({})).await)["assets"], json!([]));
+
+    let link = payload(&tool(&w, &ada, &s, "create_upload", json!({"name": "Logo"})).await);
+    let path = link["url"].as_str().unwrap().strip_prefix(SITE).unwrap().to_string();
+    assert!(path.starts_with("/u/"), "{link}");
+    // A person can open it to pick the file; a shell sends the bytes, once.
+    let form = w.get(&path, None).await;
+    assert_eq!(form.status(), StatusCode::OK);
+    assert!(text(form).await.contains("type=\"file\""));
+    let r = put(&w, &path, png(300, 150)).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let asset = json_of(r).await["asset"].as_str().unwrap().to_string();
+    assert_eq!(put(&w, &path, png(10, 10)).await.status(), StatusCode::GONE, "a link works once");
+    assert_eq!(w.get(&path, None).await.status(), StatusCode::GONE);
+    // A link past its time doesn't work.
+    w.f.db.add_upload_link(&bidtech_portal::secret::hash("old-link"), w.f.owner, None, "", 1).unwrap();
+    assert_eq!(put(&w, "/u/old-link", png(10, 10)).await.status(), StatusCode::GONE);
+
+    let listed = payload(&tool(&w, &ada, &s, "list_assets", json!({})).await);
+    assert_eq!(listed["assets"][0]["id"], json!(asset));
+    assert_eq!(listed["assets"][0]["name"], json!("Logo"));
+
+    let placed = tool(&w, &ada, &s, "place_asset", json!({"asset": asset, "x": 10, "y": 20, "width": 150})).await;
+    assert!(!failed(&placed), "{placed}");
+    let p = payload(&placed);
+    assert!((p["height"].as_f64().unwrap() - 75.0).abs() < 0.5, "kept in proportion: {p}");
+    assert_eq!(named(&w, &ada, &s, "Logo").await, 1);
+    assert!(failed(&tool(&w, &ada, &s, "place_asset", json!({"asset": "0000000000000000"})).await));
+
+    // Addresses inside the server's own network are never fetched.
+    for url in ["https://127.0.0.1/a.png", "https://10.0.0.8/a.png", "http://example.com/a.png"] {
+        let r = tool(&w, &ada, &s, "place_image_url", json!({"url": url})).await;
+        assert!(failed(&r), "{url}: {r}");
+    }
+}

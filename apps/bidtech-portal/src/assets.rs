@@ -206,6 +206,66 @@ pub fn rename(db: &Db, user: i64, id: &str, name: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// How long an upload link works, in seconds.
+pub const UPLOAD_LINK_SECS: i64 = 10 * 60;
+/// The most upload links one person has working at once.
+pub const UPLOAD_LINKS_AT_ONCE: i64 = 20;
+
+/// A new link (its token) for `user` to upload one picture into `folder` by, named `name` unless
+/// the upload names it. `Ok(Err)`: refused (they may not add there, or have too many links open).
+pub fn new_upload_link(db: &Db, user: i64, folder: Option<i64>, name: &str) -> Result<std::result::Result<String, Refused>> {
+    if !place_role(db, user, folder)?.is_some_and(Role::can_edit) {
+        return Ok(Err("You can't add assets here."));
+    }
+    let now = crate::secret::now();
+    if db.live_upload_links(user, now)? >= UPLOAD_LINKS_AT_ONCE {
+        return Ok(Err("Too many upload links are open: use or let some run out first."));
+    }
+    let token = crate::secret::token()?;
+    let name = crate::db::clean_name(name).unwrap_or_default();
+    db.add_upload_link(&crate::secret::hash(&token), user, folder, &name, now + UPLOAD_LINK_SECS)?;
+    Ok(Ok(token))
+}
+
+/// What an upload through a link came to.
+#[derive(Debug)]
+pub enum LinkUpload {
+    Kept(AssetRow),
+    /// The link doesn't exist, was used, or ran out.
+    Gone,
+    Refused(Refused),
+}
+
+/// Whether link `token` still works, and where it puts the picture.
+pub fn upload_link(db: &Db, token: &str) -> Result<Option<crate::db::UploadLink>> {
+    let link = db.upload_link(&crate::secret::hash(token))?;
+    Ok(link.filter(|l| l.asset.is_none() && l.expires > crate::secret::now()))
+}
+
+/// Keep `bytes` through upload link `token` (`file_name`: what the upload called it, if anything).
+/// The person who made the link must still be able to add assets where it points.
+pub fn upload_by_link(db: &Db, blobs: &dyn Blobs, token: &str, file_name: &str, bytes: &[u8]) -> Result<LinkUpload> {
+    let Some(link) = upload_link(db, token)? else { return Ok(LinkUpload::Gone) };
+    let name = if !link.name.is_empty() {
+        link.name.clone()
+    } else if !file_name.trim().is_empty() {
+        name_from(file_name)
+    } else {
+        "Upload".into()
+    };
+    let a = match add(db, blobs, link.user, link.folder, &name, bytes)? {
+        Ok(a) => a,
+        Err(why) => return Ok(LinkUpload::Refused(why)),
+    };
+    // Two uploads at once: only the first keeps its picture.
+    if !db.use_upload_link(&crate::secret::hash(token), &a.id, crate::secret::now())? {
+        db.delete_asset(&a.id)?;
+        blobs.delete(&blob_key(&a.id))?;
+        return Ok(LinkUpload::Gone);
+    }
+    Ok(LinkUpload::Kept(a))
+}
+
 /// Delete every asset of `folder` (it is being deleted for good).
 pub fn remove_folder(db: &Db, blobs: &dyn Blobs, folder: i64) -> Result<()> {
     for a in db.assets_in(Some(folder), 0)? {

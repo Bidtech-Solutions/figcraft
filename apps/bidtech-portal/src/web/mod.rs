@@ -124,6 +124,7 @@ pub fn router(app: Shared) -> Router {
         .route("/search", get(files::search))
         .route("/assets", get(library::list).post(library::upload).layer(DefaultBodyLimit::max(max_upload.saturating_mul(4))))
         .route("/asset/{id}", get(library::picture).post(library::change))
+        .route("/u/{token}", get(library::link_page).post(library::link_upload).put(library::link_upload).layer(DefaultBodyLimit::max(max_upload)))
         .route("/file/{id}/share", get(manage::file_page).post(manage::file_act))
         .route("/folder/{id}/share", get(manage::folder_page).post(manage::folder_act))
         .route("/s/{token}", get(manage::open_link))

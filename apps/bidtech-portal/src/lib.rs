@@ -13,6 +13,7 @@ pub mod blobs;
 pub mod browse;
 pub mod config;
 pub mod db;
+pub mod fetch;
 pub mod hub;
 pub mod i18n;
 pub mod mail;

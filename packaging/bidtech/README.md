@@ -184,6 +184,11 @@ Alamat connector: `https://<domain>/mcp`. Claude bekerja **atas nama orang yang 
 - Codex: "MCP tool call requires approval, but approval policy is never" adalah pengaturan persetujuan di Codex, bukan penolakan server. Alat yang hanya membaca ditandai `readOnlyHint`.
 - Kursor agen: setelah agen mengubah desain, kursornya bergerak ke layer yang dibuat atau diubahnya (maks 12, satu per 0,2 detik), dengan label singkat seperti "Membangun Hero card". Kursor hilang setelah 10 detik diam. Orang di file bisa mengikuti agen dari baris avatar seperti mengikuti orang lain.
 - `place_svg`: SVG (logo, ikon) menjadi layer vektor yang bisa diedit, maks 2 MB, satu langkah undo. Dengan `width`, hasilnya diperkecil atau diperbesar secara proporsional sebagai langkah undo kedua.
+- Gambar untuk desain:
+  - `list_assets` dan `place_asset` memakai aset di halaman Assets (folder file yang terbuka, atau aset milik sendiri).
+  - `create_upload` membuat link `https://<domain>/u/<token>` untuk satu gambar: berlaku 10 menit dan sekali pakai, maksimal 20 link aktif per orang. Agen mengunggah dengan `curl -T gambar.png <link>`, atau orangnya membuka link itu di browser. Hasilnya aset biasa, dengan izin orang yang menghubungkan agen.
+  - `place_image_url` mengambil gambar dari alamat `https://` publik: maksimal 20 MB, 15 detik, 3 redirect. Alamat loopback, jaringan privat, link-local dan CGNAT ditolak di setiap redirect. Server portal perlu akses internet keluar untuk tool ini.
+  - Sandbox claude.ai yang membatasi jaringan perlu domain portal diizinkan supaya `curl` ke link unggah berjalan.
 - Font: image portal memuat font antarmuka FigCraft (craft-fonts) dan font brand dari `fonts.lock` (saat ini Plus Jakarta Sans). Font lain bisa dimuat agen per sesi dengan `text.loadFont`.
 - Memori container dibatasi `PORTAL_MEM_LIMIT` (bawaan `6g`). Kalau terlampaui, Docker me-restart container dan editor semua orang tersambung ulang beberapa detik kemudian.
 

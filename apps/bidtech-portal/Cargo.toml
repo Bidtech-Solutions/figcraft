@@ -56,6 +56,8 @@ figcraft-engine = { workspace = true }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "rustls", "ring", "webpki-roots", "hostname"] }
 # Assets: checking pictures and scaling large ones down (in the workspace; MIT or Apache-2.0).
 image = { workspace = true }
+# Agents' pictures from public addresses (place_image_url): blocking, rustls; in the workspace (MIT or Apache-2.0).
+ureq = { workspace = true }
 # The typefaces of FigCraft's interface for the pages, from the fonts built in (craft-fonts).
 figcraft-text = { workspace = true }
 
