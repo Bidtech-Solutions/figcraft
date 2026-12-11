@@ -11,6 +11,8 @@ const LOADING_ID: &str = "figcraft_loading";
 const STOPPED_ID: &str = "figcraft_stopped";
 /// The local storage key your name is kept under ([`crate::kept`]).
 const NAME_KEY: &str = "figcraft.userName";
+/// The local storage key the board timer's music settings are kept under ([`crate::kept`]).
+const MUSIC_KEY: &str = "figcraft.timerMusic";
 /// The local storage key your own keyboard shortcuts are kept under ([`crate::kept`]): a shortcuts
 /// file, as Save… in the Keyboard shortcuts panel writes it.
 const SHORTCUTS_KEY: &str = "figcraft.shortcuts";
@@ -51,12 +53,15 @@ pub fn start() {
         // The server the page names for itself: the default for sharing, and the only one a host's
         // `figcraft:publish` goes to.
         let page_server = page_meta("figcraft-server").as_deref().and_then(crate::query::page_server);
-        let bridge = crate::host::Bridge::connect(&canvas, confirms_saves, page_server.clone());
+        // `<web>embed`: the one page other sites may frame is only ever an embed (no host, no
+        // workspace, no editor), whatever its query or fragment says.
+        let embed_page = crate::query::embed_page(&web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_default());
+        let bridge = (!embed_page).then(|| crate::host::Bridge::connect(&canvas, confirms_saves, page_server.clone())).flatten();
         // Workspace mode (`crate::workspace`): every file the page makes or opens is kept on its
         // server. Not in host mode, where the host keeps the files.
         let workspace = page_server
             .clone()
-            .filter(|_| bridge.is_none() && page_meta("figcraft-workspace").is_some_and(|c| c.trim().eq_ignore_ascii_case("on")))
+            .filter(|_| !embed_page && bridge.is_none() && page_meta("figcraft-workspace").is_some_and(|c| c.trim().eq_ignore_ascii_case("on")))
             .map(crate::workspace::Workspace::new);
         // Portal mode (`crate::portal`): the page is for one file on its own server, joined at once.
         let portal = page_server.as_deref().filter(|_| bridge.is_none()).and_then(|s| crate::portal::Portal::read(page_meta, s));
@@ -93,13 +98,19 @@ pub fn start() {
                     // mode, where the host sends the files).
                     let present =
                         crate::query::present_entry(&hash).filter(|_| app_bridge.is_none()).map(|(file, start)| (decoded(file), start.map(decoded)));
-                    // A page that only presents keeps its file off the workspace.
-                    let workspace = workspace.filter(|_| present.is_none());
+                    // `<web>embed#join=<view link>`: the page shows that file read-only, framed by
+                    // another page; without a link it only says so.
+                    let embed = embed_page
+                        .then(|| crate::query::embed(&hash).map(|(link, play)| (decoded(link), play.is_some(), play.flatten().map(decoded))));
+                    let present = present.filter(|_| embed.is_none());
+                    // A page that only presents or embeds keeps its file off the workspace.
+                    let workspace = workspace.filter(|_| present.is_none() && embed.is_none());
                     // Host mode: the host sends the file to edit, so start with no document (the
                     // home screen), as the desktop app does without a file; so does a page that
-                    // only presents, and a workspace, whose files are on its server. Otherwise the
-                    // session starts with one new document.
-                    let empty = app_bridge.is_some() || present.is_some() || workspace.is_some() || portal.is_some();
+                    // only presents or embeds, a workspace, whose files are on its server, and the
+                    // portal's page, whose file is on its server. Otherwise the session starts with
+                    // one new document.
+                    let empty = app_bridge.is_some() || present.is_some() || embed.is_some() || workspace.is_some() || portal.is_some();
                     let mut session = if empty { Session::empty() } else { Session::new() };
                     // The host names its own server: the default for sharing, codes and the team list.
                     if let Some(server) = page_server {
@@ -110,15 +121,17 @@ pub fn start() {
                     if let Some(p) = portal.as_ref().filter(|p| !p.user.is_empty()) {
                         session.prefs.user_name = p.user.clone();
                     }
+                    crate::kept::restore_timer_music(&mut session, local_storage().and_then(|s| s.get_item(MUSIC_KEY).ok().flatten()));
                     // Before the app is made, so the menus and the canvas start with your keys.
                     let shortcuts_left_out =
                         crate::kept::restore_shortcuts(&mut session, local_storage().and_then(|s| s.get_item(SHORTCUTS_KEY).ok().flatten()));
                     // A page that only presents leaves the files the last page kept for the editor, and so
-                    // does a host's page: the host keeps its files, and the copies are the origin's.
-                    // Nor does the portal's page: its file is on the server, and a copy from another
-                    // page would open here as a document of its own.
-                    let recovered =
-                        crate::recovery::reopen(&mut session, app_bridge.is_none() && present.is_none() && portal.is_none(), take_unsaved);
+                    // does a host's page: the host keeps its files, and the copies are the origin's. An
+                    // embed above all: the page framing it must never get this site's files. Nor does
+                    // the portal's page: its file is on the server, and a copy from another page would
+                    // open here as a document of its own.
+                    let editor = app_bridge.is_none() && present.is_none() && embed.is_none() && portal.is_none();
+                    let recovered = crate::recovery::reopen(&mut session, editor, take_unsaved);
                     // Live sessions: the browser joins sessions and publishes files to servers;
                     // whatever arrives on the socket wakes the page for a frame.
                     let ctx = cc.egui_ctx.clone();
@@ -128,6 +141,7 @@ pub fn start() {
                     let portal_save = portal_shell.as_ref().map(|p| p.save.clone());
                     let portal_share = portal.as_ref().map(|p| p.share.clone()).filter(|s| !s.is_empty());
                     let shortcuts = crate::kept::KeptShortcuts::new(&session.prefs);
+                    let music = crate::kept::KeptTimerMusic::new(&session.prefs);
                     let mut fig = FigApp::new(
                         session,
                         Box::new(WebServices {
@@ -137,6 +151,8 @@ pub fn start() {
                             shortcuts,
                             portal_save,
                             portal_share,
+                            music,
+                            sound: crate::sound::WebSound::new(),
                         }),
                     );
                     fig.note_recovered(recovered);
@@ -158,9 +174,12 @@ pub fn start() {
                     {
                         crate::host::Bridge::set_author(&mut fig, &author);
                     }
-                    // `#present=`: open the file and present it; `#join=<link>`: join that session, as
-                    // opening an invite link does on the desktop.
-                    if let Some((file, start)) = present {
+                    // An embed joins its view link at once; `#present=`: open the file and present it;
+                    // `#join=<link>`: join that session, as opening an invite link does on the desktop.
+                    if let Some(embed) = embed {
+                        let (link, play, start) = embed.map_or((None, false, None), |(link, play, start)| (Some(link), play, start));
+                        figcraft_ui_egui::view_only::embed(&mut fig, link.as_deref(), play, start);
+                    } else if let Some((file, start)) = present {
                         let (name, read) = fetch_prototype(&file);
                         figcraft_ui_egui::view_only::open(&mut fig, &name, read, start);
                     } else if let Some(p) = &portal {
@@ -398,6 +417,10 @@ struct WebServices {
     portal_save: Option<crate::portal_shell::SaveSlot>,
     /// Portal mode, the file's owner: Share opens the portal's Share dialog on this page.
     portal_share: Option<String>,
+    /// The timer music the storage holds as far as this page knows: only a change here is written.
+    music: crate::kept::KeptTimerMusic,
+    /// The board timer's music ([`crate::sound`]).
+    sound: crate::sound::WebSound,
 }
 
 impl Services for WebServices {
@@ -493,14 +516,21 @@ impl Services for WebServices {
     fn reduce_motion(&self) -> bool {
         self.reduce_motion.as_ref().is_some_and(web_sys::MediaQueryList::matches)
     }
-    /// Only your name and your own shortcuts are kept ([`crate::kept`]): the rest starts afresh
-    /// with each page.
+    /// Only your name, your timer music and your own shortcuts are kept ([`crate::kept`]): the rest
+    /// starts afresh with each page.
     fn save_prefs(&mut self, prefs: &figcraft_engine::Prefs) {
         let Some(storage) = local_storage() else { return };
         if let Err(e) = storage.set_item(NAME_KEY, &prefs.user_name) {
             log::warn!("couldn't keep your name: {e:?}");
         }
-        // Only when they changed in this page: another tab may have kept newer ones.
+        // The music and the shortcuts only when they changed in this page: another tab may have
+        // kept newer ones.
+        if let Some(music) = self.music.changed(prefs) {
+            match storage.set_item(MUSIC_KEY, &music) {
+                Ok(()) => self.music.written(music),
+                Err(e) => log::warn!("couldn't keep the timer music: {e:?}"),
+            }
+        }
         let Some(now) = self.shortcuts.changed(prefs) else { return };
         let kept = match &now {
             Some(file) => storage.set_item(SHORTCUTS_KEY, file),
@@ -510,6 +540,19 @@ impl Services for WebServices {
             Ok(()) => self.shortcuts.written(now),
             Err(e) => log::warn!("couldn't keep your shortcuts: {e:?}"),
         }
+    }
+    /// Web Audio, where the browser has it.
+    fn sound(&self) -> bool {
+        self.sound.available()
+    }
+    fn loop_play(&mut self, pcm: std::sync::Arc<[f32]>, rate: u32, volume: f32) -> bool {
+        self.sound.play(&pcm, rate, volume)
+    }
+    fn loop_volume(&mut self, volume: f32) {
+        self.sound.set_volume(volume);
+    }
+    fn loop_stop(&mut self) {
+        self.sound.stop();
     }
     /// The browser's language (`navigator.language`).
     fn system_language(&self) -> Option<String> {

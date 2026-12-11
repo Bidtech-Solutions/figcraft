@@ -25,10 +25,13 @@ pub mod handoff;
 pub mod ids;
 mod image_data;
 pub mod library;
+mod markdown;
 pub mod node;
+pub mod plugin_store;
 pub mod props;
 pub mod proto;
 mod section_tone;
+pub mod shader_code;
 pub mod shared;
 pub mod styles;
 #[cfg(feature = "test-support")]
@@ -36,6 +39,7 @@ pub mod test_support;
 pub mod text;
 pub mod vector;
 pub mod vector_faces;
+pub mod vector_islands;
 pub mod vector_regions;
 
 pub use board::*;
@@ -56,9 +60,12 @@ pub use font_record::FontRecord;
 pub use handoff::*;
 pub use image_data::{ImageData, ImageLoader};
 pub use library::*;
+pub use markdown::*;
 pub use node::*;
+pub use plugin_store::PluginStore;
 pub use props::*;
 pub use section_tone::{SECTION_COLORS, section_dark_tone};
+pub use shader_code::*;
 pub use shared::Shared;
 pub use styles::*;
 pub use text::*;
@@ -312,6 +319,9 @@ pub struct Document {
     /// [`font_record`]); written when the file is saved, by family and style.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fonts: Vec<FontRecord>,
+    /// Data plugins keep on the document, by plugin id (see [`plugin_store`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_data: PluginStore,
 }
 
 impl Default for Document {
@@ -358,6 +368,7 @@ impl Document {
             vote_history: Vec::new(),
             timelines: BTreeMap::new(),
             fonts: Vec::new(),
+            plugin_data: PluginStore::new(),
         }
     }
 
@@ -507,6 +518,59 @@ impl Document {
             });
         }
         Some(out)
+    }
+
+    /// Make the nodes `ids` what they are in `src`: its node (shared, not copied), or none where
+    /// `src` has none. For taking back one edit out of several (undo of one page among others);
+    /// the caller keeps the tree whole by passing every node the edit changed.
+    pub fn take_nodes_from(&mut self, src: &Document, ids: &[NodeId]) {
+        for &id in ids {
+            match src.nodes.get(&id) {
+                Some(n) => {
+                    self.nodes.insert(id, n.clone());
+                    self.next_id.reserve(id);
+                }
+                None => {
+                    self.nodes.remove(&id);
+                }
+            }
+            self.dirty.touch(id);
+        }
+    }
+
+    /// Whether everything of the file but its nodes, page order, id counter, image store and the
+    /// pages' own settings (styles, variables, comments, file settings…) is the same in `other`.
+    pub fn same_file_data(&self, other: &Document) -> bool {
+        self.file_data() == other.file_data()
+    }
+
+    /// Take everything of the file but its nodes, page order, id counter, image store and the
+    /// pages' own settings from `src` (see [`same_file_data`](Self::same_file_data)).
+    pub fn take_file_data_from(&mut self, src: &Document) {
+        *self = Document {
+            pages: std::mem::take(&mut self.pages),
+            nodes: std::mem::take(&mut self.nodes),
+            dirty: std::mem::take(&mut self.dirty),
+            next_id: self.next_id,
+            images: std::mem::take(&mut self.images),
+            timelines: std::mem::take(&mut self.timelines),
+            ..src.file_data()
+        };
+    }
+
+    /// The file without its nodes, page order, image store and the pages' own settings (motion
+    /// timelines): what [`same_file_data`](Self::same_file_data) compares. The node map and
+    /// images are shared, so the copy is cheap, and a field added to the file is part of it
+    /// without listing it here.
+    fn file_data(&self) -> Document {
+        Document {
+            pages: Vec::new(),
+            nodes: imbl::OrdMap::new(),
+            dirty: Dirty::default(),
+            images: BTreeMap::new(),
+            timelines: BTreeMap::new(),
+            ..self.clone()
+        }
     }
 
     /// Every node id (pages included), ascending.
@@ -1286,6 +1350,12 @@ impl Document {
         issues
     }
 
+    /// The layers' code shaders whose code can't be drawn, each with its layer and why (the
+    /// first hundred): they are kept as written, and draw nothing.
+    pub fn shader_issues(&self) -> Vec<String> {
+        self.nodes.values().flat_map(|n| n.shader_problems()).take(100).collect()
+    }
+
     /// Every node reachable from a page through reciprocal parent/child links, each once (cycles
     /// and repeated children are walked once, so this is linear in the node count).
     fn reachable(&self) -> std::collections::BTreeSet<NodeId> {
@@ -1478,6 +1548,8 @@ mod ids_tests;
 #[cfg(test)]
 mod image_data_tests;
 #[cfg(test)]
+mod markdown_tests;
+#[cfg(test)]
 mod print_tests;
 #[cfg(test)]
 mod proto_expr_mode_tests;
@@ -1490,11 +1562,15 @@ mod proto_overlay_anchor_tests;
 #[cfg(test)]
 mod section_tone_tests;
 #[cfg(test)]
+mod shader_code_tests;
+#[cfg(test)]
 mod shared_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod text_style_follow_tests;
+#[cfg(test)]
+mod vector_islands_tests;
 #[cfg(test)]
 mod vector_radius_tests;
 #[cfg(test)]
