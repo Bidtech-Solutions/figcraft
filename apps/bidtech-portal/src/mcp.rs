@@ -471,8 +471,9 @@ there.\n\
 - Retrying: give a call that changes the design an `opId` (any unique text). If the answer is lost (a dropped connection, \
 a gateway error), call again with the same `opId`: when the first call already ran, you get its answer and nothing runs \
 twice.\n\
-- `document`: you work on one file at a time, the one you opened; leave `document` out, or pass the file's id or its \
-link figcraft://file/<id>.\n\
+- `document`: a session works on one file at a time. Leave `document` out to use the file you opened; pass a file's \
+id or its link figcraft://file/<id> and a call opens that file first if it isn't the open one (with your access). \
+A new session that hasn't opened a file works on the file this connection opened last; its answer says `opened`.\n\
 - Pictures for yourself: screenshot is capped at 1400 pixels on its longest side. For a frame full of photos, \
 export with {\"format\": \"jpg\", \"quality\": 80} is much smaller. Render one section at a time on long pages.\n\
 - Pictures for the design: from a public address, place_image_url. From the user's computer or your sandbox, \
@@ -563,6 +564,8 @@ struct Worker {
     measurer: Option<Session>,
     /// The current call joined the file again first (its answer says so).
     rejoined: bool,
+    /// The file the current call opened itself (its answer says so).
+    opened: Option<String>,
     /// This session's own name (`open_file {as}`), before the app's.
     label: Option<String>,
     /// Changes not yet confirmed by the server when the last answer was given: the next answer
@@ -645,6 +648,7 @@ impl Worker {
             renders: render::Jobs::new(),
             measurer: None,
             rejoined: false,
+            opened: None,
             label: None,
             unsaved: false,
             lost: None,
@@ -662,6 +666,7 @@ impl Worker {
                 if let Some(n) = name("title").or_else(|| name("name")) {
                     self.agent = n.chars().take(40).collect();
                 }
+                log::info!("mcp {}: a session for {} (connection {})", self.tag, self.agent, self.grant);
                 let mut r = self.server.handle(msg)?;
                 if let Some(i) = r.pointer_mut("/result/instructions") {
                     *i = json!(format!("{INSTRUCTIONS}\n\n{}", i.as_str().unwrap_or("")));
@@ -736,6 +741,12 @@ impl Worker {
         }
         self.status_given = false;
         let mut r = self.run_tool(id, &name, args, &mut msg);
+        if let Some(file) = self.opened.take()
+            && let Some(content) = r.pointer_mut("/result/content").and_then(Value::as_array_mut)
+        {
+            let note = json!({"opened": file, "note": "this session hadn't opened the file, so it was opened for this call (the one `document` names, or the one you opened last)"});
+            content.push(json!({"type": "text", "text": note.to_string()}));
+        }
         // Changes an earlier answer left pending (or lost): this one says where they are now.
         if !self.status_given
             && (self.unsaved || self.lost.is_some())
@@ -755,7 +766,7 @@ impl Worker {
         }
         let ok = r.get("error").is_none() && r.pointer("/result/isError") != Some(&json!(true));
         let ms = start.elapsed().as_millis();
-        log::info!("mcp {} {name}: {ms} ms, {}", self.tag, if ok { "ok" } else { "error" });
+        log::info!("mcp {} {name}: {ms} ms, {}, file {}", self.tag, if ok { "ok" } else { "error" }, self.file.as_deref().unwrap_or("none"));
         // How long the server took over it (what the agent waits for besides is the network).
         if let Some(content) = r.pointer_mut("/result/content").and_then(Value::as_array_mut) {
             content.push(json!({"type": "text", "text": json!({"durationMs": ms}).to_string()}));
@@ -807,6 +818,27 @@ impl Worker {
             return json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": format!("unknown tool `{name}`")}});
         }
         if name != "list_commands" {
+            // Clients that start a session for each call (or lose its id) still reach their file:
+            // the one `document` names, else the one this connection opened last. Each is opened
+            // with the same check of access as open_file.
+            let wanted = self.document_file(&args);
+            let open = match (wanted, &self.file) {
+                (Some(w), Some(f)) if &w == f => None,
+                (Some(w), _) => Some(w),
+                (None, None) => self.app.mcp.last_file(self.grant),
+                (None, Some(_)) => None,
+            };
+            if let Some(file) = open {
+                match self.join(&file) {
+                    Ok(_) => {
+                        let _ = self.app.db.audit(Some(self.user), "agent opened file", &file, &self.agent);
+                        self.app.mcp.remember(self.grant, &file);
+                        log::info!("mcp {}: opened file {file} for a {name} call", self.tag);
+                        self.opened = Some(file);
+                    }
+                    Err(e) => return tool_error(id, format!("Couldn't open the file {file} for this call ({e}): check list_files, then open_file.")),
+                }
+            }
             if self.file.is_none() {
                 return tool_error(id, "Open a file first: list_files, then open_file with its id.");
             }
@@ -1149,6 +1181,17 @@ impl Worker {
 
     /// Take `document` off `args` when it names the open file (its portal id, its link, or the
     /// engine's own id for it): the worker holds that file only. Another file is refused.
+    /// The portal file a call's `document` names (its id or figcraft://file/<id>), if it names one
+    /// that exists; None for none, or for the engine's own id of the open file.
+    fn document_file(&self, args: &Value) -> Option<String> {
+        let d = args.get("document")?.as_str()?.trim();
+        let id = d.strip_prefix(Session::FILE_LINK_PREFIX).unwrap_or(d);
+        if id.is_empty() || Some(id) == self.file.as_deref() {
+            return self.file.clone().filter(|f| f == id);
+        }
+        self.app.db.file(id).ok().flatten().map(|f| f.id)
+    }
+
     fn own_document(&self, args: &mut Value) -> Result<(), String> {
         let Some(obj) = args.as_object_mut() else { return Ok(()) };
         let Some(d) = obj.get("document") else { return Ok(()) };
@@ -1310,6 +1353,7 @@ impl Worker {
         }
         let (role, name) = self.join(&file)?;
         self.app.db.audit(Some(self.user), "agent opened file", &file, &self.agent)?;
+        self.app.mcp.remember(self.grant, &file);
         Ok(json!({"file": file, "name": name, "access": role.id(), "document": format!("{}{file}", Session::FILE_LINK_PREFIX)}))
     }
 
@@ -1440,6 +1484,9 @@ struct Handle {
 #[derive(Default)]
 pub struct Sessions {
     open: Mutex<HashMap<String, Handle>>,
+    /// The file each agent connection (grant) opened last: a session of it that hasn't opened one
+    /// works on that ([`Worker::tool`]).
+    last: Mutex<HashMap<i64, String>>,
     /// Renders running now, across sessions ([`RENDERS_AT_ONCE`]).
     renders: Mutex<usize>,
     render_done: Condvar,
@@ -1471,6 +1518,16 @@ impl Sessions {
         }
         *busy += 1;
         Some(RenderTurn(self))
+    }
+
+    /// Remember `file` as the one agent connection `grant` opened last.
+    fn remember(&self, grant: i64, file: &str) {
+        self.last.lock().unwrap_or_else(PoisonError::into_inner).insert(grant, file.to_string());
+    }
+
+    /// The file agent connection `grant` opened last, if any.
+    fn last_file(&self, grant: i64) -> Option<String> {
+        self.last.lock().unwrap_or_else(PoisonError::into_inner).get(&grant).cloned()
     }
 
     /// Start a session for `user` under `grant`: its id. Refused past the limits.

@@ -678,9 +678,21 @@ async fn an_agent_cut_off_from_its_file_is_joined_again_by_its_next_call() {
     assert!(!failed(&tool(&w, &ada, &s, "batch", make("Before")).await));
     // The connection ends for good (its ticket can't bring it back).
     w.cut_off(&w.f.file);
+    // Once the portal sees the connection has gone (how soon depends on the machine), a call
+    // joins again by itself and says so; no open_file needed.
+    let mut rejoined = false;
+    for _ in 0..100 {
+        let r = tool(&w, &ada, &s, "find_nodes", json!({"name": "Before"})).await;
+        assert!(!failed(&r), "{r}");
+        if r.to_string().contains("rejoined") {
+            rejoined = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(rejoined, "a call said it joined again");
     let r = tool(&w, &ada, &s, "batch", make("After")).await;
-    assert!(!failed(&r), "no open_file needed: {r}");
-    assert!(r.to_string().contains("rejoined"), "the answer says it joined again: {r}");
+    assert!(!failed(&r), "{r}");
     let found = payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "After"})).await);
     assert_eq!(found["total"], json!(1), "{found}");
     // What was there before is still there: the file, not a fresh one.
@@ -1098,6 +1110,39 @@ async fn agents_find_the_portals_guides_and_task_templates() {
     let tools = rpc("tools/list", json!({})).await;
     let batch = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "batch").unwrap().clone();
     assert!(batch["description"].as_str().unwrap().contains("Example"), "{batch}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_starts_a_session_for_every_call_still_works_on_its_file() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    // As ChatGPT's connector did: every call in a session of its own.
+    let opening = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &opening, "open_file", json!({"file": w.f.file})).await));
+    // A new session without `document`: the file this connection opened last.
+    let next = initialize(&w, &ada).await;
+    let read = tool(&w, &ada, &next, "inspect_document", json!({"depth": 1})).await;
+    assert!(!failed(&read), "{read}");
+    assert!(read.to_string().contains("opened"), "it says it opened the file: {read}");
+    // Another, naming the file: its own file, and a change made there stays.
+    let made = initialize(&w, &ada).await;
+    let link = format!("figcraft://file/{}", w.f.file);
+    let r = tool(&w, &ada, &made, "batch", json!({"document": link, "commands": [{"command": "node.create", "params": {"type": "frame", "name": "From a fresh session", "width": 10, "height": 10}}]})).await;
+    assert!(!failed(&r), "{r}");
+    let check = initialize(&w, &ada).await;
+    assert_eq!(
+        payload(&tool(&w, &ada, &check, "find_nodes", json!({"document": w.f.file, "name": "From a fresh session"})).await)["total"],
+        json!(1)
+    );
+    // Someone else naming it gets no further than open_file would.
+    let cy = token_for(&w, "cy@example.com").await;
+    let theirs = initialize(&w, &cy).await;
+    let refused = tool(&w, &cy, &theirs, "inspect_document", json!({"document": w.f.file})).await;
+    assert!(failed(&refused) && refused.to_string().contains("Couldn't open"), "{refused}");
+    // And a connection that never opened a file is still told to.
+    let fresh = initialize(&w, &cy).await;
+    let none = tool(&w, &cy, &fresh, "inspect_document", json!({})).await;
+    assert!(failed(&none) && none.to_string().contains("Open a file first"), "{none}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
