@@ -751,8 +751,19 @@ async fn changes_lost_with_a_connection_are_reported_as_failed() {
     // The connection ends for good before the server had it.
     w.cut_off(&w.f.file);
     relay.hold(false);
-    let next = tool(&w, &ada, &s, "find_nodes", json!({"name": "Never arrives"})).await;
-    assert_eq!(saved_of(&next), Some(json!("failed")), "the next answer says so: {next}");
+    // Later answers say it is still on its way until the portal sees the connection has gone
+    // (how soon depends on the machine), then that it was lost; never that it was saved.
+    let mut next = Value::Null;
+    for _ in 0..200 {
+        next = tool(&w, &ada, &s, "find_nodes", json!({"name": "Never arrives"})).await;
+        let saved = saved_of(&next);
+        assert_ne!(saved, Some(json!(true)), "it never reached the server: {next}");
+        if saved == Some(json!("failed")) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(saved_of(&next), Some(json!("failed")), "an answer says so: {next}");
     assert!(next.to_string().contains("redo"), "and what to do: {next}");
 }
 
