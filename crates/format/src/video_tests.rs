@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use craft_video::frame::{ColorFamily, Plane, Samples, Subsampling, VideoFrame};
 
-use crate::video::{Clip, Player, poster, rgba, test_clip, test_mkv, test_vp9_webm, test_webm};
+use crate::video::{Clip, Player, poster, rgba, test_clip, test_clip_keyed, test_mkv, test_vp9_webm, test_webm};
 
 const SIDE: u32 = 32;
 
@@ -46,6 +46,30 @@ fn the_poster_is_the_first_frame_and_playing_goes_through_the_frames_and_loops()
     assert!(at(&mut p, 0.15).abs_diff(shown[1]) <= 3);
     let (secs, frame) = p.clip().timing();
     assert!((secs - 0.4).abs() < 1e-9 && (frame - 0.1).abs() < 1e-9);
+}
+
+#[test]
+fn a_seek_decodes_from_the_last_key_frame_and_shows_the_same_frame() {
+    // Six seconds at 10 frames a second, a key frame every 10: each frame its own grey.
+    let lumas: Vec<u8> = (0..60u8).map(|i| 20 + i * 3).collect();
+    let bytes = test_clip_keyed(&lumas, Some(10)).unwrap();
+    let open = || Player::new(Clip::open(Arc::new(bytes.clone())).unwrap()).unwrap();
+    // Played through frame by frame up to 5.55 s, as the presenter does.
+    let mut through = open();
+    for k in 0..=55 {
+        through.frame_at(f64::from(k) * 0.1 + 0.05);
+    }
+    let want = grey(&through.frame_at(5.55).unwrap());
+    // Jumped to straight away: only the last key frame's run is decoded.
+    let mut seek = open();
+    let got = grey(&seek.frame_at(5.55).unwrap());
+    assert!(got.abs_diff(want) <= 3, "the frame a seek shows is the one playing reaches: {got} vs {want}");
+    assert!(seek.decoded < through.decoded / 2, "a seek skips to a key frame: {} vs {} samples", seek.decoded, through.decoded);
+    // Going back starts at the key frame before, not at the top.
+    let before = seek.decoded;
+    let back = grey(&seek.frame_at(3.25).unwrap());
+    assert!(seek.decoded - before < 30, "going back decodes one key frame's run: {}", seek.decoded - before);
+    assert!(back < got, "an earlier frame is darker: {back} < {got}");
 }
 
 #[test]

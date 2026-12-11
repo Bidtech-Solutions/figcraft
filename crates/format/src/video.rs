@@ -157,6 +157,15 @@ impl Clip {
         clip
     }
 
+    /// Whether each sample, in decode order, is a key frame: decoding can start there.
+    fn sync(&self) -> Vec<bool> {
+        match &self.movie {
+            Movie::Mp4(f) => f.tracks.get(self.track).map(|t| t.samples.iter().map(|s| s.is_sync).collect()),
+            Movie::Mkv(f) => f.tracks.get(self.track).map(|t| t.samples.iter().map(|s| s.keyframe).collect()),
+        }
+        .unwrap_or_default()
+    }
+
     /// The samples' presentation times in the track's ticks, in decode order.
     fn pts(&self) -> Vec<i64> {
         match &self.movie {
@@ -242,6 +251,11 @@ pub struct Player {
     decoder: TrackDecoder,
     /// The samples' presentation times, in decode order.
     pts: Vec<i64>,
+    /// The key frames' places in decode order, each with the earliest presentation time decoding
+    /// from there shows (B-frames after a key frame can show before it).
+    keys: Vec<(usize, i64)>,
+    /// Samples decoded so far (tests read it: a seek decodes from a key frame, not the top).
+    pub(crate) decoded: usize,
     /// The next sample to decode (decode order).
     next: usize,
     /// Decoded frames not yet shown, in presentation order.
@@ -254,7 +268,8 @@ impl Player {
     pub fn new(clip: Clip) -> Option<Player> {
         let decoder = TrackDecoder::with_options(&clip.params()?, DECODER).ok()?;
         let pts = clip.pts();
-        Some(Player { clip, decoder, pts, next: 0, queue: VecDeque::new(), shown: None })
+        let keys = key_frames(&clip.sync(), &pts);
+        Some(Player { clip, decoder, pts, keys, decoded: 0, next: 0, queue: VecDeque::new(), shown: None })
     }
 
     pub fn clip(&self) -> &Clip {
@@ -262,13 +277,18 @@ impl Player {
     }
 
     /// The frame showing `secs` into the clip (it loops); `None` when not even its first frame
-    /// decodes. Going on decodes from the last frame shown; going back starts again at the top.
+    /// decodes. Going on decodes from the last frame shown, or from the last key frame before
+    /// `secs` when that comes later; going back starts again at that key frame (a seek decodes at
+    /// most one key frame's run, not the clip up to it).
     pub fn frame_at(&mut self, secs: f64) -> Option<Picture> {
         let (total, _) = self.clip.timing();
         let secs = if secs.is_finite() && secs > 0.0 && total > 0.0 { secs.rem_euclid(total) } else { 0.0 };
         let target = self.clip.first.saturating_add((secs * self.clip.rate) as i64);
-        if self.shown.as_ref().is_some_and(|(pts, _)| *pts > target) {
-            self.restart();
+        // The last key frame whose run shows nothing later than `target`.
+        let key = self.keys.iter().rev().find(|(_, shows)| *shows <= target).map_or(0, |(i, _)| *i);
+        let back = self.shown.as_ref().is_some_and(|(pts, _)| *pts > target);
+        if back || key > self.next {
+            self.restart(key);
         }
         let mut due = None;
         loop {
@@ -300,6 +320,7 @@ impl Player {
         };
         let index = self.next;
         self.next += 1;
+        self.decoded += 1;
         // A damaged sample is passed over: the decoder picks up again at a later key frame.
         if let Some(data) = self.clip.read(index)
             && let Ok(frames) = self.decoder.decode(&data, pts)
@@ -309,7 +330,8 @@ impl Player {
         true
     }
 
-    fn restart(&mut self) {
+    /// Decode again from sample `at` (a key frame, or the top).
+    fn restart(&mut self, at: usize) {
         // A decoder that can't reset is made again; failing that, the clip holds its frame.
         if self.decoder.reset().is_err()
             && let Some(params) = self.clip.params()
@@ -317,10 +339,25 @@ impl Player {
         {
             self.decoder = d;
         }
-        self.next = 0;
+        self.next = at;
         self.queue.clear();
         self.shown = None;
     }
+}
+
+/// The key frames among samples `sync` (decode order, presentation times `pts`), each with the
+/// earliest time its run shows: up to the next key frame. A track that marks none is decoded from
+/// the top only.
+fn key_frames(sync: &[bool], pts: &[i64]) -> Vec<(usize, i64)> {
+    let starts: Vec<usize> = (0..pts.len()).filter(|i| sync.get(*i).copied().unwrap_or(false)).collect();
+    starts
+        .iter()
+        .enumerate()
+        .filter_map(|(k, &i)| {
+            let end = starts.get(k + 1).copied().unwrap_or(pts.len());
+            pts.get(i..end)?.iter().min().map(|m| (i, *m))
+        })
+        .collect()
 }
 
 /// A row of a plane's samples, read as 8-bit ones.
@@ -409,12 +446,21 @@ pub fn poster(bytes: &[u8]) -> Option<Picture> {
 /// included, so frames leave the decoder in another order than they enter it.
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_clip(lumas: &[u8]) -> Option<Vec<u8>> {
+    test_clip_keyed(lumas, None)
+}
+
+/// [`test_clip`] with a key frame every `keyint` frames (the encoder's default without).
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_clip_keyed(lumas: &[u8], keyint: Option<u32>) -> Option<Vec<u8>> {
     use craft_media::isobmff::{AvcConfig, Brand, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
     use craft_video::h264::{Encoder, EncoderConfig, PacketFormat, YuvFrame};
     const SIDE: u16 = 32;
     let side = usize::from(SIDE);
     let mut cfg = EncoderConfig::new(u32::from(SIDE), u32::from(SIDE), 10, 1);
     cfg.format = PacketFormat::LengthPrefixed;
+    if let Some(k) = keyint {
+        cfg.keyint = k;
+    }
     let mut enc = Encoder::new(cfg).ok()?;
     let avcc = AvcConfig::parse(&enc.avcc()).ok()?;
     let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).ok()?;
