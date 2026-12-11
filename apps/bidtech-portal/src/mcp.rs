@@ -26,6 +26,7 @@ use crate::browse;
 use crate::roles::Role;
 
 mod dom;
+mod guide;
 mod history;
 mod place;
 mod render;
@@ -425,7 +426,25 @@ fn adjust_tool(t: &mut Value) {
     {
         m["description"] = json!(format!("Largest side in pixels (default and most {SCREENSHOT_MAX})"));
     }
+    // Examples in the description: what a model copies from.
+    let example = match name.as_str() {
+        "batch" => Some(BATCH_EXAMPLE),
+        "set_properties" => Some(
+            r#" Example: {"ids": [12], "props": {"layout": "horizontal", "gap": 16, "padding": [12, 24, 12, 24], "crossAlign": "center", "sizingH": "hug"}}. Rotation turns about the layer's centre; to resize in place set width and height (transform.scale moves what it scales)."#,
+        ),
+        "run_command" => Some(
+            r#" Prototype example: {"command": "proto.interaction.add", "params": {"id": <button>, "trigger": {"type": "onClick"}, "action": {"type": "navigate", "dest": <frame>}, "transition": {"type": "smartAnimate"}, "durationMs": 300}}; more in the resource bidtech://guide/prototyping."#,
+        ),
+        _ => None,
+    };
+    if let (Some(e), Some(d)) = (example, t.get_mut("description")) {
+        *d = json!(format!("{}{e}", d.as_str().unwrap_or("")));
+    }
 }
+
+/// The `batch` example shown to agents: a structured section in one undo step, a step's id used by
+/// later ones.
+const BATCH_EXAMPLE: &str = r##" Example, a section with structure in one undo step: {"commands": [{"command": "node.create", "as": "s", "params": {"type": "frame", "name": "Features", "width": 1440, "height": 600, "props": {"layout": "vertical", "padding": 96, "gap": 32, "fill": "#F8FAFC"}}}, {"command": "node.create", "params": {"type": "text", "text": "Why us", "parent": {"$ref": "s"}, "props": {"fontSize": 40, "fontWeight": 800}}}, {"command": "node.create", "as": "g", "params": {"type": "frame", "name": "Cards", "parent": {"$ref": "s"}, "props": {"layout": "grid", "columnTracks": ["1fr", "1fr", "1fr"], "columnGap": 24, "sizingH": "fill"}}}, {"command": "icons.insert", "as": "i", "params": {"library": "phosphor", "name": "lightning", "size": 24}}, {"command": "node.reparent", "params": {"ids": [{"$ref": "i"}], "parent": {"$ref": "g"}}}]}. {"$ref": "name"} is the id a step made; {"$ref": "name", "field": "ids/0"} reads another field."##;
 
 const INSTRUCTIONS: &str = "This is the Bidtech FigCraft portal. Files live on the portal, not on this computer: \
 call list_files, then open_file with a file's id (or create_file) before using the other tools. You act with the access of \
@@ -434,6 +453,16 @@ available.\n\
 - Moving and turning: rotation turns a layer about its centre, so its x and y then describe the turned box. \
 transform.scale scales about the centre of what it scales, which moves the layers: to make one layer larger or \
 smaller where it is, set its width and height instead (place_svg and place_icon take a size).
+- Several agents at once (sub-agents): each is its own session (open_file {as: Agent B — Footer}); the lead makes the \
+skeleton, gives each agent one frame to work inside only, a checked reference picture and the fonts to use, and at the end \
+checks the joins and removes strays. Recipe: resource bidtech://guide/sub-agents, or the prompt parallel_agents.
+- Prototypes: interactions on the layer people click (run_command proto.interaction.add {id, trigger: {type: onClick}, \
+action: {type: navigate, dest: <frame>}, transition: {type: smartAnimate}}), overlays, back, variables with conditional \
+actions, then proto.flow.add and proto.link for a link to present it; all of a flow's wiring in one batch. Recipe: resource \
+bidtech://guide/prototyping, or the prompt prototype_login.
+- Guides and task templates: resources/list has the portal's guides (bidtech://guide/workflow, sub-agents, prototyping, \
+import-web-page, pictures-and-icons); prompts/list has ready tasks (build_page_from_url, parallel_agents, prototype_login, \
+tidy_imported_page, and FigCraft's own).
 - Staying in the file: if the connection to it ends while you think, your next call joins it again first and its answer says `rejoined`; open_file again only when a call says joining failed.
 - Saving: changes save to the portal automatically. A call that changes the design ends with `{\"saved\": true}` when the \
 server has them within a second; `saved: \"pending\"` means they are on their way in order while you carry on (don't wait \
@@ -654,6 +683,39 @@ impl Worker {
                 Some(r)
             }
             "tools/call" => Some(self.tool(&id, msg)),
+            // The portal's guides and task templates beside FigCraft's own.
+            "resources/list" => {
+                let mut r = self.server.handle(msg)?;
+                if let Some(Value::Array(list)) = r.pointer_mut("/result/resources") {
+                    list.extend(guide::resources());
+                }
+                Some(r)
+            }
+            "resources/read" if msg.pointer("/params/uri").and_then(Value::as_str).is_some_and(|u| u.starts_with(guide::GUIDE_PREFIX)) => {
+                let uri = msg.pointer("/params/uri").and_then(Value::as_str).unwrap_or("");
+                Some(match guide::read(uri) {
+                    Some(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                    None => json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32002, "message": format!("resource not found: {uri}")}}),
+                })
+            }
+            "prompts/list" => {
+                let mut r = self.server.handle(msg)?;
+                if let Some(Value::Array(list)) = r.pointer_mut("/result/prompts") {
+                    let ours = guide::prompts();
+                    list.retain(|p| !ours.iter().any(|o| o["name"] == p["name"]));
+                    list.splice(0..0, ours);
+                }
+                Some(r)
+            }
+            "prompts/get" => {
+                let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("").to_string();
+                let args = msg.pointer("/params/arguments").cloned().unwrap_or(Value::Null);
+                match guide::prompt(&name, &args) {
+                    Some(Ok(result)) => Some(json!({"jsonrpc": "2.0", "id": id, "result": result})),
+                    Some(Err(e)) => Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": e}})),
+                    None => self.server.handle(msg),
+                }
+            }
             _ => self.server.handle(msg),
         }
     }

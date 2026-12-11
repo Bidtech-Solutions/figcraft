@@ -148,6 +148,8 @@ Fase 3
   - `list_files {search}`;
   - workflow meneruskan `PORTAL_ICONS` dan `PORTAL_MCP_*` (commit terpisah)
 - [x] Evaluasi duplikasi bidtech.co.id (2026-12-10): perbaikan `import_dom` #1–#4, #8–#12, #22, #23 (nama font dari CSS, ruang teks 3%, ukuran dan warna ikon SVG, gambar lazy-load, rotasi, gradien berulang atau tile sebagai gambar, stop transparan, border putus-putus, kotak embed berlabel), `place_image_url`/`place_asset` SVG dengan `target` (#5), `durationMs` di setiap jawaban, peringatan font di alat tulis dan `measure_text` (#15/#16), `dryRun` tanpa `saved` (#17), `tidy_structure` tidak membuat grid dari ikon kecil dan mencocokkan kartu dengan toleransi 4 px (#18), instruksi tentang rotasi dan `transform.scale` (#13/#14). Sudah beres sebelumnya: #6, #7, #24. Tidak diubah (kode upstream): #19 sizing di `get_node`, #20 handle gradien, #21 pencarian teks yang dipecah per kata
+- [x] Merge upstream 74 commit (2026-12-11) dan pin craft-fonts `24784f1` (Figtree) di workflow dan build lokal
+- [x] Panduan agen: resource `bidtech://guide/{workflow,sub-agents,prototyping,import-web-page,pictures-and-icons}`, prompt `build_page_from_url`, `parallel_agents`, `prototype_login`, `tidy_imported_page` (di depan prompt FigCraft), contoh di deskripsi `batch`/`set_properties`/`run_command`, instruksi MCP dengan resep sub-agent dan prototyping
 - [ ] Tidak dikerjakan: `import_url` dan `compare_reference` terhadap URL halaman asli, karena keduanya butuh browser headless di server (image non-Rust yang besar dan permukaan serangan baru). Alternatif: agen memotret di browsernya lalu `compare_reference {data}`
 
 ## Hasil tes

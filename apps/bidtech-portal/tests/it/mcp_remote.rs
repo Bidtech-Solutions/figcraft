@@ -1064,6 +1064,43 @@ async fn a_decoration_placed_on_its_own_stays_put_in_a_grid() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn agents_find_the_portals_guides_and_task_templates() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    let rpc = |method: &'static str, params: Value| {
+        let (w, ada, s) = (&w, &ada, &s);
+        async move {
+            let r = post_json(w, "/mcp", &json!({"jsonrpc": "2.0", "id": 21, "method": method, "params": params}), Some(ada), Some(s)).await;
+            json_of(r).await
+        }
+    };
+    // Guides, beside FigCraft's own resources, read as Markdown.
+    let listed = rpc("resources/list", json!({})).await;
+    let uris: Vec<&str> = listed["result"]["resources"].as_array().unwrap().iter().filter_map(|r| r["uri"].as_str()).collect();
+    assert!(uris.contains(&"bidtech://guide/sub-agents") && uris.contains(&"bidtech://guide/prototyping"), "{listed}");
+    let read = rpc("resources/read", json!({"uri": "bidtech://guide/prototyping"})).await;
+    assert_eq!(read["result"]["contents"][0]["mimeType"], "text/markdown");
+    assert!(read["result"]["contents"][0]["text"].as_str().unwrap().contains("proto.interaction.add"), "{read}");
+    assert!(rpc("resources/read", json!({"uri": "bidtech://guide/nothing"})).await.get("error").is_some());
+    // Task templates: the portal's first, FigCraft's after them.
+    let prompts = rpc("prompts/list", json!({})).await;
+    let names: Vec<&str> = prompts["result"]["prompts"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
+    assert_eq!(names.first(), Some(&"build_page_from_url"), "{names:?}");
+    assert!(names.contains(&"parallel_agents") && names.contains(&"design_review"), "{names:?}");
+    let got = rpc("prompts/get", json!({"name": "build_page_from_url", "arguments": {"url": "https://example.com/"}})).await;
+    let text = got["result"]["messages"][0]["content"]["text"].as_str().unwrap_or_else(|| panic!("{got}"));
+    assert!(text.contains("https://example.com/") && text.contains("1440"), "the address and the default width: {text}");
+    assert!(rpc("prompts/get", json!({"name": "build_page_from_url", "arguments": {}})).await.get("error").is_some(), "the address is needed");
+    // FigCraft's own templates still answer.
+    assert!(rpc("prompts/get", json!({"name": "design_review", "arguments": {}})).await["result"]["messages"].is_array());
+    // Tool descriptions carry examples.
+    let tools = rpc("tools/list", json!({})).await;
+    let batch = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "batch").unwrap().clone();
+    assert!(batch["description"].as_str().unwrap().contains("Example"), "{batch}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_file_the_agent_just_made_opens_and_takes_a_design() {
     let w = web();
     let ada = token_for(&w, "ada@example.com").await;

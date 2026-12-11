@@ -1,0 +1,272 @@
+//! What the portal teaches agents beyond the tools: guides they can read as resources
+//! (`bidtech://guide/<name>`, Markdown) and task templates they can start from as prompts, next to
+//! the ones FigCraft's own MCP server has. A client that shows prompts lists them as commands
+//! ("Build a page from a web address", "Work with several agents at once").
+
+use serde_json::{Value, json};
+
+/// Where the portal's guides are.
+pub(super) const GUIDE_PREFIX: &str = "bidtech://guide/";
+
+/// A guide: its name (the end of its address), title, what it is for, and its text.
+struct Guide {
+    name: &'static str,
+    title: &'static str,
+    description: &'static str,
+    text: &'static str,
+}
+
+const GUIDES: &[Guide] = &[
+    Guide {
+        name: "workflow",
+        title: "Working on a design on the portal",
+        description: "How a session goes: opening a file, building with structure in one batch, saving, speed and retrying.",
+        text: r##"# Working on a design on the portal
+
+1. `list_files` (or `list_files {"search": "part of a name"}`), then `open_file {"file": "<id>"}`. One file per session.
+2. `snapshot_save {"label": "Before …"}` before a large change; `snapshot_restore` puts the design back.
+3. Build with structure, from the outside in, in **one** `batch` (one undo step, one round trip):
+
+```json
+{"commands": [
+  {"command": "node.create", "as": "page", "params": {"type": "frame", "name": "Home — Desktop", "width": 1440, "height": 900,
+    "props": {"layout": "vertical", "padding": [0, 0, 0, 0], "gap": 0, "fill": "#FFFFFF"}}},
+  {"command": "node.create", "as": "hero", "params": {"type": "frame", "name": "Hero", "parent": {"$ref": "page"},
+    "props": {"layout": "vertical", "padding": [96, 120, 96, 120], "gap": 24, "sizingH": "fill", "fill": "#0F172A"}}},
+  {"command": "node.create", "params": {"type": "text", "text": "Build faster", "name": "Heading", "parent": {"$ref": "hero"},
+    "props": {"fontFamily": "Plus Jakarta Sans", "fontSize": 56, "fontWeight": 800, "fills": ["#FFFFFF"]}}},
+  {"command": "node.create", "as": "cards", "params": {"type": "frame", "name": "Cards", "parent": {"$ref": "page"},
+    "props": {"layout": "grid", "columnTracks": ["1fr", "1fr", "1fr"], "columnGap": 24, "rowGap": 24, "padding": 120, "sizingH": "fill"}}}
+]}
+```
+
+   - Each container a frame with `layout` (vertical, horizontal or grid); its layers `sizingH`/`sizingV` `fill` or `hug`; x/y only for layers on top (`absolute: true`).
+   - Spacing from one scale (8, 16, 24, 32 …). Anything that repeats: one component (`component.create`), then `instance.create`.
+   - A step's answer is reachable by later steps: `{"$ref": "name"}` (its id) or `{"$ref": "name", "field": "ids/0"}`.
+4. Check: `screenshot {"id": <frame>}` (1400 px at most; `render_start`/`render_result` for long pages), `find_nodes`, `compare_reference` against a picture of what it should be.
+5. Saving is automatic: `saved: true`, or `saved: "pending"` (on its way; carry on — a later answer says when it is saved, or `failed` with why).
+6. Speed: the calls of one session run one after another. Put work in one `batch` or in the `items` of `place_svg`, `place_icon` and `place_image_url`. `durationMs` in each answer is the server's time; the rest is the network.
+7. Retrying: give a call that changes the design an `opId`; the same `opId` again returns the first answer instead of running twice.
+8. Fonts: `run_command text.fonts` lists what the server has; a call naming another family answers with a warning. `measure_text` sizes text before you size its box.
+"##,
+    },
+    Guide {
+        name: "sub-agents",
+        title: "Several agents in one file at once",
+        description: "A recipe for splitting a design between sub-agents that work side by side: who does what, how they share, and how to bring the work together.",
+        text: r##"# Several agents in one file at once
+
+Each agent is its own MCP session; a person may have 16 open. Calls within a session run one after another, so parallel work needs several sessions, not several calls at once.
+
+## Plan (the lead agent)
+1. Open the file, `snapshot_save {"label": "Before the agents"}`.
+2. Make the skeleton yourself: the page frame and one empty frame per part (Header, Hero, Features, Footer …), with their sizes and the page's layout. Note each part's frame id.
+3. Take one reference picture per part (a screenshot of the source, cropped to the part) and upload it once: `create_upload` then `curl -T part.png <url>`; note each asset id. Check every picture before handing it out: an empty or wrong reference misleads every agent given it.
+4. Write each agent's brief: its frame id (it works **only inside** it), its reference asset, the fonts and colours to use (from `text.fonts` and the design), and what to report.
+
+## Each sub-agent
+1. `open_file {"file": "<id>", "as": "Agent B — Features"}`: people and other agents see its cursor by that name.
+2. Read its frame: `get_node {"id": <frame>, "depth": 3}` or `design_context`.
+3. Build or fix inside its frame only, in batches; never move or delete layers outside it.
+4. Check with `compare_reference {"id": <frame>, "asset": "<id>"}` and `screenshot`; fix what differs; repeat at most a few times.
+5. Report: what it changed, what it approximated, what it couldn't do.
+
+## Bring it together (the lead agent)
+1. `screenshot` the whole page (`render_start` for a long one) and check the joins between parts.
+2. `find_nodes` on the page's top level: layers outside the parts' frames are strays — move or delete them.
+3. `tidy_structure {"id": <page>, "dryRun": true}`, then without dryRun if the plan is right.
+
+Cost: every sub-agent reads the file from the start. Give each a small, clear brief and the ids it needs rather than the whole file.
+"##,
+    },
+    Guide {
+        name: "prototyping",
+        title: "Clickable prototypes",
+        description: "How to wire screens into a prototype: interactions, overlays, back, variables, flows and a link to present it.",
+        text: r##"# Clickable prototypes
+
+Screens are top-level frames on a page. Interactions live on the layer people click (a button frame, an icon).
+
+## Navigate on click
+```json
+{"command": "proto.interaction.add", "params": {"id": <button>, "trigger": {"type": "onClick"},
+  "action": {"type": "navigate", "dest": <next screen frame>}, "transition": {"type": "smartAnimate"}, "durationMs": 300, "easing": "easeOut"}}
+```
+Short form: `{"id": <button>, "dest": <frame>}` is a click that navigates.
+
+## Other actions
+- Back: `"action": {"type": "back"}`.
+- Overlay (a dialog, a menu): `"action": {"type": "openOverlay", "dest": <overlay frame>, "position": "center", "background": "#00000066"}`; close it with `{"type": "closeOverlay"}`.
+- Hover and delays: `"trigger": {"type": "mouseEnter"}`, `{"type": "afterDelay", "ms": 2000}` (a splash screen).
+- State without extra screens: a variable (`variable.create`) changed by `{"type": "setVariable", "variable": "loggedIn", "value": true}` and a `conditional` action: `{"type": "conditional", "blocks": [{"expression": "attempts >= 3", "actions": [...]}, {"actions": [...]}]}`.
+- A link out: `{"type": "openUrl", "url": "https://…"}`.
+
+Put all of a flow's interactions in **one** `batch` (one undo step).
+
+## Flow and check
+1. `run_command proto.flow.add {"start": <first screen>, "name": "Login"}`.
+2. `get_node {"id": <button>}` shows its `interactions`; `inspect_document` shows the page's `flows`.
+3. `run_command proto.link {"start": <first screen>}` gives a link that presents it from there; people open it from the file.
+
+## A login flow, for example
+Screens: Login, Login — error, Forgot password, Home. On Login: the "Sign in" button navigates to Home (or, with a variable and `conditional`, to Login — error after a wrong password); "Forgot password?" navigates to Forgot password; there, "Back" goes back. Mark Login as the flow's start.
+"##,
+    },
+    Guide {
+        name: "import-web-page",
+        title: "A web page as a design",
+        description: "Taking a page into the file with dom_snapshot_script and import_dom, at each width, and what to check after.",
+        text: r##"# A web page as a design
+
+1. In a browser you control, set the width (1440 for desktop, 390 for a phone), load the page, scroll to the bottom and back (pictures that load as they scroll come in only then).
+2. Run `dom_snapshot_script`'s script (`page.evaluate(script)`). Small: pass it as `snapshot`. Large (more than a few MB): `create_upload {"kind": "snapshot"}`, `curl -T snapshot.json <url>`, then `import_dom {"upload": "<id>"}`.
+3. `import_dom` makes one frame named with the width; flex and grid become auto layout and grids, fonts the server has are used by their real names, icons come in at their size and colour.
+4. Read the answer: `pictures.failed`, `fixedLeftOut` (floating buttons left out; `fixed: "keep"` keeps them), `leftOut` (colours or backgrounds it couldn't read), `truncated`.
+5. Check it: `screenshot` part by part, or `compare_reference` with a screenshot of the page at the same width. Fix what differs; `tidy_structure` makes repeated cards components.
+6. Another width: a second snapshot and import (`x` beside the first).
+"##,
+    },
+    Guide {
+        name: "pictures-and-icons",
+        title: "Pictures and icons",
+        description: "Where pictures and icons come from and how to place many at once.",
+        text: r##"# Pictures and icons
+
+- From the web: `place_image_url {"items": [{"url": "https://…", "parent": <frame>, "x": 0, "y": 0, "width": 320}]}` — fetched together, one undo step. `target` puts a picture on an existing layer (in place of its picture; `append: true` adds it over).
+- From the person's computer or your sandbox: `create_upload`, `curl -T file <url>`, then `place_asset {"asset": "<id>"}`. Kept pictures: `list_assets`.
+- Icons: `run_command icons.search {"query": "arrow"}`, then `place_icon {"items": [{"name": "arrow-right", "size": 20, "color": "#1E40AF", "parent": <button>}]}`. In your own batch: `icons.insert` with `as`, then `node.reparent` into the frame.
+- SVG markup (logos): `place_svg {"items": [{"svg": "<svg …>", "parent": <frame>, "width": 120}]}`.
+- Screenshots you are shown draw transparent parts over a light checkerboard: they are transparent in the design.
+"##,
+    },
+];
+
+/// A task template: its name, title, what it does, its arguments (name, description, required)
+/// and its text (`{argument}` filled in).
+struct Prompt {
+    name: &'static str,
+    title: &'static str,
+    description: &'static str,
+    args: &'static [(&'static str, &'static str, bool)],
+    defaults: &'static [(&'static str, &'static str)],
+    text: &'static str,
+}
+
+const PROMPTS: &[Prompt] = &[
+    Prompt {
+        name: "build_page_from_url",
+        title: "Build a page from a web address",
+        description: "Take a live web page into a portal file as an editable design, at a width, and check it against the page.",
+        args: &[
+            ("url", "The page's address", true),
+            ("width", "Browser width in CSS pixels (default 1440; 390 for a phone)", false),
+            ("file", "The portal file to put it in (default: ask, or create one named after the page)", false),
+        ],
+        defaults: &[("width", "1440"), ("file", "ask, or create one named after the page")],
+        text: "Duplicate the web page {url} into the FigCraft portal as an editable design, {width} px wide. File: {file}.\n\nFollow the guide bidtech://guide/import-web-page (read it with resources/read). In short: open the file and snapshot_save; in a browser you control, set the width to {width}, load {url}, scroll to the bottom and back, run dom_snapshot_script's script; import_dom it (upload it with create_upload {\"kind\": \"snapshot\"} when it is large); read pictures.failed, fixedLeftOut and leftOut in the answer; compare part by part with screenshots of the page (compare_reference) and fix what differs; then tidy_structure (dryRun first). Report what came in, what you fixed and what still differs.",
+    },
+    Prompt {
+        name: "parallel_agents",
+        title: "Work with several agents at once",
+        description: "Split a design task between sub-agents that each work on their own part of the file at the same time.",
+        args: &[
+            ("task", "What to build or fix, e.g. \"fix the imported home page against bidtech.co.id\"", true),
+            ("agents", "How many sub-agents (default 3)", false),
+            ("file", "The portal file (default: the one open)", false),
+        ],
+        defaults: &[("agents", "3"), ("file", "the one open")],
+        text: "Do this with {agents} sub-agents working at the same time in the portal file ({file}): {task}.\n\nFollow the guide bidtech://guide/sub-agents (read it with resources/read). You lead: snapshot_save; give each sub-agent its own part (a frame id it alone works inside), a reference picture uploaded once and checked, the fonts and colours to use, and what to report. Each sub-agent opens the file with open_file {\"as\": \"Agent <letter> — <part>\"}, works in batches inside its frame only, checks with compare_reference, and reports. When all are done, look at the whole page, remove strays outside the parts, and report what each did.",
+    },
+    Prompt {
+        name: "prototype_login",
+        title: "Prototype a login flow",
+        description: "Make (or wire existing) login screens into a clickable prototype with error, forgot-password and signed-in states.",
+        args: &[
+            ("app", "The product's name (default \"the app\")", false),
+            ("device", "Frame preset for new screens (default \"iPhone 16\")", false),
+        ],
+        defaults: &[("app", "the app"), ("device", "iPhone 16")],
+        text: "Make a clickable login prototype for {app} in the open portal file.\n\nFollow the guide bidtech://guide/prototyping (read it with resources/read). Screens: Login, Login — error, Forgot password, Home ({device} frames side by side, built with auto layout, or the file's existing ones if they are there). Wire them in one batch: Sign in navigates to Home; with a variable and a conditional action, a wrong password goes to Login — error instead; Forgot password? opens Forgot password; Back goes back. Add the flow (proto.flow.add, name \"Login\") and give the person proto.link's link. Check each button's interactions with get_node, and report.",
+    },
+    Prompt {
+        name: "tidy_imported_page",
+        title: "Tidy an imported page",
+        description: "Turn a page frame (imported or drawn freehand) into a structure people can work with: components, auto layout, a spacing scale.",
+        args: &[("frame", "The page frame's name or id (default: the largest top-level frame)", false)],
+        defaults: &[("frame", "the largest top-level frame")],
+        text: "Tidy the page frame {frame} in the open portal file. snapshot_save first. Run tidy_structure {\"dryRun\": true} on it and read the plan: repeated frames that become a component, frames that get auto layout or a grid. If it is right, run it with spacingScale 8. Then screenshot it and check nothing moved more than a few pixels; snapshot_restore if it did. Report the components made and anything left as it was.",
+    },
+];
+
+/// The portal's guides, for `resources/list`.
+pub(super) fn resources() -> Vec<Value> {
+    GUIDES
+        .iter()
+        .map(|g| json!({"uri": format!("{GUIDE_PREFIX}{}", g.name), "name": g.name, "title": g.title, "description": g.description, "mimeType": "text/markdown"}))
+        .collect()
+}
+
+/// Guide `uri`, for `resources/read`; None when there is no such guide.
+pub(super) fn read(uri: &str) -> Option<Value> {
+    let name = uri.strip_prefix(GUIDE_PREFIX)?;
+    let g = GUIDES.iter().find(|g| g.name == name)?;
+    Some(json!({"contents": [{"uri": uri, "mimeType": "text/markdown", "text": g.text}]}))
+}
+
+/// The portal's task templates, for `prompts/list`.
+pub(super) fn prompts() -> Vec<Value> {
+    PROMPTS
+        .iter()
+        .map(|p| {
+            json!({"name": p.name, "title": p.title, "description": p.description,
+                "arguments": p.args.iter().map(|(n, d, r)| json!({"name": n, "description": d, "required": r})).collect::<Vec<_>>()})
+        })
+        .collect()
+}
+
+/// Task template `name` with `args` filled in, for `prompts/get`: None when the portal has no
+/// such template (FigCraft's own may); Err when an argument it needs is missing.
+pub(super) fn prompt(name: &str, args: &Value) -> Option<Result<Value, String>> {
+    let p = PROMPTS.iter().find(|p| p.name == name)?;
+    let mut text = p.text.to_string();
+    for (arg, _, required) in p.args {
+        let given = match args.get(*arg) {
+            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+            Some(Value::Number(n)) => Some(n.to_string()),
+            _ => None,
+        };
+        let value = match given.or_else(|| p.defaults.iter().find(|(k, _)| k == arg).map(|(_, d)| (*d).to_string())) {
+            Some(v) => v,
+            None if *required => return Some(Err(format!("prompt `{name}` needs argument `{arg}`"))),
+            None => String::new(),
+        };
+        text = text.replace(&format!("{{{arg}}}"), &value);
+    }
+    Some(Ok(json!({"description": p.description, "messages": [{"role": "user", "content": {"type": "text", "text": text}}]})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_prompt_names_a_guide_that_exists_and_fills_its_arguments() {
+        for p in PROMPTS {
+            let mut args = serde_json::Map::new();
+            for (name, _, _) in p.args {
+                args.insert((*name).to_string(), json!(format!("<{name}>")));
+            }
+            let got = prompt(p.name, &Value::Object(args)).unwrap().unwrap();
+            let text = got.pointer("/messages/0/content/text").and_then(Value::as_str).unwrap();
+            for (name, _, _) in p.args {
+                assert!(!text.contains(&format!("{{{name}}}")), "{}: `{name}` left unfilled: {text}", p.name);
+            }
+            for guide in text.split(GUIDE_PREFIX).skip(1) {
+                let name: String = guide.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+                assert!(read(&format!("{GUIDE_PREFIX}{name}")).is_some(), "{} names a guide that isn't there: {name}", p.name);
+            }
+        }
+        assert!(prompt("build_page_from_url", &json!({})).unwrap().is_err(), "a required argument is asked for");
+        assert!(prompt("no_such_prompt", &json!({})).is_none());
+    }
+}
