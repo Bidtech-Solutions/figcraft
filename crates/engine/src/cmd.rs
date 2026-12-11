@@ -24,6 +24,7 @@ pub mod styles;
 pub mod text;
 pub mod variables;
 pub mod variables_io;
+pub mod video_play;
 pub mod view;
 
 use std::collections::HashMap;
@@ -104,6 +105,7 @@ fn registry() -> &'static Registry {
         list.extend(proto::specs());
         list.extend(proto_actions::specs());
         list.extend(proto_video::specs());
+        list.extend(video_play::specs());
         list.extend(animation::specs());
         list.extend(comment::specs());
         list.extend(crate::vectoredit::specs());

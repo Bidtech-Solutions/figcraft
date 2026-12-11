@@ -15,7 +15,9 @@ path = "src/main.rs"
 
 [dependencies]
 figcraft-engine = { workspace = true }
-figcraft-format = { workspace = true }
+# Bidtech: video fills play in the browser too (`web-video`): the portal serves the wasm itself,
+# without Cloudflare's 25 MiB per-file cap that keeps them out upstream (#2720).
+figcraft-format = { workspace = true, features = ["web-video"] }
 figcraft-ui-egui = { workspace = true }
 figcraft-collab-net = { workspace = true }
 figcraft-text = { workspace = true }

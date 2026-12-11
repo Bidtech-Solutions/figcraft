@@ -62,7 +62,7 @@ impl VideoPreview {
 
 /// The middle of the frame showing `at` seconds into a video `total` seconds long whose frames
 /// show `frame` seconds each: one time per frame, so a copy is made only when the frame changes.
-fn frame_secs(at: f64, total: f64, frame: f64) -> f64 {
+pub(crate) fn frame_secs(at: f64, total: f64, frame: f64) -> f64 {
     let last = ((total / frame).ceil() - 1.0).max(0.0);
     let i = (at / frame).floor().clamp(0.0, last);
     ((i + 0.5) * frame).min(total)

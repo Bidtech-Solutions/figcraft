@@ -40,7 +40,7 @@ mod sketch_api;
 mod streaming_save;
 pub mod thumbnail;
 mod version_store;
-#[cfg_attr(target_arch = "wasm32", path = "video_web.rs")]
+#[cfg_attr(all(target_arch = "wasm32", not(feature = "web-video")), path = "video_web.rs")]
 pub mod video;
 pub mod xd;
 
@@ -231,15 +231,15 @@ pub fn add_image(doc: &mut Document, bytes: Vec<u8>) -> Result<(String, u32, u32
     if let Some(format) = desktop_image_format(&bytes) {
         return Err(FormatError::Corrupt(format!("{} images require the desktop app; convert to PNG, JPEG or WebP for the browser", format.name())));
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(feature = "web-video")))]
     if video::looks_like_movie(&bytes) {
         return Err(FormatError::Corrupt(video::UNAVAILABLE.to_string()));
     }
     // A WebM is never an image, and is read once: its size, or why its video can't be decoded,
     // as a HEIF variant says why.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-video"))]
     let webm = video::webm_size(&bytes);
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(feature = "web-video")))]
     let webm: Option<Result<(u32, u32), String>> = None;
     let (w, h) = match webm {
         Some(size) => size.map_err(FormatError::Corrupt)?,

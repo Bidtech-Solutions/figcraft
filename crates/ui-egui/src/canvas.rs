@@ -55,6 +55,7 @@ pub mod render_worker;
 pub(crate) mod selection_spacing;
 pub mod stamp_wheel;
 pub mod variant_add;
+pub mod video_bar;
 pub mod widget_bar;
 
 pub struct CanvasState {
@@ -481,6 +482,9 @@ impl FigApp {
         } else if let Some(doc) = crate::widgets::video_fill::canvas_doc(self, &ds.doc) {
             // The fill picker previews a video on a copy of the document.
             (doc, None)
+        } else if let Some(doc) = crate::video_bar::canvas_doc(self, &ds.doc) {
+            // Videos played or moved on the canvas (`video.*`) show the frame they reached.
+            (doc, None)
         } else {
             (ds.doc.clone(), None)
         }
@@ -710,6 +714,7 @@ pub fn show(app: &mut FigApp, ui: &mut Ui, worker: &mut Worker) {
     crate::stamp_wheel::show(app, &ctx);
     crate::board_facilitate::show(app, &ctx, rect);
     crate::widget_bar::show(app, &ctx);
+    crate::video_bar::show(app, &ctx);
     crate::variant_add::show(app, &ctx);
     crate::selection_spacing::draw(app, &painter);
     crate::comments::draw(app, &painter);

@@ -11,6 +11,9 @@ workspace = true
 [features]
 # For other crates' tests: `video::test_clip` writes a small H.264 MP4, `video::test_webm` an AV1 WebM,
 # `video::test_vp9_webm` a VP9 one.
+# The bidtech build: video fills in the browser too (the portal serves the wasm itself, so the
+# decoders' size is no concern there). Upstream's browser build leaves them out (#2720).
+web-video = ["dep:craft-media", "dep:craft-video", "dep:craft-color"]
 test-support = ["craft-video/h264-encode", "craft-video/av1-encode", "craft-video/vp9-encode"]
 
 [dependencies]
@@ -48,6 +51,12 @@ craft-develop = { workspace = true }
 craft-color-transform = { workspace = true }
 craft-crop-geom = { workspace = true }
 craft-heif = { workspace = true }
+
+# The decoders `video.rs` needs, in the browser only with `web-video`.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+craft-media = { workspace = true, optional = true }
+craft-video = { workspace = true, features = ["vp9-decode"], optional = true }
+craft-color = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Tests make their own clips (`video::test_clip`).

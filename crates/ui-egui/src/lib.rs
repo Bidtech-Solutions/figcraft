@@ -541,6 +541,7 @@ pub use canvas::render_worker;
 use canvas::selection_spacing;
 pub use canvas::stamp_wheel;
 pub use canvas::variant_add;
+pub use canvas::video_bar;
 pub use canvas::widget_bar;
 pub use dialogs::branch_ui;
 pub use dialogs::check_designs;
@@ -764,6 +765,8 @@ pub struct UiState {
     pub crop: Option<(NodeId, usize)>,
     /// The fill picker's preview of a video fill (play, pause, scrub), drawn on the canvas only.
     pub(crate) video_preview: Option<widgets::video_fill::VideoPreview>,
+    /// The canvas's copy showing the frames of videos played or moved with `video.*`.
+    pub(crate) video_shown: Option<canvas::video_bar::Shown>,
     /// The colour picker's popover while it is open (its place survives a drag).
     pub picker_popover: Option<popover::Popover>,
     /// The control that opened the picker, refreshed every frame it is drawn (the panel scrolls):
@@ -1016,6 +1019,7 @@ impl Default for UiState {
             picker_context: None,
             crop: None,
             video_preview: None,
+            video_shown: None,
             picker_popover: None,
             picker_button: None,
             picker_button_id: None,
