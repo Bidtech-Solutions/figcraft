@@ -17,7 +17,7 @@ cargo_sh="$here/cargo.sh"
 tag="${1:?usage: build-images.sh <tag> [domain]}"
 domain="${2:-figcraft.localhost}"
 registry="${LOCAL_REGISTRY:-localhost:5000/bidtech}"
-fonts_ref=37827adc41fd165f9a9234ac40f94dbad353aa69
+fonts_ref=24784f1552471dad877558495d2f3acfc50430c5
 ws="wss://$domain/ws/"
 
 [[ "$tag" =~ ^[A-Za-z0-9_.-]{1,128}$ ]] || { echo "error: bad tag '$tag'" >&2; exit 1; }
