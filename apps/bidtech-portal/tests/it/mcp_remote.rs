@@ -86,7 +86,12 @@ async fn token_for(w: &Web, email: &str) -> String {
 
 /// An MCP session: its id.
 async fn initialize(w: &Web, token: &str) -> String {
-    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "Claude Code"}}});
+    initialize_with(w, token, json!({})).await
+}
+
+/// An MCP session of a client that says it can do `capabilities`: its id.
+async fn initialize_with(w: &Web, token: &str, capabilities: Value) -> String {
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": capabilities, "clientInfo": {"name": "Claude Code"}}});
     let r = post_json(w, "/mcp", &init, Some(token), None).await;
     assert_eq!(r.status(), StatusCode::OK);
     let id = r.headers().get("mcp-session-id").expect("a session id").to_str().unwrap().to_string();
@@ -1521,4 +1526,272 @@ async fn an_agent_shares_the_file_by_its_link_and_a_page_as_a_public_prototype()
     assert!(!failed(&tool(&w, &bo, &bs, "open_file", json!({"file": w.f.file})).await));
     assert!(failed(&tool(&w, &bo, &bs, "share_link", json!({})).await));
     assert!(failed(&tool(&w, &bo, &bs, "prototype_link", json!({})).await));
+}
+
+// ---- design brief and questions ---------------------------------------------------------------
+
+/// A JSON-RPC call in session `s`: the whole answer.
+async fn rpc(w: &Web, token: &str, s: &str, method: &str, params: Value) -> Value {
+    json_of(post_json(w, "/mcp", &json!({"jsonrpc": "2.0", "id": 31, "method": method, "params": params}), Some(token), Some(s)).await).await
+}
+
+fn tool_named(list: &Value, name: &str) -> Option<Value> {
+    list["result"]["tools"].as_array()?.iter().find(|t| t["name"] == name).cloned()
+}
+
+/// The design-system example of the design-brief guide, as the guide shows it.
+async fn design_system_example(w: &Web, token: &str, s: &str) -> Value {
+    let guide = rpc(w, token, s, "resources/read", json!({"uri": "bidtech://guide/design-brief"})).await;
+    let text = guide["result"]["contents"][0]["text"].as_str().unwrap_or_else(|| panic!("{guide}")).to_string();
+    let at = text.find("```json\n").expect("an example in the guide") + "```json\n".len();
+    let end = at + text[at..].find("\n```").expect("the example's end");
+    serde_json::from_str(&text[at..end]).unwrap_or_else(|e| panic!("the guide's example is JSON: {e}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_design_brief_outlives_its_session_and_leads_from_questions_to_the_design_system_to_building() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let first = payload(&tool(&w, &ada, &s, "design_brief", json!({})).await);
+    assert_eq!(first["mode"], "guided");
+    assert_eq!(first["next"]["step"], "ask", "{first}");
+    let core_missing = first["readiness"]["missing"]["core"].as_array().unwrap().len();
+    assert!(core_missing > 0);
+
+    // A bad field or an unknown key changes nothing at all.
+    for bad in [
+        json!({"set": {"purpose": "Kos", "platform": "toaster"}}),
+        json!({"set": {"purpose": "Kos", "colour": "red"}}),
+        json!({"set": {"purpose": "x".repeat(5000)}}),
+        json!({"set": {"pages": (0..100).map(|i| format!("p{i}")).collect::<Vec<_>>()}}),
+        json!({"mode": "chaos"}),
+    ] {
+        assert!(failed(&tool(&w, &ada, &s, "design_brief", bad.clone()).await), "{bad}");
+    }
+    let same = payload(&tool(&w, &ada, &s, "design_brief", json!({})).await);
+    assert_eq!(same["brief"], first["brief"], "nothing was kept");
+
+    let set = json!({"set": {"purpose": "Kelola kos: kamar, penyewa, tagihan", "audience": "pemilik kos", "platform": "web", "pages": ["Beranda", "Kamar"]}, "asked": true});
+    let after = payload(&tool(&w, &ada, &s, "design_brief", set).await);
+    assert!(after["readiness"]["missing"]["core"].as_array().unwrap().is_empty(), "{after}");
+    assert_eq!(after["brief"]["core"]["purpose"]["source"], "user");
+    assert_eq!(after["next"]["step"], "ask", "identity is still open");
+
+    // A second round, then the agent assumes the rest instead of asking a third time.
+    tool(&w, &ada, &s, "design_brief", json!({"set": {"palette": {"value": "Teal tenang", "source": "chosen"}}, "asked": true})).await;
+    let later = initialize(&w, &ada).await;
+    tool(&w, &ada, &later, "open_file", json!({"file": w.f.file})).await;
+    let kept = payload(&tool(&w, &ada, &later, "design_brief", json!({})).await);
+    assert_eq!(kept["brief"]["identity"]["palette"]["source"], "chosen", "a new session reads the same brief: {kept}");
+    assert_eq!(kept["rounds"], 2);
+    assert_eq!(kept["next"]["step"], "assume", "{kept}");
+
+    let rest = json!({"set": {"appName": "KosKu", "logo": "wordmark", "fonts": "Plus Jakarta Sans", "style": "tenang, rapi", "references": ["mamikos"]}, "source": "assumed"});
+    let ready = payload(&tool(&w, &ada, &later, "design_brief", rest).await);
+    assert_eq!(ready["readiness"]["ready"], true, "{ready}");
+    assert!(ready["readiness"]["assumed"].as_array().unwrap().iter().any(|f| f == "fonts"));
+    assert_eq!(ready["next"]["step"], "design-system", "no variables or Design System frame yet: {ready}");
+
+    // The guide's own example makes the design system, and building comes next.
+    let example = design_system_example(&w, &ada, &later).await;
+    let made = tool(&w, &ada, &later, "batch", example).await;
+    assert!(!failed(&made), "the guide's example runs: {made}");
+    let built = payload(&tool(&w, &ada, &later, "design_brief", json!({})).await);
+    assert!(built["readiness"]["designSystem"]["variables"].as_u64().unwrap() > 0, "{built}");
+    assert!(!built["readiness"]["designSystem"]["frame"].is_null(), "{built}");
+    assert_eq!(built["next"]["step"], "build", "{built}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_reads_the_brief_but_only_editors_change_it_or_are_asked() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let a = initialize(&w, &ada).await;
+    tool(&w, &ada, &a, "open_file", json!({"file": w.f.file})).await;
+    assert!(!failed(&tool(&w, &ada, &a, "design_brief", json!({"set": {"purpose": "Kos"}})).await));
+
+    let bo = token_for(&w, "bo@example.com").await;
+    let b = initialize(&w, &bo).await;
+    assert!(!failed(&tool(&w, &bo, &b, "open_file", json!({"file": w.f.file})).await));
+    let read = payload(&tool(&w, &bo, &b, "design_brief", json!({})).await);
+    assert_eq!(read["brief"]["core"]["purpose"]["value"], "Kos", "{read}");
+    assert!(failed(&tool(&w, &bo, &b, "design_brief", json!({"set": {"purpose": "Hotel"}})).await));
+    assert!(failed(&tool(&w, &bo, &b, "design_brief", json!({"mode": "autopilot"})).await));
+    let q = json!({"questions": [{"id": "a", "question": "?", "options": [{"label": "x"}, {"label": "y"}]}]});
+    assert!(failed(&tool(&w, &bo, &b, "ask_user", q).await));
+
+    let cy = token_for(&w, "cy@example.com").await;
+    let c = initialize(&w, &cy).await;
+    assert!(failed(&tool(&w, &cy, &c, "design_brief", json!({"document": w.f.file})).await), "no access, no brief");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_build_with_an_empty_brief_is_reminded_once_and_a_systematic_brief_never() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await;
+    let rect = json!({"commands": [{"command": "shape.rectangle", "params": {"x": 0, "y": 0, "width": 10, "height": 10}}]});
+    let first = tool(&w, &ada, &s, "batch", rect.clone()).await;
+    assert!(!failed(&first), "a reminder never fails the call: {first}");
+    assert!(block_of(&first, "brief").is_some_and(|h| h.as_str().unwrap().contains("design_brief")), "{first}");
+    let second = tool(&w, &ada, &s, "batch", rect.clone()).await;
+    assert!(block_of(&second, "brief").is_none(), "once a session: {second}");
+
+    tool(&w, &ada, &s, "design_brief", json!({"mode": "systematic"})).await;
+    let fresh = initialize(&w, &ada).await;
+    tool(&w, &ada, &fresh, "open_file", json!({"file": w.f.file})).await;
+    let built = tool(&w, &ada, &fresh, "batch", rect).await;
+    assert!(!failed(&built) && block_of(&built, "brief").is_none(), "{built}");
+
+    // The guide and the task template are listed, and the build tools point to the brief.
+    let resources = rpc(&w, &ada, &s, "resources/list", json!({})).await.to_string();
+    assert!(resources.contains("bidtech://guide/design-brief"), "{resources}");
+    let prompts = rpc(&w, &ada, &s, "prompts/list", json!({})).await.to_string();
+    assert!(prompts.contains("design_from_brief"), "{prompts}");
+    let got = rpc(&w, &ada, &s, "prompts/get", json!({"name": "design_from_brief", "arguments": {"idea": "aplikasi kos"}})).await;
+    assert!(got["result"]["messages"][0]["content"]["text"].as_str().unwrap_or_default().contains("aplikasi kos"), "{got}");
+    let tools = rpc(&w, &ada, &s, "tools/list", json!({})).await;
+    assert!(tool_named(&tools, "batch").unwrap()["description"].as_str().unwrap().contains("design_brief"));
+}
+
+const ROUND: &str = r##"{"lang": "id", "questions": [
+    {"id": "palette", "field": "palette", "question": "Warna?", "options": [
+        {"label": "Teal tenang", "preview": {"type": "palette", "colors": ["#0F766E", "#F0FDFA"]}},
+        {"label": "Biru profesional", "preview": {"type": "palette", "colors": ["#1D4ED8", "#EFF6FF"]}}]},
+    {"id": "pages", "field": "pages", "kind": "multi", "question": "Halaman?", "options": [
+        {"label": "Beranda"}, {"label": "Kamar"}, {"label": "Tagihan"}]},
+    {"id": "name", "field": "appName", "kind": "text", "question": "Nama aplikasi?"}]}"##;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_without_forms_gets_the_questions_as_numbered_text() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await;
+    let tools = rpc(&w, &ada, &s, "tools/list", json!({})).await;
+    assert!(tool_named(&tools, "ask_user").unwrap().get("_meta").is_none());
+    assert!(tool_named(&tools, "brief_answers").is_none(), "only the form calls it");
+    let asked = payload(&tool(&w, &ada, &s, "ask_user", serde_json::from_str(ROUND).unwrap()).await);
+    assert_eq!(asked["via"], "text", "{asked}");
+    let text = asked["text"].as_str().unwrap();
+    assert!(text.contains("1. Warna?") && text.contains("A. Teal tenang") && text.contains("#0F766E"), "{text}");
+    let six: Vec<Value> = (0..6).map(|i| json!({"id": format!("q{i}"), "question": "?", "kind": "text"})).collect();
+    assert!(failed(&tool(&w, &ada, &s, "ask_user", json!({"questions": six})).await), "at most 5 a round");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_shows_apps_gets_the_form_and_its_answers_are_kept_once() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let apps = json!({"extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}});
+    let s = initialize_with(&w, &ada, apps).await;
+    tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await;
+    let tools = rpc(&w, &ada, &s, "tools/list", json!({})).await;
+    assert_eq!(tool_named(&tools, "ask_user").unwrap()["_meta"]["ui"]["resourceUri"], "ui://bidtech/ask-form");
+    assert_eq!(tool_named(&tools, "brief_answers").unwrap()["_meta"]["ui"]["visibility"], json!(["app"]));
+    let listed = rpc(&w, &ada, &s, "resources/list", json!({})).await.to_string();
+    assert!(listed.contains("ui://bidtech/ask-form"), "{listed}");
+    let form = rpc(&w, &ada, &s, "resources/read", json!({"uri": "ui://bidtech/ask-form"})).await;
+    assert_eq!(form["result"]["contents"][0]["mimeType"], "text/html;profile=mcp-app");
+    let page = form["result"]["contents"][0]["text"].as_str().unwrap();
+    assert!(page.contains("ui/initialize") && page.contains("brief_answers"), "the form talks to its host");
+    assert!(!page.contains("src=\"http") && !page.contains("href=\"http"), "the form loads nothing from elsewhere");
+
+    let asked = payload(&tool(&w, &ada, &s, "ask_user", serde_json::from_str(ROUND).unwrap()).await);
+    assert_eq!(asked["via"], "form", "{asked}");
+    let token = asked["ask"].as_str().unwrap().to_string();
+    assert!(asked["text"].as_str().is_some(), "text to fall back on");
+
+    assert!(failed(&tool(&w, &ada, &s, "brief_answers", json!({"ask": "made-up", "answers": {}})).await));
+    let wrong = json!({"ask": token, "answers": {"palette": {"choices": ["Ungu"]}}});
+    assert!(failed(&tool(&w, &ada, &s, "brief_answers", wrong).await), "not one of its options");
+    let cy = token_for(&w, "cy@example.com").await;
+    let c = initialize(&w, &cy).await;
+    assert!(failed(&tool(&w, &cy, &c, "brief_answers", json!({"ask": token, "answers": {}})).await), "asked of someone else");
+
+    let answers = json!({"ask": token, "answers": {
+        "palette": {"choices": ["Teal tenang"]},
+        "pages": {"choices": ["Beranda", "Tagihan"], "other": "Laporan"},
+        "name": {"other": "KosKu"}}});
+    let kept = tool(&w, &ada, &s, "brief_answers", answers.clone()).await;
+    assert!(!failed(&kept), "a mistake didn't spend the token: {kept}");
+    assert!(failed(&tool(&w, &ada, &s, "brief_answers", answers).await), "answered once");
+    let brief = payload(&tool(&w, &ada, &s, "design_brief", json!({})).await);
+    assert_eq!(brief["brief"]["identity"]["palette"]["source"], "chosen", "{brief}");
+    assert!(brief["brief"]["identity"]["palette"]["value"].as_str().unwrap().contains("#0F766E"));
+    assert_eq!(brief["brief"]["core"]["pages"]["value"], json!(["Beranda", "Tagihan", "Laporan"]));
+    assert_eq!(brief["brief"]["identity"]["appName"]["source"], "user", "their own words");
+    assert_eq!(brief["rounds"], 1);
+
+    // Skipping the form puts the brief in autopilot.
+    let again = payload(&tool(&w, &ada, &s, "ask_user", serde_json::from_str(ROUND).unwrap()).await);
+    let skipped = payload(&tool(&w, &ada, &s, "brief_answers", json!({"ask": again["ask"], "skipped": true})).await);
+    assert_eq!(skipped["mode"], "autopilot", "{skipped}");
+    assert_eq!(payload(&tool(&w, &ada, &s, "design_brief", json!({})).await)["next"]["step"], "decide");
+}
+
+/// The next server-sent event's message on `body`, skipping keep-alive comments.
+async fn next_event(body: &mut axum::body::BodyDataStream, buf: &mut String) -> Value {
+    use futures_util::StreamExt as _;
+    loop {
+        if let Some(end) = buf.find("\n\n") {
+            let event: String = buf.drain(..end + 2).collect();
+            if let Some(data) = event.lines().find_map(|l| l.strip_prefix("data:")) {
+                return serde_json::from_str(data.trim()).unwrap();
+            }
+            continue;
+        }
+        let chunk = tokio::time::timeout(std::time::Duration::from_secs(30), body.next()).await.expect("an event in time");
+        buf.push_str(std::str::from_utf8(&chunk.expect("the stream goes on").unwrap()).unwrap());
+    }
+}
+
+/// `ask_user` on a stream: the client's form request, answered with `reply`; the call's answer.
+async fn elicited(w: &Web, token: &str, s: &str, reply: Value) -> (Value, Value) {
+    let call = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "ask_user", "arguments": serde_json::from_str::<Value>(ROUND).unwrap()}});
+    let r = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header("mcp-session-id", s)
+        .body(Body::from(call.to_string()))
+        .unwrap();
+    let mut body = w.send(r).await.into_body().into_data_stream();
+    let mut buf = String::new();
+    let request = next_event(&mut body, &mut buf).await;
+    assert_eq!(request["method"], "elicitation/create", "{request}");
+    let answer = json!({"jsonrpc": "2.0", "id": request["id"], "result": reply});
+    assert_eq!(post_json(w, "/mcp", &answer, Some(token), Some(s)).await.status(), StatusCode::ACCEPTED);
+    (request, next_event(&mut body, &mut buf).await)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_draws_forms_is_asked_on_the_call_s_stream_and_its_answers_come_straight_back() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let both = json!({"elicitation": {}, "extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}});
+    let s = initialize_with(&w, &ada, both).await;
+    tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await;
+    let tools = rpc(&w, &ada, &s, "tools/list", json!({})).await;
+    assert!(tool_named(&tools, "ask_user").unwrap().get("_meta").is_none(), "its own forms come first");
+
+    let content = json!({"palette": "Biru profesional", "pages__0": true, "pages__2": true, "pages__other": "Laporan", "name": "KosKu"});
+    let (request, done) = elicited(&w, &ada, &s, json!({"action": "accept", "content": content})).await;
+    let schema = &request["params"]["requestedSchema"]["properties"];
+    assert_eq!(schema["palette"]["enum"], json!(["Teal tenang", "Biru profesional"]));
+    assert!(schema.get("palette__other").is_some() && schema.get("pages__1").is_some(), "{schema}");
+    assert_eq!(done["id"], 9, "{done}");
+    let out = payload(&done);
+    assert_eq!(out["via"], "elicitation", "{out}");
+    let brief = payload(&tool(&w, &ada, &s, "design_brief", json!({})).await);
+    assert_eq!(brief["brief"]["identity"]["palette"]["source"], "chosen", "{brief}");
+    assert_eq!(brief["brief"]["core"]["pages"]["value"], json!(["Beranda", "Tagihan", "Laporan"]));
+
+    let (_, declined) = elicited(&w, &ada, &s, json!({"action": "decline"})).await;
+    assert_eq!(payload(&declined)["mode"], "autopilot", "{declined}");
 }

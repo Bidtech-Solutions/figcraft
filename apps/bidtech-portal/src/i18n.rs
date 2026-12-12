@@ -417,6 +417,23 @@ fn indonesian(en: &str) -> Option<&'static str> {
         "Building {}" => "Membangun {}",
         "Adjusting {}" => "Mengatur {}",
         "Working on {}" => "Mengerjakan {}",
+        // Questions an agent asks about a design (ask_user)
+        "A few questions so the design fits you" => "Beberapa pertanyaan agar desainnya pas untuk Anda",
+        "Or write your own answer" => "Atau tulis jawaban sendiri",
+        "Other answer" => "Jawaban lain",
+        "Pick one or more" => "Pilih satu atau lebih",
+        "Reply with the number and letter of each answer, e.g. \"1A, 2C, 3: your own answer\"." => {
+            "Balas dengan nomor dan huruf jawaban, misalnya \"1A, 2C, 3: jawaban sendiri\"."
+        }
+        "Send answers" => "Kirim jawaban",
+        "Skip, decide for me" => "Lewati, putuskan untuk saya",
+        "Answers sent. The agent carries on." => "Jawaban terkirim. Agen melanjutkan.",
+        "Skipped: the agent decides the rest." => "Dilewati: agen memutuskan sisanya.",
+        "Waiting for the questions…" => "Menunggu pertanyaan…",
+        "Couldn't send: {}" => "Gagal mengirim: {}",
+        "My answers:" => "Jawaban saya:",
+        "I'd rather not answer these: decide them yourself." => "Saya tidak ingin menjawab ini: putuskan sendiri.",
+        "(no answer)" => "(tidak dijawab)",
         _ => return None,
     })
 }

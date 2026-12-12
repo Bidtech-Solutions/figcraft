@@ -10,7 +10,9 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::roles::{Grant, Object, Principal, Role, Subject, effective};
 use crate::secret::{self, now};
 
+mod brief;
 mod sharing;
+pub use brief::{BriefAsk, BriefRow};
 pub use sharing::{FileLink, Guest, GuestTicket, ProtoLink};
 
 /// The schema, one entry per version: a database at version n runs the entries after n.
@@ -280,6 +282,28 @@ CREATE TABLE proto_links (
     created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created INTEGER NOT NULL,
     UNIQUE (file_id, page_id)
+);
+",
+    // 10: a design brief per file, the agents' notes of what a design is for and looks like
+    // (what people said, chose, or the agent assumed), and the questions an agent put to its
+    // person in a form, each answered once.
+    r"
+CREATE TABLE briefs (
+    file_id TEXT PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL DEFAULT 'guided',
+    rounds INTEGER NOT NULL DEFAULT 0,
+    data TEXT NOT NULL DEFAULT '{}',
+    updated INTEGER NOT NULL,
+    updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE TABLE brief_asks (
+    hash TEXT PRIMARY KEY,
+    file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    questions TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    expires INTEGER NOT NULL,
+    used INTEGER
 );
 ",
 ];

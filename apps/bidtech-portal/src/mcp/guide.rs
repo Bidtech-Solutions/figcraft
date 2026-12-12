@@ -8,6 +8,29 @@ use serde_json::{Value, json};
 /// Where the portal's guides are.
 pub(super) const GUIDE_PREFIX: &str = "bidtech://guide/";
 
+/// The guide's design-system example: one `batch` that makes colour variables, a "Design System"
+/// frame with a swatch bound to a variable, and a text style from a sample (a test runs it).
+macro_rules! design_system_example {
+    () => {
+        r##"{"commands": [
+  {"command": "variable.createCollection", "params": {"name": "Colors"}},
+  {"command": "variable.create", "params": {"collection": "Colors", "name": "color/primary", "type": "color", "value": "#0F766E"}},
+  {"command": "variable.create", "params": {"collection": "Colors", "name": "color/accent", "type": "color", "value": "#F59E0B"}},
+  {"command": "variable.create", "params": {"collection": "Colors", "name": "color/text", "type": "color", "value": "#0F172A"}},
+  {"command": "node.create", "as": "ds", "params": {"type": "frame", "name": "Design System", "x": -1600, "y": 0, "width": 1440, "height": 600,
+    "props": {"layout": "vertical", "padding": 48, "gap": 32, "fill": "#FFFFFF"}}},
+  {"command": "node.create", "as": "swatches", "params": {"type": "frame", "name": "Colours", "parent": {"$ref": "ds"},
+    "props": {"layout": "horizontal", "gap": 16, "sizingH": "fill", "sizingV": "hug"}}},
+  {"command": "node.create", "as": "primary", "params": {"type": "rectangle", "name": "color/primary #0F766E", "parent": {"$ref": "swatches"},
+    "width": 120, "height": 80, "props": {"cornerRadius": 12}}},
+  {"command": "variable.bind", "params": {"ids": [{"$ref": "primary"}], "field": "fill", "variable": "color/primary"}},
+  {"command": "node.create", "as": "h1", "params": {"type": "text", "text": "Heading 1 · 32/40 Bold", "parent": {"$ref": "ds"},
+    "props": {"fontFamily": "Inter", "fontSize": 32, "fontWeight": 700, "lineHeight": 40}}},
+  {"command": "style.create", "params": {"type": "text", "name": "heading-1", "from": {"$ref": "h1"}}}
+]}"##
+    };
+}
+
 /// A guide: its name (the end of its address), title, what it is for, and its text.
 struct Guide {
     name: &'static str,
@@ -195,6 +218,91 @@ set_properties {"ids": [<top bar>, <sidebar>], "props": {"scrollPosition": "fixe
 Check with `prototype_link` and give the person the link.
 "##,
     },
+    Guide {
+        name: "design-brief",
+        title: "Designing well from a short request",
+        description: "Before a new design: gather what it needs (ask, offer options, or decide), keep it in the design brief, make the design system, then build screens that don't look generic.",
+        text: concat!(
+            r##"# Designing well from a short request
+
+People ask "design me a dashboard for a boarding-house app" and expect something good. A short request lacks what a good design needs; this is how to get it without tiring them. Do it for **every new design request**, without being asked. Skip it only when you are changing an existing design.
+
+## 1. Read the brief and choose a mode
+`design_brief {}` shows what the file's brief has, what is missing (`readiness.missing`), whether the file has a design system, and `next`.
+
+Choose the mode from how the person wrote:
+- **guided** (default): a short request or an idea ("desainkan dashboard aplikasi kos", "make a landing page for my café"). Ask first.
+- **autopilot**: they don't want questions ("terserah kamu", "langsung aja", "skip", "you decide", "just make it"), or they skip or refuse your questions at any point. Decide everything yourself at the highest standard. `design_brief {"mode": "autopilot"}`.
+- **systematic**: they gave a detailed specification (pages, colours, fonts, contents). Don't invent: ask only for what is truly missing; if they say not to assume, leave it empty and say so. `design_brief {"mode": "systematic"}`.
+
+Switch whenever they show it: "udah, kamu tentukan sisanya" mid-way means autopilot for what is left.
+
+## 2. Ask: at most 5 questions a round, at most 2 rounds
+In the person's language, lowest tier first:
+- **core**: purpose ("Aplikasi ini untuk apa, masalah apa yang diselesaikan?"), audience ("Siapa yang memakainya?"), platform ("Web, HP, atau keduanya (responsif)?"), pages ("Halaman apa saja yang perlu?").
+- **identity**: app name, logo ("Sudah ada logo?"), palette, fonts, style, references ("Ada aplikasi atau situs yang ingin ditiru gayanya?").
+- **detail**: what each page shows, layout, features, an existing design system. Draft these yourself and show them.
+
+After two rounds, assume the rest (not in systematic mode).
+
+### Asking, best way first
+1. **Your own question form**, if you have one (a tool that asks the person with choices): use it.
+2. Otherwise **`ask_user`**: the client draws a form, or the portal shows one in the chat (palettes as swatches, fonts as samples), or it gives you numbered text to paste. Its answer's `via` says which.
+3. In plain text, the format is:
+```
+1. Warna apa yang cocok?
+   A. Teal tenang (#0F766E, #F0FDFA, aksen #F59E0B): rapi, terpercaya
+   B. Biru profesional (#1D4ED8, #EFF6FF, aksen #F97316): formal, jelas
+   C. Hijau segar (#15803D, #F0FDF4, aksen #EAB308): ramah, alami
+   Atau tulis jawaban sendiri.
+Balas misalnya "1A, 2C, 3: …".
+```
+
+### Options
+- 3-4 concrete options per hard question, clearly different, each fitting the purpose and audience in the brief. Say what each feels like, not only hex codes.
+- Always leave room for their own answer.
+- A vague answer ("yang lebih kalem", "something warmer") means new options narrowed that way. Repeat until it is settled.
+- Examples: palettes (name, hex codes, feeling); font pairs ("Plus Jakarta Sans + Inter: modern, ramah"; "Manrope + Source Sans 3: tegas, rapi"); styles ("clean and calm", "bold and colourful", "dense, data-first", "soft and friendly"); layouts ("sidebar + top bar", "top navigation + cards", "table with filters").
+- Fonts: offer families the server has (`run_command text.fonts`).
+
+### Saving
+`design_brief {"set": {...}, "source": "user" | "chosen" | "assumed"}` and `{"asked": true}` once per round. `ask_user` saves the answers of questions with a `field` itself.
+
+## 3. Autopilot: decide at the highest standard
+Name, logo (a wordmark with `place_svg` or an icon with `place_icon`), palette, fonts, pages, features, audience, layout: decide them as a senior designer would for this context, realistic for the person's country and field. Save them with source `assumed`. Never fall back to something plain: a bold, coherent guess the person can curate beats a safe, empty design.
+
+## 4. Design system first
+When `next.step` is `design-system`: check what the file has (`readiness.designSystem`); reuse it and fill gaps; never duplicate. Otherwise make it, then set `designSystem {"status": "made", "frame": <id>}`:
+- colour variables (`color/primary`, `color/accent`, `color/surface`, `color/text`, status colours);
+- text styles (`heading-1` … `caption`) from sample texts;
+- a spacing scale of 4/8;
+- base components (button, input, card, table row) with `component.create`;
+- all drawn in a frame named **"Design System"** beside the screens on the design page: swatches labelled with name and hex, each text style, the spacing scale, the components. It is the reference for the person, other agents and later sessions.
+
+Example, in one `batch`:
+```json
+"##,
+            design_system_example!(),
+            r##"
+```
+Then add the other colours, text styles and components the same way; bind layers to the variables (`variable.bind`) and apply the text styles (`style.apply`) on every screen.
+
+## 5. Screens that don't look generic
+- Realistic content for the person's context: for a boarding-house app, kos names, room numbers, prices in rupiah (Rp850.000), Indonesian tenant names, due dates. Never lorem ipsum.
+- A clear type hierarchy (one display size, two or three heading sizes, body, caption).
+- One bold accent colour; neutrals for the rest; status colours only for status.
+- Spacing from the 4/8 scale, the same everywhere; auto layout and grids, not loose x/y.
+- Empty, error and loading states for the main lists and forms.
+- Convincing sample data: totals that add up, dates that make sense.
+- Components for everything that repeats.
+
+Checklist before handing over: every screen uses the variables and text styles; nothing overflows or overlaps; text contrast at least 4.5:1; a screenshot of each screen looked at.
+
+## 6. Summary for the person
+End in the chat with: what you made (screens, design system), what they said and chose, and **everything you assumed** (`readiness.assumed`), so they can curate it.
+"##
+        ),
+    },
 ];
 
 /// A task template: its name, title, what it does, its arguments (name, description, required)
@@ -265,6 +373,19 @@ const PROMPTS: &[Prompt] = &[
         text: "Share the page {page} of the open portal file as a public prototype, shown as {view}.
 
 Follow the guide bidtech://guide/sharing (read it with resources/read). Check the page's screens with inspect_document and get_node: a tall dashboard screen should keep its sidebar and top bar in place while the rest scrolls; a sidebar the full height of the screen stays put by itself, anything else needs scrollPosition fixed (set_properties). Then prototype_link with the page and view, and share_link with access {access} if it is to change. Give the person the links and say what you set.",
+    },
+    Prompt {
+        name: "design_from_brief",
+        title: "Design from an idea",
+        description: "Turn a short idea into a good design: gather what it needs (questions with options, or your own decisions), make the design system, then the screens.",
+        args: &[
+            ("idea", "What to design, e.g. \"dashboard aplikasi manajemen kos\"", true),
+            ("mode", "guided (ask first, default), autopilot (decide everything) or systematic (a detailed spec: invent nothing)", false),
+        ],
+        defaults: &[("mode", "guided")],
+        text: "Design this in the open portal file: {idea}. Mode: {mode}.
+
+Follow the guide bidtech://guide/design-brief (read it with resources/read). Call design_brief first and follow its `next`: in guided mode ask the person at most 5 questions a round (your own question form if you have one, else ask_user), with 3-4 concrete options and room for their own answer, at most 2 rounds; if they skip or refuse, switch to autopilot and decide yourself; in systematic mode ask only for what is missing and invent nothing. Save everything with design_brief and its source. Make the design system first (colour variables, text styles, spacing, base components, a \"Design System\" frame beside the screens), then the screens with realistic content and every state. Check each with a screenshot, and end with a summary of what was said, chosen and assumed.",
     },
 ];
 

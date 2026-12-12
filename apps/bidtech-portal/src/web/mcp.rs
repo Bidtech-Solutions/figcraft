@@ -1,7 +1,10 @@
 //! `/mcp`: the MCP Streamable HTTP endpoint. Every request carries an OAuth access token; a
 //! session starts with `initialize` and is named by the `Mcp-Session-Id` header after it. A tool
 //! call's answer comes as one server-sent event when the client accepts them (with keep-alives
-//! while it runs), else as plain JSON; the portal never calls the client first (GET is refused).
+//! while it runs), else as plain JSON. While a streamed tool call runs, the server may send the
+//! client requests of its own on that stream (a form of questions, `elicitation/create`); the
+//! client posts its answer, which goes to the waiting call. The portal opens no other stream (GET
+//! is refused).
 
 use std::time::Duration;
 
@@ -82,6 +85,14 @@ pub async fn post(State(app): State<Shared>, headers: HeaderMap, body: Bytes) ->
     if !msg.is_object() {
         return rpc_error(StatusCode::BAD_REQUEST, -32600, "send one JSON-RPC message per request");
     }
+    // The client's answer to a request the server sent it during a tool call.
+    if msg.get("method").is_none()
+        && (msg.get("result").is_some() || msg.get("error").is_some())
+        && let Some(session) = session_of(&headers)
+        && app.mcp.respond(&session, grant.id, msg.clone())
+    {
+        return StatusCode::ACCEPTED.into_response();
+    }
     let initialize = msg.get("method").and_then(Value::as_str) == Some("initialize");
     let (id, new) = match (session_of(&headers), initialize) {
         (Some(id), _) => (id, false),
@@ -97,11 +108,13 @@ pub async fn post(State(app): State<Shared>, headers: HeaderMap, body: Bytes) ->
     let streams = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("text/event-stream"));
     let tool_call = msg.get("method").and_then(Value::as_str) == Some("tools/call");
     let request_id = msg.get("id").cloned().unwrap_or(Value::Null);
-    let Some(answer) = app.mcp.send(&id, grant.id, msg) else {
+    let stream = streams && tool_call && !new;
+    let (events, queued) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let Some(answer) = app.mcp.send(&id, grant.id, msg, stream.then(|| events.clone())) else {
         return rpc_error(StatusCode::NOT_FOUND, -32001, "no such session: start again with initialize");
     };
-    if streams && tool_call && !new {
-        let once = futures_util::stream::once(async move {
+    if stream {
+        tokio::spawn(async move {
             let v = match tokio::time::timeout(ANSWER, answer).await {
                 Ok(Ok(Some(v))) => v,
                 Ok(Ok(None)) => {
@@ -113,9 +126,19 @@ pub async fn post(State(app): State<Shared>, headers: HeaderMap, body: Bytes) ->
                     "message": "the agent session ended on the server: start again with initialize (reconnect the connector)"}}),
                 Err(_) => json!({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": "the request took too long"}}),
             };
-            Ok::<_, std::convert::Infallible>(Event::default().event("message").data(v.to_string()))
+            let _ = events.send(v);
         });
-        let mut r = Sse::new(once).keep_alive(KeepAlive::new().interval(KEEP_ALIVE)).into_response();
+        // The server's requests to the client while the call runs, then its answer, which ends
+        // the stream.
+        let messages = futures_util::stream::unfold((queued, false), |(mut queued, done)| async move {
+            if done {
+                return None;
+            }
+            let v = queued.recv().await?;
+            let last = v.get("method").is_none();
+            Some((Ok::<_, std::convert::Infallible>(Event::default().event("message").data(v.to_string())), (queued, last)))
+        });
+        let mut r = Sse::new(messages).keep_alive(KeepAlive::new().interval(KEEP_ALIVE)).into_response();
         r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         // Nginx-style proxies would otherwise hold the events back.
         r.headers_mut().insert("x-accel-buffering", HeaderValue::from_static("no"));

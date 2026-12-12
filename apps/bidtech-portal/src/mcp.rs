@@ -25,6 +25,8 @@ use tokio::sync::oneshot;
 use crate::browse;
 use crate::roles::Role;
 
+mod ask;
+mod brief;
 mod dom;
 mod guide;
 mod history;
@@ -98,8 +100,19 @@ fn glide(from: (f64, f64), to: (f64, f64), steps: usize) -> Vec<(f64, f64)> {
         .collect()
 }
 /// The portal's tools that act on the open file.
-const FILE_TOOLS: &[&str] =
-    &["place_svg", "place_icon", "place_asset", "place_image_url", "export_link", "edit_video", "share_link", "prototype_link"];
+const FILE_TOOLS: &[&str] = &[
+    "place_svg",
+    "place_icon",
+    "place_asset",
+    "place_image_url",
+    "export_link",
+    "edit_video",
+    "share_link",
+    "prototype_link",
+    "design_brief",
+    "ask_user",
+    "brief_answers",
+];
 /// The largest SVG `place_svg` takes.
 const MAX_SVG: usize = 2 * 1024 * 1024;
 /// Tools that render, and so wait for a turn.
@@ -447,6 +460,12 @@ fn adjust_tool(t: &mut Value) {
     if let (Some(e), Some(d)) = (example, t.get_mut("description")) {
         *d = json!(format!("{}{e}", d.as_str().unwrap_or("")));
     }
+    // New designs start from the brief.
+    if (name == "batch" || name == "create_node")
+        && let Some(d) = t.get_mut("description")
+    {
+        *d = json!(format!("{} {}", d.as_str().unwrap_or(""), brief::FIRST));
+    }
 }
 
 /// The `batch` example shown to agents: a structured section in one undo step, a step's id used by
@@ -468,8 +487,8 @@ action: {type: navigate, dest: <frame>}, transition: {type: smartAnimate}}), ove
 actions, then proto.flow.add and proto.link for a link to present it; all of a flow's wiring in one batch. Recipe: resource \
 bidtech://guide/prototyping, or the prompt prototype_login.
 - Guides and task templates: resources/list has the portal's guides (bidtech://guide/workflow, sub-agents, prototyping, \
-import-web-page, pictures-and-icons, sharing); prompts/list has ready tasks (build_page_from_url, parallel_agents, prototype_login, \
-tidy_imported_page, share_prototype, and FigCraft's own).
+import-web-page, pictures-and-icons, sharing, design-brief); prompts/list has ready tasks (build_page_from_url, parallel_agents, \
+prototype_login, tidy_imported_page, share_prototype, design_from_brief, and FigCraft's own).
 - Staying in the file: if the connection to it ends while you think, your next call joins it again first and its answer says `rejoined`; open_file again only when a call says joining failed.
 - Saving: changes save to the portal automatically. A call that changes the design ends with `{\"saved\": true}` when the \
 server has them within a second; `saved: \"pending\"` means they are on their way in order while you carry on (don't wait \
@@ -494,6 +513,7 @@ place_svg, place_icon and place_image_url (one undo step each; place_image_url f
 time). For work truly side by side, open more sessions, each with its own name (open_file {as}).
 - Handing over finished pictures or PDFs: export_link gives the person a download link (export sends the picture to you instead).
 - Videos: create_upload, `curl -T clip.mp4 <url>`, place_asset; then edit_video {id, x, y, scale, rotation, opacity, cornerRadius, mode, autoplay, loop} changes it in one undo step.
+- New designs: for any new design request (a screen, a page, an app), call design_brief first and follow bidtech://guide/design-brief, without being asked to. Gather what the design needs in the person's language: ask first (your own question form if you have one, else ask_user), with 3-4 concrete options and room for their own answer; when they refuse or say skip, decide yourself (autopilot) and mark it assumed; when they gave a detailed spec, ask only for what is missing and invent nothing (systematic). Make the design system (colour variables, text styles, spacing, base components, a \"Design System\" frame beside the screens) before the screens, and summarise what they said, chose and what you assumed.
 - Sharing (editors and owners): share_link reads the file's one share link; owners set it with {\"access\": \"viewer\"|\"commenter\"|\"editor\"|\"off\"}; people without an account join through it as guests named after an Indonesian dish. prototype_link {page, view: fill|fit|device, device} gives a page's public prototype link, which anyone opens without signing in. Recipe: resource bidtech://guide/sharing, or the prompt share_prototype.
 - Before a large change, snapshot_save; snapshot_restore puts the design back (snapshot_list shows them). find_nodes finds layers by name, type or text; compare_reference checks a frame against a screenshot or mock-up.
 - Large frames or long pages: render_start, keep working, then render_result (the connection never waits on the render). measure_text tells how large text sets with the server's fonts before you size a box for it.
@@ -585,6 +605,16 @@ struct Worker {
     lost: Option<String>,
     /// The current call's answer says where the changes stand already.
     status_given: bool,
+    /// The session's id, which a client's answers to the server's own requests name.
+    sid: String,
+    /// What the client said it can do when it started the session.
+    caps: ask::Caps,
+    /// While a tool call is answered as a stream: where requests to the client go (elicitation).
+    outgoing: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
+    /// The server's own requests to the client so far, for their ids.
+    asked_client: u64,
+    /// Files whose first build in this session was already reminded of the brief.
+    brief_hinted: std::collections::HashSet<String>,
 }
 
 /// Takes a worker's session off the open ones when its thread ends, however it ends.
@@ -662,6 +692,11 @@ impl Worker {
             unsaved: false,
             lost: None,
             status_given: false,
+            sid: session.to_string(),
+            caps: ask::Caps::default(),
+            outgoing: None,
+            asked_client: 0,
+            brief_hinted: Default::default(),
         }
     }
 
@@ -675,6 +710,7 @@ impl Worker {
                 if let Some(n) = name("title").or_else(|| name("name")) {
                     self.agent = n.chars().take(40).collect();
                 }
+                self.caps = ask::Caps::of(msg.pointer("/params/capabilities"));
                 log::info!("mcp {}: a session for {} (connection {})", self.tag, self.agent, self.grant);
                 let mut r = self.server.handle(msg)?;
                 if let Some(i) = r.pointer_mut("/result/instructions") {
@@ -693,6 +729,8 @@ impl Worker {
                     tools.extend(render::tools());
                     tools.extend(dom::tools());
                     tools.extend(tidy::tools());
+                    tools.extend(brief::tools());
+                    tools.extend(ask::tools(&self.caps));
                 }
                 Some(r)
             }
@@ -702,8 +740,12 @@ impl Worker {
                 let mut r = self.server.handle(msg)?;
                 if let Some(Value::Array(list)) = r.pointer_mut("/result/resources") {
                     list.extend(guide::resources());
+                    list.extend(ask::resources(&self.caps));
                 }
                 Some(r)
+            }
+            "resources/read" if msg.pointer("/params/uri").and_then(Value::as_str) == Some(ask::FORM) => {
+                Some(json!({"jsonrpc": "2.0", "id": id, "result": ask::form_resource()}))
             }
             "resources/read" if msg.pointer("/params/uri").and_then(Value::as_str).is_some_and(|u| u.starts_with(guide::GUIDE_PREFIX)) => {
                 let uri = msg.pointer("/params/uri").and_then(Value::as_str).unwrap_or("");
@@ -927,6 +969,11 @@ impl Worker {
         }
         if r.pointer("/result/isError") != Some(&json!(true)) {
             self.point_at(name, args, &r);
+            if let Some(hint) = self.brief_hint(name)
+                && let Some(content) = r.pointer_mut("/result/content").and_then(Value::as_array_mut)
+            {
+                content.push(json!({"type": "text", "text": json!({"brief": hint}).to_string()}));
+            }
         }
         r
     }
@@ -982,6 +1029,9 @@ impl Worker {
             "edit_video" => self.edit_video(args),
             "share_link" => self.share_link(args),
             "prototype_link" => self.prototype_link(args),
+            "design_brief" => self.design_brief(args),
+            "ask_user" => self.ask_user(args),
+            "brief_answers" => self.brief_answers(args),
             other => Err(format!("unknown tool `{other}`")),
         }
     }
@@ -1480,9 +1530,14 @@ impl Worker {
 }
 
 enum Job {
-    Message(Value, oneshot::Sender<Option<Value>>),
+    /// A message, where its answer goes, and (a tool call answered as a stream) where the
+    /// server's own requests to the client go meanwhile.
+    Message(Value, oneshot::Sender<Option<Value>>, Option<Outgoing>),
     Stop,
 }
+
+/// Where a streamed tool call sends the server's requests to the client.
+pub type Outgoing = tokio::sync::mpsc::UnboundedSender<Value>;
 
 struct Handle {
     user: i64,
@@ -1503,6 +1558,8 @@ pub struct Sessions {
     /// Renders running now, across sessions ([`RENDERS_AT_ONCE`]).
     renders: Mutex<usize>,
     render_done: Condvar,
+    /// The server's requests to clients waiting for their answers, by session and request id.
+    replies: Mutex<HashMap<(String, String), mpsc::Sender<Value>>>,
 }
 
 /// A turn at rendering, given back when dropped.
@@ -1575,7 +1632,7 @@ impl Sessions {
             loop {
                 let tick = if w.cursor_moving() { GLIDE_TICK } else { Duration::from_millis(200) };
                 match rx.recv_timeout(tick) {
-                    Ok(Job::Message(m, reply)) => {
+                    Ok(Job::Message(m, reply, outgoing)) => {
                         last = Instant::now();
                         // The client gave up waiting (its connection closed) before this request's
                         // turn: don't run it, so its retry doesn't queue behind work nobody reads.
@@ -1592,6 +1649,7 @@ impl Sessions {
                             .chars()
                             .take(40)
                             .collect::<String>();
+                        w.outgoing = outgoing;
                         let r = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.handle(m))) {
                             Ok(r) => r,
                             Err(p) => {
@@ -1608,6 +1666,7 @@ impl Sessions {
                                 })
                             }
                         };
+                        w.outgoing = None;
                         let _ = reply.send(r);
                     }
                     Ok(Job::Stop) | Err(RecvTimeoutError::Disconnected) => break,
@@ -1636,13 +1695,36 @@ impl Sessions {
     }
 
     /// Hand `msg` to session `id` if it belongs to `grant`: its answer comes on the receiver.
-    pub fn send(&self, id: &str, grant: i64, msg: Value) -> Option<oneshot::Receiver<Option<Value>>> {
+    pub fn send(&self, id: &str, grant: i64, msg: Value, outgoing: Option<Outgoing>) -> Option<oneshot::Receiver<Option<Value>>> {
         let mut open = self.open();
         let h = open.get_mut(id).filter(|h| h.grant == grant)?;
         h.used = Instant::now();
         let (tx, rx) = oneshot::channel();
-        h.jobs.send(Job::Message(msg, tx)).ok()?;
+        h.jobs.send(Job::Message(msg, tx, outgoing)).ok()?;
         Some(rx)
+    }
+
+    /// A client's answer `msg` to a request the server sent it in session `id` (of `grant`): to
+    /// the worker waiting for it. False when nothing waits for it.
+    pub fn respond(&self, id: &str, grant: i64, msg: Value) -> bool {
+        if !self.open().get(id).is_some_and(|h| h.grant == grant) {
+            return false;
+        }
+        let Some(rid) = msg.get("id").map(request_key) else { return false };
+        let waiting = self.replies.lock().unwrap_or_else(PoisonError::into_inner).remove(&(id.to_string(), rid));
+        waiting.is_some_and(|tx| tx.send(msg).is_ok())
+    }
+
+    /// Wait for the client's answer to request `rid` of session `id`.
+    fn expect(&self, id: &str, rid: &str) -> mpsc::Receiver<Value> {
+        let (tx, rx) = mpsc::channel();
+        self.replies.lock().unwrap_or_else(PoisonError::into_inner).insert((id.to_string(), rid.to_string()), tx);
+        rx
+    }
+
+    /// Stop waiting for the answer to request `rid` of session `id`.
+    fn forget(&self, id: &str, rid: &str) {
+        self.replies.lock().unwrap_or_else(PoisonError::into_inner).remove(&(id.to_string(), rid.to_string()));
     }
 
     /// End session `id` if it belongs to `grant`.
@@ -1668,6 +1750,14 @@ impl Sessions {
     /// How many sessions are open (tests).
     pub fn count(&self) -> usize {
         self.open().len()
+    }
+}
+
+/// A JSON-RPC id as a key (a number and a string of the same digits are different ids).
+fn request_key(id: &Value) -> String {
+    match id {
+        Value::String(s) => format!("s:{s}"),
+        other => format!("n:{other}"),
     }
 }
 

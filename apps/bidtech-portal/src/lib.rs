@@ -10,6 +10,7 @@
 pub mod assets;
 pub mod auth;
 pub mod blobs;
+pub mod brief;
 pub mod browse;
 pub mod checkpoints;
 pub mod config;
