@@ -22,13 +22,14 @@ pub(super) fn tools() -> Vec<Value> {
     vec![json!({
         "name": "design_brief",
         "title": "Design brief",
-        "description": format!("The open file's design brief: what the design is for and looks like, kept on the portal for later sessions and other agents. Call it first for any new design request, then follow `next`. Each field remembers its source: user (the person said it), chosen (the person picked one of your options) or assumed (you decided), and `via`: elicitation or form (the person's own answer in a form) or agent (you saved it). `readiness` lists what is missing by tier and whether the file has a design system (the page \"00 · Design System\" that `design.system` makes, or variables, or an older \"Design System\" frame). Modes: guided (default: ask first), autopilot (the person won't be asked: decide, mark it assumed), systematic (they gave a detailed spec: ask only for what is missing, invent nothing). Fields: {}. Guide: bidtech://guide/design-brief.\n\nExamples: `design_brief {{}}` reads it; `design_brief {{\"set\": {{\"purpose\": \"Kelola kos: kamar, penyewa, tagihan\", \"platform\": \"web\", \"pages\": [\"Beranda\", \"Kamar\", \"Tagihan\"]}}, \"source\": \"user\"}}`; `design_brief {{\"set\": {{\"palette\": {{\"value\": \"Teal tenang: #0F766E, #F0FDFA, aksen #F59E0B\", \"source\": \"chosen\"}}}}, \"asked\": true}}`; `design_brief {{\"mode\": \"autopilot\"}}` when the person says skip or \"terserah\".", fields.join(", ")),
+        "description": format!("The open file's design brief: what the design is for and looks like, kept on the portal for later sessions and other agents. Call it first for any new design request, then follow `next`. Each field remembers its source: user (the person said it), chosen (the person picked one of your options) or assumed (you decided), and `via`: elicitation or form (the person's own answer in a form) or agent (you saved it). `readiness` lists what is missing by tier and whether the file has a design system (the page \"00 · Design System\" that `design.system` makes, or variables, or an older \"Design System\" frame). Modes: guided (default: ask first), autopilot (the person won't be asked: decide, mark it assumed), systematic (they gave a detailed spec: ask only for what is missing; minimal neutral defaults, marked assumed, for the rest). `next.step` goes ask → design-system → build → check → review → done. Pass back `version` from the last answer when you change it: a change from an older version is refused. Fields: {}. Guide: bidtech://guide/design-brief.\n\nExamples: `design_brief {{}}` reads it; `design_brief {{\"set\": {{\"purpose\": \"Kelola kos: kamar, penyewa, tagihan\", \"platform\": \"web\", \"pages\": [\"Beranda\", \"Kamar\", \"Tagihan\"]}}, \"source\": \"user\"}}`; `design_brief {{\"set\": {{\"palette\": {{\"value\": \"Teal tenang: #0F766E, #F0FDFA, aksen #F59E0B\", \"source\": \"chosen\"}}}}, \"asked\": true}}`; `design_brief {{\"mode\": \"autopilot\"}}` when the person says skip or \"terserah\".", fields.join(", ")),
         "inputSchema": {"type": "object", "properties": {
-            "set": {"type": "object", "description": "fields to set: a value, {value, source?, note?}, or null to clear (lists: pages, references, features; pageContents: text by page; platform: web|mobile|responsive; designSystem: {status: none|exists|made, frame?})"},
+            "set": {"type": "object", "description": "fields to set: a value, {value, source?, note?}, or null to clear (lists: features, pages, references, rules, decisions; text by name: pageContents, components (by page), flows (by flow name: its steps); platform: web|mobile|responsive; designSystem: {status: none|exists|made, frame?}; system: the spec for design.system; built: frame ids by page; review: [{stage check|ux, severity, finding, case?, page?, frame?, status open|fixed|accepted}]; stages: [check, review]). Placeholders (-, tbd, terserah, none) are refused: decide and mark it assumed instead"},
             "source": {"type": "string", "enum": ["user", "chosen", "assumed"], "description": "where the values in `set` came from (default user)"},
             "mode": {"type": "string", "enum": ["guided", "autopilot", "systematic"]},
             "asked": {"type": "boolean", "description": "you asked the person a round of questions"},
             "more": {"type": "boolean", "description": "the person asked for more questions: one more round is allowed past the usual two"},
+            "version": {"type": "integer", "description": "the brief's version you read (from the last answer): a change is refused when someone saved it since"},
         }, "additionalProperties": false},
         "annotations": super::annotations("Design brief", false, false),
     })]
@@ -63,6 +64,13 @@ fn design_system(doc: &figcraft_engine::doc::Document) -> DesignSystem {
         guidelines,
         components,
         frame: frame.map(|f| f.0),
+        screens: doc
+            .pages
+            .iter()
+            .filter(|p| Some(**p) != page)
+            .flat_map(|p| doc.top_frames(*p))
+            .filter_map(|f| doc.node(f).map(|n| (f.0, n.name.clone())))
+            .collect(),
     }
 }
 
@@ -84,8 +92,14 @@ impl Worker {
     }
 
     /// Keep `brief` as the open file's, and say who changed what in the audit log.
-    pub(super) fn save_brief(&self, file: &str, brief: &Brief, what: &str) -> Result<(), String> {
-        self.app.db.put_brief(file, brief.mode.id(), (brief.rounds, brief.extra), &brief.data(), self.user).map_err(db_err)?;
+    /// Refused when someone saved it since it was read (`brief.version`).
+    pub(super) fn save_brief(&self, file: &str, brief: &mut Brief, what: &str) -> Result<(), String> {
+        let kept =
+            self.app.db.put_brief(file, brief.mode.id(), (brief.rounds, brief.extra), &brief.data(), self.user, brief.version).map_err(db_err)?;
+        if !kept {
+            return Err("Someone changed the design brief while you did: read it again with design_brief {} and redo your change on top".into());
+        }
+        brief.version += 1;
         self.app.db.audit(Some(self.user), "design brief changed", file, what).map_err(db_err)
     }
 
@@ -103,6 +117,17 @@ impl Worker {
         let mode = args.get("mode").and_then(Value::as_str);
         let asked = args.get("asked").and_then(Value::as_bool) == Some(true);
         let more = args.get("more").and_then(Value::as_bool) == Some(true);
+        if let Some(v) = args.get("version").filter(|v| !v.is_null()) {
+            let v = v.as_i64().ok_or("`version` is the number design_brief returned")?;
+            if v != brief.version {
+                let mut out = brief.report(&self.design_system()?);
+                out["refused"] = json!(format!(
+                    "The brief is at version {} now, not {v}: someone changed it since you read it. Here it is as it is: redo your change on top, with this version.",
+                    brief.version
+                ));
+                return Ok(out);
+            }
+        }
         let mut changed: Vec<String> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
         if changes.is_some() || mode.is_some() || asked || more {
@@ -132,7 +157,7 @@ impl Worker {
                 brief.rounds += 1;
                 changed.push("rounds".into());
             }
-            self.save_brief(&file, &brief, &changed.join(", "))?;
+            self.save_brief(&file, &mut brief, &changed.join(", "))?;
         }
         let mut out = brief.report(&self.design_system()?);
         if !changed.is_empty() {

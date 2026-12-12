@@ -223,15 +223,17 @@ People ask "design me a dashboard for a boarding-house app" and expect something
 Choose the mode from how the person wrote:
 - **guided** (default): a short request or an idea ("desainkan dashboard aplikasi kos", "make a landing page for my café"). Ask first.
 - **autopilot**: they don't want questions ("terserah kamu", "langsung aja", "skip", "you decide", "just make it"), or they choose to skip your questions at any point (a form they only close or decline is not that: ask in the chat instead). Decide everything yourself at the highest standard. `design_brief {"mode": "autopilot"}`.
-- **systematic**: they gave a detailed specification (pages, colours, fonts, contents). Don't invent: ask only for what is truly missing; if they say not to assume, leave it empty and say so. `design_brief {"mode": "systematic"}`.
+- **systematic**: they gave a detailed specification (pages, colours, fonts, contents). Don't invent features, pages or content: ask only for what is truly missing; what stays open gets minimal neutral defaults, saved with source `assumed`. `design_brief {"mode": "systematic"}`.
 
 Switch whenever they show it: "udah, kamu tentukan sisanya" mid-way means autopilot for what is left.
 
 ## 2. Ask: at most 5 questions a round, at most 2 rounds
 In the person's language, lowest tier first:
-- **core**: purpose ("Aplikasi ini untuk apa, masalah apa yang diselesaikan?"), audience ("Siapa yang memakainya?"), platform ("Web, HP, atau keduanya (responsif)?"), pages ("Halaman apa saja yang perlu?").
+- **core**: purpose ("Aplikasi ini untuk apa, masalah apa yang diselesaikan?"), audience ("Siapa yang memakainya?"), platform ("Web, HP, atau keduanya (responsif)?"), key features ("Fitur apa yang paling penting?"), pages ("Halaman apa saja yang perlu?").
 - **identity**: app name, logo ("Sudah ada logo?"), palette, fonts, style, references ("Ada aplikasi atau situs yang ingin ditiru gayanya?").
-- **detail**: what each page shows, layout, features, an existing design system. Draft these yourself and show them.
+- **detail**: what each page shows (`pageContents`), the components each page uses (`components`), the main flows step by step (`flows`), rules and don'ts (`rules`), comfort of use: accessibility, density, language (`usability`), layout, an existing design system, and the spec for `design.system` (`system`). Draft these yourself and show them.
+
+A placeholder (`-`, `tbd`, `terserah`, `none`) is not an answer and is refused: when the person leaves it to you, decide and save it as `assumed`. "none" is an answer only for logo, references and rules. Pass back the `version` of the last answer when you change the brief: if another agent changed it since, the change is refused with the brief as it is now.
 
 After two rounds, assume the rest (not in systematic mode), unless the person asks for more questions: then `design_brief {"more": true}` allows another round (up to three more). Every way of asking offers them "ask me more" and "skip, decide for me".
 
@@ -285,8 +287,15 @@ Then set `designSystem {"status": "made"}`. On every screen bind fills, text col
 
 Checklist before handing over: every screen uses the variables and text styles; nothing overflows or overlaps; text contrast at least 4.5:1; a screenshot of each screen looked at.
 
-## 6. Summary for the person
-End in the chat with: what you made (screens, design system), what they said and chose, and **everything you assumed** (`readiness.assumed`), so they can curate it.
+While building, save each page's frames (`built`: `{"Beranda": [12]}`; a frame named like the page counts by itself), the contents, layouts and components you chose (source `assumed`), and what you decided on your own (`decisions`).
+
+## 6. Check, then review
+When `next.step` is `check`: `run_command design.audit {"ids": <frames>, "minSeverity": "medium"}` (contrast, overflow, clipping, overlapping layers, spacing and sizes off the design system, sample text left in instances) and `run_command proto.check {}` (dead links, unreachable screens, dead ends, overlays nothing closes, state variants that never switch). Fix with `design.fix` where it can, the rest yourself; save what you found in `review` (`{"stage": "check", "severity", "finding", "page", "frame", "status": "open|fixed|accepted"}`, the whole list each time), then `stages: ["check"]`.
+
+When `next.step` is `review`: go through each flow and each page as the person's users would, case by case: empty, error, loading, long text, first use, no permission, slow network. Hold it against the purpose, audience, rules and don'ts and usability in the brief. Critique like a senior designer, fix, save the findings with stage `ux`, then `stages: ["check", "review"]`. Nothing high may stay open.
+
+## 7. Summary for the person
+When `next.step` is `done`, end in the chat with: what you made (screens, design system), what they said and chose, **everything you assumed** (`readiness.assumed`, `decisions`), and what the check and the review found and fixed, so they can curate it.
 "##
         ),
     },

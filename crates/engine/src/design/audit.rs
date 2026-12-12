@@ -17,6 +17,8 @@ use crate::cmd::lists::paint_binding_key;
 
 use super::rules::{Severity, rule};
 
+mod system_checks;
+
 /// Most layers one audit looks at; past it the report says `truncated`. A call may raise it with
 /// `limit` (a CI gate over a huge file), but never past [`MAX_LIMIT`].
 pub(crate) const MAX_NODES: usize = 50_000;
@@ -281,6 +283,8 @@ struct Ctx<'a> {
     text_unmeasured: usize,
     /// Clip-holding frames seen past the clipping-measure cap.
     frames_unmeasured: usize,
+    /// The file's own design system: spacing and radius variables, text style sizes.
+    scale: system_checks::Scale,
 }
 
 /// Walk `roots` and collect every finding. `design.audit` reports them; `design.fix` acts on the
@@ -311,6 +315,7 @@ pub(crate) fn collect(
         max_nodes,
         text_unmeasured: 0,
         frames_unmeasured: 0,
+        scale: system_checks::Scale::new(doc),
     };
     for root in roots {
         ctx.walk(*root);
@@ -425,6 +430,7 @@ impl Ctx<'_> {
             if !n.is_page() {
                 self.check_node(n, &path);
             }
+            self.check_system(n, &path);
             // An instance's children mirror its main component; audit the main where it lives.
             if matches!(&n.kind, NodeKind::Instance { .. }) {
                 continue;

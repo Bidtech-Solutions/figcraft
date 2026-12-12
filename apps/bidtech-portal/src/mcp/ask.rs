@@ -602,7 +602,7 @@ impl Worker {
         if more {
             brief.ask_more();
         }
-        self.save_brief(file, &brief, &format!("answers: {}", saved.join(", ")))?;
+        self.save_brief(file, &mut brief, &format!("answers: {}", saved.join(", ")))?;
         // The next step needs the file's design system, read from it when it is the open one.
         let next = if self.file.as_deref() == Some(file) {
             brief.next(&self.design_system()?)
@@ -618,7 +618,7 @@ impl Worker {
         if brief.mode != Mode::Systematic {
             brief.mode = Mode::Autopilot;
         }
-        self.save_brief(file, &brief, "questions skipped: autopilot")
+        self.save_brief(file, &mut brief, "questions skipped: autopilot")
     }
 
     /// Send the client `elicitation/create` with `params` on the call's stream and wait for its

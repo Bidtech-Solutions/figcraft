@@ -107,17 +107,17 @@ Keduanya digabung: kematangan upstream dipakai, kekurangannya ditambah sesuai ke
   - design system = page `00 · Design System`;
   - frame "Design System" lama tetap dihitung, tapi agen diminta memindahkannya;
   - contoh di guide diganti dengan `design.system` + `design.components`.
-- [ ] **B3 — Cakupan brief diperluas:**
+- [x] **B3 — Cakupan brief diperluas:**
   - tujuan, target dan audiens, fitur unggulan, halaman;
   - isi setiap halaman, komponen per halaman;
   - UX dan alur penggunaan, aturan dan pantangan, kenyamanan penggunaan, tata letak;
   - spek design system;
   - catatan siklus: peta halaman ke frame, temuan review, dan keputusan yang diasumsikan.
-- [ ] **B5 — "Siap" memeriksa isi:**
+- [x] **B5 — "Siap" memeriksa isi:**
   - nilai pengisi (`none`, `-`, `terserah`, dan sejenisnya) tidak dihitung;
   - kalimat mode systematic: "default netral minimal, ditandai asumsi";
   - versi brief untuk mencegah dua agen saling menimpa.
-- [ ] **B6 — Siklus gather → design system → build → cek → review → selesai:**
+- [x] **B6 — Siklus gather → design system → build → cek → review → selesai:**
   - **Cek UI:** `design.audit` ditambah aturan baru:
     - isi instance masih bawaan;
     - layer saling menimpa atau keluar dari induknya;
@@ -141,7 +141,7 @@ Setiap langkah melalui fmt, clippy dan tes, lalu commit, push ke main, satu `gh 
 - [x] 2. B4: perbaikan cara bertanya.
 - [x] 3. A1–A2: restrukturisasi ekspor, builder dan penyajian di portal.
 - [x] 4. B1–B2: `design.system` dan `design.components`, allowlist, deteksi lewat page, guide.
-- [ ] 5. B3, B5, B6: brief diperluas, cek isi, siklus cek/review, aturan audit baru, `proto.check`.
+- [x] 5. B3, B5, B6: brief diperluas, cek isi, siklus cek/review, aturan audit baru, `proto.check`.
 - [ ] 6. B7: brief di editor dengan suntingan dua arah.
 - [ ] 7. A3–A7: tampilan dan teks, overlay, video, change to, smart animate.
 

@@ -17,6 +17,7 @@ pub mod projects;
 pub mod props;
 pub mod proto;
 pub mod proto_actions;
+pub mod proto_check;
 pub mod proto_video;
 pub mod section;
 pub mod structure;
@@ -104,6 +105,7 @@ fn registry() -> &'static Registry {
         list.extend(library::specs());
         list.extend(proto::specs());
         list.extend(proto_actions::specs());
+        list.extend(proto_check::specs());
         list.extend(proto_video::specs());
         list.extend(video_play::specs());
         list.extend(animation::specs());

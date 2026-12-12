@@ -1177,7 +1177,9 @@ fn a_bad_parent_error_names_the_node() {
 fn base_components_follow_the_design_system_and_are_made_once() {
     let mut s = Session::new();
     assert!(s.execute("design.components", &json!({})).is_err(), "no design system yet");
+    let screens = s.page().unwrap();
     ex(&mut s, "design.system", json!({"spec": {"product": "Kos", "primary": "#0F766E"}}));
+    assert_eq!(s.page().unwrap(), screens, "the work stays on the page it was on");
     let undo_to = s.undo_depth().0;
     let made = ex(&mut s, "design.components", json!({}));
     assert_eq!(s.undo_depth().0, undo_to + 1, "one undo step");
@@ -1194,4 +1196,46 @@ fn base_components_follow_the_design_system_and_are_made_once() {
     let again = ex(&mut s, "design.components", json!({}));
     assert!(again["made"].as_object().is_some_and(serde_json::Map::is_empty), "{again}");
     assert_eq!(again["kept"].as_array().map(Vec::len), Some(3));
+}
+
+#[test]
+fn the_design_systems_own_scale_sample_text_and_overlaps_are_checked() {
+    let mut s = Session::new();
+    let screen = id(&ex(&mut s, "node.create", json!({"type": "frame", "name": "Home", "x": 0, "y": 0, "width": 400, "height": 600})));
+    let off = id(&ex(
+        &mut s,
+        "node.create",
+        json!({"type": "frame", "name": "Off", "parent": screen.0, "x": 0, "y": 0, "width": 200, "height": 100,
+               "props": {"layout": "vertical", "gap": 12, "padding": 24, "cornerRadius": 4}}),
+    ));
+    let on = id(&ex(
+        &mut s,
+        "node.create",
+        json!({"type": "frame", "name": "On", "parent": screen.0, "x": 0, "y": 300, "width": 200, "height": 100,
+               "props": {"layout": "vertical", "gap": 16, "padding": 24}}),
+    ));
+    let ids = json!({"ids": [screen.0]});
+    let before = ex(&mut s, "design.audit", ids.clone());
+    assert!(!has(&before, "token.off-system-spacing"), "no design system: nothing to be off: {before}");
+    ex(&mut s, "design.system", json!({"spec": {"product": "Kos", "spacing": 8}}));
+    let r = ex(&mut s, "design.audit", ids.clone());
+    assert_eq!(rule_nodes(&r, "token.off-system-spacing"), vec![off.0], "12 isn't on an 8 scale; 16 and 24 are: {r}");
+    assert!(!rule_nodes(&r, "token.off-system-size").contains(&on.0));
+
+    // Two texts on top of each other, and a card's sample text left in an instance.
+    ex(&mut s, "text.create", json!({"text": "Tagihan bulan ini", "parent": screen.0, "x": 20, "y": 200}));
+    ex(&mut s, "text.create", json!({"text": "Rp850.000", "parent": screen.0, "x": 24, "y": 204}));
+    let made = ex(&mut s, "design.components", json!({}));
+    let button = id_of(&made["made"]["button"]).unwrap();
+    ex(&mut s, "instance.create", json!({"component": button.0, "parent": screen.0, "x": 20, "y": 500}));
+    let r = ex(&mut s, "design.audit", ids.clone());
+    assert_eq!(rule_nodes(&r, "layout.overlap"), vec![screen.0], "{r}");
+    assert!(has(&r, "instance.default-content"), "{r}");
+    // Text set on the instance passes.
+    let inst = rule_nodes(&r, "instance.default-content")[0];
+    let doc = s.doc().unwrap();
+    let label = doc.subtree(NodeId(inst)).into_iter().find(|n| matches!(doc.node(*n).map(|n| &n.kind), Some(NodeKind::Text(_)))).unwrap();
+    ex(&mut s, "text.set", json!({"id": label.0, "text": "Bayar sekarang"}));
+    let r = ex(&mut s, "design.audit", ids);
+    assert!(!has(&r, "instance.default-content"), "{r}");
 }

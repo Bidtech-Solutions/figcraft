@@ -113,6 +113,30 @@ pub(crate) const RULES: &[Rule] = &[
         fixable: false,
         description: "A fixed-size auto layout frame clips children that overflow it, so they are invisible",
     },
+    Rule {
+        id: "layout.overlap",
+        severity: Severity::Medium,
+        fixable: false,
+        description: "Layers or screens overlap by accident, or spill past a clipping frame, outside auto layout",
+    },
+    Rule {
+        id: "instance.default-content",
+        severity: Severity::Low,
+        fixable: false,
+        description: "An instance still shows its component's sample text (Button, Label, lorem ipsum)",
+    },
+    Rule {
+        id: "token.off-system-spacing",
+        severity: Severity::Medium,
+        fixable: false,
+        description: "A gap or padding is not on the file's spacing variables (Space/…)",
+    },
+    Rule {
+        id: "token.off-system-size",
+        severity: Severity::Low,
+        fixable: false,
+        description: "A corner radius or font size is not one the file's design system has",
+    },
 ];
 
 pub(crate) fn rule(id: &str) -> Option<&'static Rule> {

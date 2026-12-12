@@ -322,6 +322,10 @@ CREATE TABLE proto_builds (
     PRIMARY KEY (code, view)
 );
 ",
+    // 13: a brief's version, so a change made from an older one is refused.
+    r"
+ALTER TABLE briefs ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 pub type Result<T> = std::result::Result<T, String>;

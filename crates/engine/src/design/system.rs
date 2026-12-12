@@ -706,7 +706,13 @@ pub(super) fn system_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             "type": "text", "parent": page_ref, "name": GUIDELINES, "x": -560, "y": 0, "characters": text, "select": false,
             "props": {"width": 480, "textAutoResize": "height", "fontSize": 14, "lineHeight": 22}}}),
     });
+    let shown = s.page()?;
     s.execute("command.batch", &json!({"label": "Design system", "commands": steps}))?;
+    // A new page opens when it is added: go back to the page the work is on, so the screens
+    // made next don't land on the design system's page.
+    if s.page()? != shown {
+        s.execute("page.select", &json!({"id": shown.0}))?;
+    }
     let (page, _) = find(s)?;
     let page = page.ok_or_else(|| EngineError::Other("the design system page is missing after it was made".into()))?;
     Ok(json!({"page": page, "made": made, "modes": spec.modes.names(), "guidelines": text, "collections": [PRIMITIVES, THEME, SIZES]}))

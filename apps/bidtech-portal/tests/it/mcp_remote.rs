@@ -1573,7 +1573,8 @@ async fn a_design_brief_outlives_its_session_and_leads_from_questions_to_the_des
     let same = payload(&tool(&w, &ada, &s, "design_brief", json!({})).await);
     assert_eq!(same["brief"], first["brief"], "nothing was kept");
 
-    let set = json!({"set": {"purpose": "Kelola kos: kamar, penyewa, tagihan", "audience": "pemilik kos", "platform": "web", "pages": ["Beranda", "Kamar"]}, "asked": true});
+    let set = json!({"set": {"purpose": "Kelola kos: kamar, penyewa, tagihan", "audience": "pemilik kos", "platform": "web",
+        "features": ["Tagihan otomatis", "Daftar kamar"], "pages": ["Beranda", "Kamar"]}, "asked": true});
     let after = payload(&tool(&w, &ada, &s, "design_brief", set).await);
     assert!(after["readiness"]["missing"]["core"].as_array().unwrap().is_empty(), "{after}");
     assert_eq!(after["brief"]["core"]["purpose"]["source"], "user");
@@ -1608,6 +1609,34 @@ async fn a_design_brief_outlives_its_session_and_leads_from_questions_to_the_des
     assert!(!failed(&again), "{again}");
     let same = payload(&tool(&w, &ada, &later, "design_brief", json!({})).await);
     assert_eq!(same["readiness"]["designSystem"], built["readiness"]["designSystem"], "nothing made twice");
+
+    // A change from an older version is refused with the brief as it is; from the current one it is kept.
+    let at = same["version"].as_i64().unwrap();
+    assert!(at > 0, "{same}");
+    let stale = payload(&tool(&w, &ada, &later, "design_brief", json!({"set": {"usability": "Huruf besar"}, "version": at - 1})).await);
+    assert!(stale["refused"].is_string() && stale["brief"]["detail"].get("usability").is_none(), "{stale}");
+    let kept = payload(&tool(&w, &ada, &later, "design_brief", json!({"set": {"usability": "Huruf besar"}, "version": at})).await);
+    assert_eq!(kept["version"], at + 1, "{kept}");
+    // A placeholder isn't an answer.
+    assert!(failed(&tool(&w, &ada, &later, "design_brief", json!({"set": {"rules": "terserah"}})).await));
+
+    // A frame named like a page counts as built; then the check comes.
+    let home = tool(
+        &w,
+        &ada,
+        &later,
+        "run_command",
+        json!({"command": "node.create", "params": {"type": "frame", "name": "Beranda — Desktop", "width": 1440, "height": 900}}),
+    )
+    .await;
+    assert!(!failed(&home), "{home}");
+    let after_home = payload(&tool(&w, &ada, &later, "design_brief", json!({})).await);
+    assert_eq!(after_home["next"]["pages"], json!(["Kamar"]), "{after_home}");
+    let id = payload(&home)["id"].clone();
+    let checked = payload(&tool(&w, &ada, &later, "design_brief", json!({"set": {"built": {"Kamar": [id]}}, "source": "assumed"})).await);
+    assert_eq!(checked["next"]["step"], "check", "{checked}");
+    let audit = tool(&w, &ada, &later, "run_command", json!({"command": "proto.check", "params": {}})).await;
+    assert!(!failed(&audit), "portal agents may check the prototype: {audit}");
     assert_eq!(built["next"]["step"], "build", "{built}");
 }
 
