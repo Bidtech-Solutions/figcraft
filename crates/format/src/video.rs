@@ -3,11 +3,9 @@
 //! everywhere (the canvas, exports, thumbnails); the presenter plays it, muted and looping, through
 //! a [`Player`].
 //!
-//! Read: MP4 and MOV files with an H.264 video track, and WebM files whose video track one of the
+//! Read: MP4 and MOV files with an H.264 or HEVC (phone) video track, and WebM files whose video track one of the
 //! decoders here reads (VP9, AV1, or H.264); their sound is not played. A WebM whose video can't be
 //! decoded (VP8, say) is refused with the decoder's reason ([`webm_size`]).
-//! shortcut: H.264, VP9 and AV1 only; turn on craft-video's `hevc-decode` when HEVC phone videos
-//! matter.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -20,7 +18,7 @@ use craft_video::frame::{ColorFamily, Plane, VideoFrame};
 use craft_video::{TrackDecoder, TrackDecoderOptions, VideoError};
 
 use crate::movie::looks_like_webm;
-use crate::video_backend::{CodecInfo, DecodedFrame, FrameSource, avc_codec_string, live_backend};
+use crate::video_backend::{CodecInfo, DecodedFrame, FrameSource, avc_codec_string, hevc_codec_string, live_backend};
 
 /// The largest side of a video that plays.
 pub const MAX_SIDE: u32 = 8192;
@@ -95,7 +93,7 @@ fn open_webm(bytes: &[u8]) -> Result<(MkvFile, usize), String> {
 }
 
 /// The movie in `bytes` and its video track, when that plays; `None` for anything else (an image,
-/// an MP4 or MOV without an H.264 track, a WebM whose video can't be decoded, or a video larger
+/// an MP4 or MOV without an H.264 or HEVC track, a WebM whose video can't be decoded, or a video larger
 /// than [`MAX_SIDE`]).
 fn playable(bytes: &[u8]) -> Option<(Movie, usize)> {
     if !looks_like_movie(bytes) {
@@ -109,7 +107,7 @@ fn playable(bytes: &[u8]) -> Option<(Movie, usize)> {
     let track = file.track_of_kind(TrackKind::Video)?;
     let t = file.tracks.get(track)?;
     let (w, h) = track_size(t);
-    let plays = matches!(t.codec(), Some(CodecConfig::Avc(_))) && !t.samples.is_empty() && t.timescale > 0 && fits(w, h);
+    let plays = matches!(t.codec(), Some(CodecConfig::Avc(_) | CodecConfig::Hevc(_))) && !t.samples.is_empty() && t.timescale > 0 && fits(w, h);
     plays.then_some((Movie::Mp4(file), track))
 }
 
@@ -159,12 +157,13 @@ impl Clip {
     }
 
     /// What a live backend needs to decode the track ([`crate::video_backend::CodecInfo`]): H.264,
-    /// VP9 and AV1 (`None` for another codec).
+    /// HEVC, VP9 and AV1 (`None` for another codec).
     pub fn codec_info(&self) -> Option<CodecInfo> {
         let p = self.params()?;
         let (width, height) = (p.width.unwrap_or(0), p.height.unwrap_or(0));
         let (codec, description) = match p.codec {
             CodecId::H264 => (avc_codec_string(&p.extradata)?, Some(p.extradata.clone())),
+            CodecId::Hevc => (hevc_codec_string(&p.extradata)?, Some(p.extradata.clone())),
             // Profile 0, level 1, 8 bits; and AV1 main profile, level 4.0, 8 bits: the decoder
             // reads the rest from the stream.
             CodecId::Vp9 => ("vp09.00.10.08".to_string(), None),

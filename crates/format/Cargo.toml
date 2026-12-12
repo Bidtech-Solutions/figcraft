@@ -48,8 +48,8 @@ craft-raw = { workspace = true }
 craft-media = { workspace = true }
 # `decode-native`: WAV, AIFF, MP3, AAC and ALAC (M4A), Opus and Vorbis (Ogg) in pure Rust.
 craft-audio = { workspace = true, features = ["decode-native"] }
-# `vp9-decode`: WebM video fills whose track is VP9; `vp9-encode`: the Motion timeline exported as WebM.
-craft-video = { workspace = true, features = ["vp9-decode", "vp9-encode"] }
+# `hevc-decode`: phone videos (MP4/MOV with HEVC); `vp9-decode`: WebM video fills whose track is VP9; `vp9-encode`: the Motion timeline exported as WebM.
+craft-video = { workspace = true, features = ["hevc-decode", "vp9-decode", "vp9-encode"] }
 craft-color = { workspace = true }
 # `heif`: iPhone and Mac photos (HEIC); `avif-decode`: AVIF images. Desktop only, like the other codecs left out of the browser.
 craft-image-codecs = { workspace = true, features = ["default", "heif", "avif-decode"] }
@@ -61,7 +61,7 @@ craft-heif = { workspace = true }
 # The decoders `video.rs` needs, in the browser only with `web-video` (and the WebM encoder upstream's `video.rs` holds since the Motion video export).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 craft-media = { workspace = true, optional = true }
-craft-video = { workspace = true, features = ["vp9-decode", "vp9-encode"], optional = true }
+craft-video = { workspace = true, features = ["hevc-decode", "vp9-decode", "vp9-encode"], optional = true }
 craft-color = { workspace = true, optional = true }
 
 [dev-dependencies]

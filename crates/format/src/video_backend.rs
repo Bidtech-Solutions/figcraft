@@ -82,14 +82,43 @@ pub fn avc_codec_string(avcc: &[u8]) -> Option<String> {
     Some(format!("avc1.{profile:02x}{compat:02x}{level:02x}"))
 }
 
+/// The codec string WebCodecs takes for an HEVC track with configuration record `hvcc`
+/// (ISO/IEC 14496-15 annex E: `hvc1.` profile space and profile, compatibility flags with their
+/// bits reversed, tier and level, then the constraint bytes up to the last that isn't zero).
+pub fn hevc_codec_string(hvcc: &[u8]) -> Option<String> {
+    let head = hvcc.get(..13)?;
+    let space = ["", "A", "B", "C"][usize::from(head[1] >> 6)];
+    let tier = if head[1] & 0x20 != 0 { 'H' } else { 'L' };
+    let profile = head[1] & 0x1f;
+    let compat = u32::from_be_bytes([head[2], head[3], head[4], head[5]]).reverse_bits();
+    let constraints = &head[6..12];
+    let kept = constraints.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+    let mut s = format!("hvc1.{space}{profile}.{compat:X}.{tier}{}", head[12]);
+    for b in &constraints[..kept] {
+        s.push_str(&format!(".{b:X}"));
+    }
+    Some(s)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::avc_codec_string;
+    use super::{avc_codec_string, hevc_codec_string};
 
     #[test]
     fn an_avcc_record_names_its_profile_and_level() {
         // High profile (100), no constraints, level 4.2: what OBS writes for 1080p60.
         assert_eq!(avc_codec_string(&[1, 100, 0, 42, 0xff]).as_deref(), Some("avc1.64002a"));
         assert_eq!(avc_codec_string(&[1, 66]), None, "a record cut short names nothing");
+    }
+
+    #[test]
+    fn an_hvcc_record_names_its_profile_tier_and_level() {
+        // Main profile, main tier, level 3.1, progressive source: annex E's own example.
+        let main = [1, 0x01, 0x60, 0, 0, 0, 0xb0, 0, 0, 0, 0, 0, 93, 0xf0];
+        assert_eq!(hevc_codec_string(&main).as_deref(), Some("hvc1.1.6.L93.B0"));
+        // Main 10, high tier, level 5.1.
+        let high = [1, 0x22, 0x20, 0, 0, 0, 0xb0, 0, 0, 0, 0, 0, 153];
+        assert_eq!(hevc_codec_string(&high).as_deref(), Some("hvc1.2.4.H153.B0"));
+        assert_eq!(hevc_codec_string(&main[..8]), None, "a record cut short names nothing");
     }
 }
