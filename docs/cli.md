@@ -101,6 +101,12 @@ installed (it is kept, so a family installed later draws). In a script, `text.st
 `text.clearStandIn` set, list and clear them for the rest of the run
 ([mcp.md](mcp.md) describes them, beside `text.missingFonts`).
 
+A character the text's own face lacks, in an installed family too, draws from the first fallback
+font that has it (Latin, CJK and other script faces, then symbol fonts). The last is SF Pro, or the
+macOS system font it names: Apple's symbols are private-use characters (U+100000 on) that a face
+such as SF Compact may lack. They draw only where such a face is available to the process; with
+`--no-system-fonts`, or on a system without it, they stay missing glyphs.
+
 On Linux and other Unix systems except macOS, user fonts are read from
 `$XDG_DATA_HOME/fonts`, or `$HOME/.local/share/fonts` when `XDG_DATA_HOME` is unset,
 empty or relative. The legacy `$HOME/.fonts` directory is also scanned.
@@ -164,7 +170,7 @@ $ figcraft-cli diff design.fig roundtrip.fig
 show what was dropped or added, not what changed inside a layer: equal counts don't prove the files
 are identical.
 
-### `export <file> -o <out> [--format png|jpg|svg|webp|pdf|xml|fig|jam|penpot] [--scale N] [--page NAME] [--node ID|NAME] [--bleed LENGTH] [--crop-marks] [--bleed-marks] [--cmyk] [--output-intent] [--vd-compat bestEffort|exact|ignore] [--strict] [--layout flat|flutter|ios|android]`
+### `export <file> -o <out> [--format png|jpg|svg|webp|pdf|xml|fig|jam|penpot|mp4|webm] [--scale N] [--page NAME] [--node ID|NAME] [--bleed LENGTH] [--crop-marks] [--bleed-marks] [--cmyk] [--output-intent] [--vd-compat bestEffort|exact|ignore] [--strict] [--layout flat|flutter|ios|android]`
 
 - `<out>` is a directory: one file per top-level frame of the selected page, named
   after the frame (`Home.png`, `Settings.png`…); with no frames, one file per top-level layer.
@@ -209,7 +215,17 @@ are identical.
   Layers opened from a `.penpot` keep their Penpot ids, and unchanged text, layouts, interactions
   and tokens are written back from the original. What Penpot cannot represent is printed as
   `note:` lines.
-- `--strict` (with `fig`, `jam`, `penpot` or `xml`, the formats that report what they can't hold) turns
+- `--format mp4` (or an `<out>` ending in `.mp4`) writes the page's Motion timeline as an H.264
+  video, e.g. `figcraft-cli export promo.figcraft --page Intro -o intro.mp4 --scale 2`: one frame
+  per frame of the timeline at its frame rate, for its duration, drawn as a PNG export draws the
+  page's top-level layers (or `--node`) over an area that holds every frame, on white. `--node`
+  plays its own page's timeline (with `--page`, it must be on that page). A page with
+  nothing animated, more than 3600 frames, more than 2 billion pixels in all or a side past 8192
+  pixels is refused with the reason. It is `motion.export {format: "mp4"}` (see `docs/mcp.md`).
+- `--format webm` (or an `<out>` ending in `.webm`) writes the same frames as a VP9 video in a
+  WebM file, refused for the same reasons. It holds pictures only: the page's audio tracks are
+  left out, with a `note:` line saying so. It is `motion.export {format: "webm"}`.
+- `--strict` (with `fig`, `jam`, `penpot`, `xml` or `webm`, the formats that report what they can't hold) turns
   those notes into a failure: when the export would leave out or change anything, nothing is
   written or replaced, and the command exits 1 with the reasons on one `error:` line. A folder of
   drawables is written only when none of its files leaves anything out. With another format, or

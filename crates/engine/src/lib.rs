@@ -33,6 +33,7 @@ mod selection;
 mod sharing;
 pub use assets::components;
 pub use assets::library;
+pub use assets::library_builtin;
 pub use assets::library_relink;
 pub use assets::library_server;
 pub use assets::library_swap;
@@ -108,7 +109,7 @@ pub use batch::{BatchScope, BatchStep};
 pub use cmd::{CommandSpec, all_commands, find_command};
 pub use figcraft_collab;
 pub use figcraft_doc as doc;
-pub use figcraft_svg::looks_like_svg;
+pub use figcraft_svg::{looks_like_svg, svg_input_byte_limit};
 pub use tools::{PointerEvent, PointerKind, ToolId};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -377,6 +378,10 @@ mod component_codegen_tests;
 #[cfg(test)]
 mod component_cycle_tests;
 #[cfg(test)]
+mod component_docs_tests;
+#[cfg(test)]
+mod component_map_tests;
+#[cfg(test)]
 mod components_behaviour_tests;
 #[cfg(test)]
 mod components_scale_tests;
@@ -436,6 +441,8 @@ mod duplicate_as_instances_tests;
 mod duplicate_map_tests;
 #[cfg(test)]
 mod duplicate_spacing_tests;
+#[cfg(test)]
+mod dynamic_stroke_tests;
 #[cfg(test)]
 mod effects_tests;
 #[cfg(test)]
@@ -509,6 +516,8 @@ mod huge_stroke_tests;
 #[cfg(test)]
 mod id_params_behaviour_tests;
 #[cfg(test)]
+mod image_alt_tests;
+#[cfg(test)]
 mod image_crop_tests;
 #[cfg(test)]
 mod image_data_tests;
@@ -516,6 +525,8 @@ mod image_data_tests;
 mod image_edit_tests;
 #[cfg(test)]
 mod image_hit_tests;
+#[cfg(test)]
+mod image_place_queue_tests;
 #[cfg(test)]
 mod image_readable_tests;
 #[cfg(test)]
@@ -560,6 +571,8 @@ mod lazy_image_save_tests;
 mod library_asset_counts_tests;
 #[cfg(test)]
 mod library_beacon_tests;
+#[cfg(test)]
+mod library_builtin_tests;
 #[cfg(test)]
 mod library_mode_counts_tests;
 #[cfg(test)]
@@ -618,6 +631,10 @@ mod menu_gaps_tests;
 mod mind_map_handle_tests;
 #[cfg(test)]
 mod motion_svg_tests;
+#[cfg(test)]
+mod motion_video_tests;
+#[cfg(test)]
+mod motion_webm_tests;
 #[cfg(test)]
 mod move_shortcut_tests;
 #[cfg(test)]
@@ -809,6 +826,8 @@ mod shortcut_parity_tests;
 #[cfg(test)]
 mod sketch_import_tests;
 #[cfg(test)]
+mod slot_settings_tests;
+#[cfg(test)]
 mod slot_tests;
 #[cfg(test)]
 mod space_drop_tests;
@@ -890,6 +909,8 @@ mod variables_io_tests;
 mod variant_binding_import_tests;
 #[cfg(test)]
 mod variant_mode_switch_tests;
+#[cfg(test)]
+mod variant_multi_edit_tests;
 #[cfg(test)]
 mod variant_scale_tests;
 #[cfg(test)]
