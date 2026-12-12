@@ -1624,3 +1624,33 @@ fn on_drag_and_while_pressing_run_their_variables_and_pressing_puts_them_back() 
     assert_eq!(r["afterDrag"]["hover"], "s2", "the drag set open, which the press toggles off: {r}");
     assert_eq!(r["go"]["hash"], "#s1", "the drag's value stays: {r}");
 }
+
+/// Pictures kept by name, as a site keeps them.
+#[derive(Default)]
+struct Site(Vec<String>);
+
+impl crate::Assets for Site {
+    fn put(&mut self, _bytes: Vec<u8>, _mime: &str) -> crate::Result<String> {
+        self.0.push(format!("a/{}.png", self.0.len()));
+        Ok(self.0.last().cloned().unwrap_or_default())
+    }
+}
+
+#[test]
+fn a_page_exported_again_draws_only_the_screens_that_changed() {
+    let mut s = Session::new();
+    let a = idv(&ex(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 100, "height": 200, "name": "Home"})));
+    idv(&ex(&mut s, "frame.create", json!({"x": 200, "y": 0, "width": 100, "height": 200, "name": "Details"})));
+    let page = s.page().unwrap();
+    let (mut site, mut cache) = (Site::default(), crate::ScreenCache::default());
+    let first = crate::prototype_page(s.doc().unwrap(), page, &mut site, &mut cache).unwrap();
+    assert_eq!(cache.drawn, first.frames, "the first export draws every screen");
+    assert!(first.html.contains("src=\"a/0.png\"") && !first.html.contains("data:image"), "pictures load from where the site keeps them");
+    let again = crate::prototype_page(s.doc().unwrap(), page, &mut site, &mut cache).unwrap();
+    assert_eq!(cache.drawn, 0, "nothing changed");
+    assert_eq!(again.html, first.html);
+    ex(&mut s, "shape.rectangle", json!({"x": 10, "y": 10, "width": 20, "height": 20, "parent": a}));
+    let edited = crate::prototype_page(s.doc().unwrap(), page, &mut site, &mut cache).unwrap();
+    assert_eq!(cache.drawn, 1, "only the screen with the new layer");
+    assert_ne!(edited.html, first.html);
+}

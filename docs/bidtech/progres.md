@@ -19,8 +19,8 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 
 **Link prototipe HTML dan brief desain gabungan** (disetujui operator 2026-12-13). Rincian, ukuran dan keputusan: [rencana-prototype-dan-brief.md](rencana-prototype-dan-brief.md).
 - [x] 0. Rencana dicatat.
-- [ ] 1. A0: presenter wasm diperbaiki (scroll 2,5 FPS di link MasterSewa, dialog editor saat memuat).
-- [ ] 2. B4: elicitation yang ditolak turun ke cara bertanya berikutnya, ronde tambahan, asal jawaban.
+- [x] 1. A0: presenter wasm diperbaiki (scroll 2,5 FPS di link MasterSewa, dialog editor saat memuat). Selesai 2026-12-13 (e309c0597): frame dengan layer fixed/sticky digambar sekali sebagai lapisan, scroll hanya menggeser tekstur. Diukur Playwright di production (MasterSewa): scroll 144 FPS, frame terburuk 7 ms (sebelumnya 2,5 FPS, 715 ms); dialog "Opening as a new file" diganti layar memuat dengan nama halaman dan file. Pra-render target link ditunda: tidak cocok dengan tekstur berlapis, dan pindah layar akan dilayani HTML (A2).
+- [x] 2. B4: elicitation yang ditolak turun ke cara bertanya berikutnya, ronde tambahan, asal jawaban. Selesai 2026-12-13: decline/cancel memberi `text` untuk chat (bukan autopilot); pilihan "Lewati" dan "Tanyakan lagi" di setiap cara bertanya; `design_brief {more: true}` (maks. 3 ronde tambahan, migrasi 11 kolom `briefs.extra`); tiap field mencatat `via` (elicitation/form/agent). Tes: unit + `mcp_remote` (decline, more, skip).
 - [ ] 3. A1–A2: restrukturisasi ekspor HTML, builder di latar belakang dan penyajian di portal dengan cadangan wasm.
 - [ ] 4. B1–B2: `design.system` dan `design.components` di engine, namespace `design.` untuk portal, deteksi page `00 · Design System`.
 - [ ] 5. B3, B5, B6: cakupan brief diperluas, cek isi, siklus cek/review, aturan audit baru, `proto.check`.

@@ -23,6 +23,7 @@ pub mod paint;
 pub mod pattern;
 mod resample;
 pub mod retained;
+pub mod same;
 pub mod shader;
 pub mod shadow;
 
@@ -30,6 +31,7 @@ pub use dots::Dots;
 pub use draw::{at_layer_depth, layer_depth, node_outline, paint_bounds, stroke_fill, subtree_outline, ts_path};
 pub use export_depth::{ExportDepthError, MAX_EXPORT_DEPTH, check_export_depth, check_export_depth_with_hidden};
 pub use retained::{Begun, Retained, Steps, Work};
+pub use same::same_picture;
 pub use tiny_skia::{FillRule, Pixmap};
 
 use figcraft_color::{Color, ColorProfile};

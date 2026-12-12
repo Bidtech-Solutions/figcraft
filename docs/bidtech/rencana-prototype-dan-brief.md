@@ -49,13 +49,13 @@ Link `/e14e0abb/masterkos-dashboard-kos-melati/mastersewa`, Chrome 1400×900:
   - HTML disajikan bila hasil build tidak memuat fitur yang masih diblokir; selain itu memakai presenter wasm.
 
 ### Langkah
-- [ ] **A0 — Presenter wasm diperbaiki:**
+- [x] **A0 — Presenter wasm diperbaiki:**
   - isi yang ter-scroll dan lapisan tertahan/menempel dirender sekali, lalu digabung dengan geseran tiap frame;
   - layar tujuan link disiapkan saat diam;
   - pemuat khusus prototipe (tanpa dialog editor);
   - `pin_sidebars` tetap dipakai.
   - Target: scroll MasterSewa ≥ 50 FPS.
-- [ ] **A1 — Restrukturisasi ekspor:** skrip menjadi file, sink keluaran, cache layer, `same_picture` dipindah. Tanpa perubahan perilaku; 36 tes tetap lulus.
+- [x] **A1 — Restrukturisasi ekspor:** skrip menjadi file, sink keluaran, cache layer, `same_picture` dipindah. Tanpa perubahan perilaku; 36 tes tetap lulus. Selesai: `export_html/runtime/{nav,vars}.js`, `figcraft_engine::{Assets, Inline, ScreenCache, prototype_page}`, `figcraft_render::same_picture`; tes baru: ekspor ulang hanya menggambar layar yang berubah.
 - [ ] **A2 — Builder dan penyajian di portal:**
   - hook hub, thread builder, migrasi 11, blob, rute aset, cadangan wasm;
   - poster layar pertama saat wasm dimuat.
@@ -92,7 +92,7 @@ Kritik brief desain MCP diterima operator (2026-12-13):
 Keduanya digabung: kematangan upstream dipakai, kekurangannya ditambah sesuai kebutuhan Bidtech.
 
 ### Langkah
-- [ ] **B4 — Perbaikan cara bertanya:**
+- [x] **B4 — Perbaikan cara bertanya:**
   - elicitation yang ditolak atau dibatalkan turun ke cara bertanya berikutnya (form `ui://`, lalu teks), bukan ke autopilot;
   - autopilot hanya bila orangnya sendiri memilih "Lewati, putuskan sendiri";
   - pilihan "Tanya lagi" mengizinkan ronde tambahan;
@@ -136,8 +136,8 @@ Belum bisa diuji agen: form `ui://` di claude.ai sungguhan (perlu operator).
 Setiap langkah melalui fmt, clippy dan tes, lalu commit, push ke main, satu `gh run watch`, dan cek di production.
 
 - [x] 0. Rencana dicatat di dokumen ini dan di `progres.md`.
-- [ ] 1. A0: presenter wasm diperbaiki (bug production).
-- [ ] 2. B4: perbaikan cara bertanya.
+- [x] 1. A0: presenter wasm diperbaiki (bug production).
+- [x] 2. B4: perbaikan cara bertanya.
 - [ ] 3. A1–A2: restrukturisasi ekspor, builder dan penyajian di portal.
 - [ ] 4. B1–B2: `design.system` dan `design.components`, allowlist, deteksi lewat page, guide.
 - [ ] 5. B3, B5, B6: brief diperluas, cek isi, siklus cek/review, aturan audit baru, `proto.check`.

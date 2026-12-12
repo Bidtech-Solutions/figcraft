@@ -25,6 +25,76 @@ use figcraft_geom::Rect;
 use super::*;
 use crate::dev::codegen::html::attr_escape;
 
+/// Where an exported prototype's pictures go.
+pub trait Assets {
+    /// Keep `bytes`, a file of type `mime`, and give the address the page loads it from.
+    fn put(&mut self, bytes: Vec<u8>, mime: &str) -> Result<String>;
+}
+
+/// The prototype as one self-contained file: each picture in the page as a data URL.
+pub struct Inline;
+
+impl Assets for Inline {
+    fn put(&mut self, bytes: Vec<u8>, mime: &str) -> Result<String> {
+        Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    }
+}
+
+/// The pictures of an earlier export, kept so the next export of the page draws again only the
+/// screens that changed (a screen that draws the same, by [`figcraft_render::same_picture`], keeps
+/// its picture's address). It keeps, per screen and scale, the document the picture was drawn from:
+/// documents share what they didn't change, so that costs little.
+#[derive(Clone, Default)]
+pub struct ScreenCache {
+    screens: HashMap<(NodeId, u64), (Document, String)>,
+    /// Screens drawn again by the last export.
+    pub drawn: usize,
+}
+
+impl ScreenCache {
+    /// The address of frame `id`'s picture at `scale`: the one kept when it draws the same, else
+    /// drawn and put in `assets`. Kept for the next export in `kept`.
+    fn picture(
+        &mut self,
+        kept: &mut HashMap<(NodeId, u64), (Document, String)>,
+        doc: &Document,
+        id: NodeId,
+        scale: f64,
+        assets: &mut dyn Assets,
+    ) -> Result<String> {
+        let key = (id, scale.to_bits());
+        let src = match self.screens.remove(&key) {
+            Some((old, src)) if figcraft_render::same_picture(&old, doc, id) => src,
+            _ => {
+                // Screens look as on the canvas: fills hidden from exports still show.
+                let setting = ExportSetting { format: ExportFormat::Png, include_bounding_box: true, ..Default::default() };
+                let (png, _) = encode_file(doc, &[id], &setting, scale)?;
+                self.drawn += 1;
+                assets.put(png, "image/png")?
+            }
+        };
+        kept.insert(key, (doc.clone(), src.clone()));
+        Ok(src)
+    }
+}
+
+/// A prototype page made by [`prototype_page`].
+#[derive(Clone, Debug)]
+pub struct ProtoPage {
+    pub html: String,
+    /// Its screens.
+    pub frames: usize,
+    /// What it can't play, as the export's warnings say it.
+    pub left_out: Vec<String>,
+}
+
+/// Page `page` of `doc` as a prototype page whose pictures go to `assets`, drawing again only what
+/// `cache` doesn't hold (see the module's top).
+pub fn prototype_page(doc: &Document, page: NodeId, assets: &mut dyn Assets, cache: &mut ScreenCache) -> Result<ProtoPage> {
+    let (html, frames, left_out) = prototype_html(doc, page, assets, cache)?;
+    Ok(ProtoPage { html, frames, left_out })
+}
+
 /// Longest image side: big desktop frames export below 2x rather than as huge files.
 const MAX_SIDE: f64 = 8192.0;
 
@@ -73,96 +143,7 @@ const MAX_SIDE: f64 = 8192.0;
 /// Screens list the sections around them (`data-g`), and `last` keeps the screen shown last in each
 /// section: a link to a section (its `data-g`, `data-enter-g` and so on) opens that screen, else
 /// the section's first (the link's own screen). A hover screen counts as shown, as in the player.
-const NAV_SCRIPT: &str = concat!(
-    "const R=matchMedia('(prefers-reduced-motion: reduce)'),b=document.body;",
-    "const under=()=>document.querySelector('.s:target')||document.querySelector('.start'),shown=()=>h&&h.s||under();",
-    "const last={},seen=t=>{const s=t?.dataset?.g;if(s)for(const d of s.split(' '))last[d]=t.id};",
-    "let h=null,inside=[],st=history.state||{i:0},cur=shown(),end,tm=[],g=0,on,q=0;seen(cur);",
-    "const stop=()=>{tm.forEach(clearTimeout);tm=[];g++;on=null};",
-    "const fire=a=>{if(h&&h.s)unhover();if(a.dataset.run){q=1;if(!run(+a.dataset.run))q=0;return}if(!a.target){q=a.href.startsWith('javascript:')&&!!history.state;return a.click()}",
-    "const w=open(a.href,'_blank');if(w)w.opener=null;else{a.hidden=false;a.className='late'}};",
-    "const arm=()=>{stop();document.querySelectorAll('.late').forEach(a=>{a.hidden=true;a.className=''});on=location.hash;const s=under(),k=g;",
-    "s.querySelectorAll('a[data-after]').forEach(a=>{const at=performance.now()+ +a.dataset.after;",
-    "const w=()=>{if(k!==g||under()!==s)return;const r=at-performance.now();if(r>0)tm.push(setTimeout(w,Math.min(r,2e9)));else fire(a)};",
-    "tm.push(setTimeout(w,Math.min(+a.dataset.after,2e9)))})};",
-    "const go=(t,nt,m)=>{if(t==='back'){if(h&&h.s)unhover();else if(!history.state)return;else{stop();history.back()}}",
-    "else if(t[0]==='#'){if(m.g&&last[m.g])t='#'+last[m.g];if(h&&h.s&&t==='#'+under().id)unhover();",
-    "else if(t!==location.hash){inside=[];location.hash=t;history.replaceState({i:st.i+1,t:m.t,r:m.r},'');arm()}else return}",
-    // Without a click a browser may block the new tab as a pop-up: then the link opens here.
-    "else{const w=nt&&open(t,'_blank');if(w)w.opener=null;else location.href=t}return 1};",
-    "const act=(a,k)=>{const d=a.dataset;return d[k+'Run']?run(+d[k+'Run']):d[k]&&go(d[k],k+'Blank'in d,{t:d[k+'T'],r:d[k+'R'],g:d[k+'G']})};",
-    // Back is the only `javascript:` link.
-    // A press that moved, or that showed a screen while it lasted, is no click (`nc`): only the
-    // viewer's own click is dropped, never one the script makes (a delay's link).
-    "document.addEventListener('click',e=>{if(nc&&e.isTrusted){nc=0;e.preventDefault();return}const a=e.target.closest('a');if(!a||a.target)return;const d=a.dataset;if(d.run||d.downRun||d.upRun){e.preventDefault();press(d,e);return}",
-    "const back=a.href.startsWith('javascript:');if(back||a.matches('[href^=\"#s\"]')){e.preventDefault();go(back?'back':a.hash,0,a.dataset)}});",
-    // Only the pointer leaving puts a hover's variables back: a screen change ends the hover and
-    // keeps them, as the player does.
-    "const unhover=left=>{if(h){const a=h.a;if(h.v&&left)rs(h.v);if(h.s){h.s.classList.remove('hov');b.classList.remove('h')}h=null;inside=[];",
-    "return left&&act(a,'leave')}};",
-    // A hotspot counts only where it shows: inside the box its screen scrolls in, if it has one.
-    "const clip=(r,v)=>({left:Math.max(r.left,v.left),top:Math.max(r.top,v.top),right:Math.min(r.right,v.right),bottom:Math.min(r.bottom,v.bottom)});",
-    // The hotspots of screen `sh` (scrolling in box `v`) under a point, top-most first.
-    "const at=(x,y,sh=shown(),v=(sh.querySelector('.v')||sh).getBoundingClientRect())=>x==null?[]:[...sh.querySelectorAll('a:not([data-after])')]",
-    ".filter(a=>{const r=clip(a.getBoundingClientRect(),v);return x>=r.left&&x<r.right&&y>=r.top&&y<r.bottom}).reverse();",
-    // While pressing holds its screen wherever the pointer goes.
-    "let px,py;const track=(x,y)=>{if(end)return;px=x;py=y;if(h&&h.p)return;if(h&&!(x>=h.r.left&&x<h.r.right&&y>=h.r.top&&y<h.r.bottom)&&unhover(1))return;",
-    "const sh=shown(),v=(sh.querySelector('.v')||sh).getBoundingClientRect(),hits=at(x,y,sh,v);",
-    "const left=inside.filter(a=>!hits.includes(a)),entered=hits.filter(a=>!inside.includes(a));inside=hits;",
-    "for(const a of left)if(act(a,'leave'))return;for(const a of entered)if(act(a,'enter'))return;",
-    // A hover to a section shows the screen shown last in it; the screen it shows counts as shown.
-    // A hover that runs actions (`data-hover-run`) shows the screen of the first screen link it
-    // takes, and its variables go back when it ends. One that changes variables without showing
-    // a screen is a hover too (no `s`): they stay changed until the pointer leaves its place.
-    "const top=hits.find(a=>a.dataset.hover||a.dataset.hoverRun);let d=top&&!h&&entered.includes(top)&&top.dataset,sv=null;",
-    "if(d&&d.hoverRun){sv=snap();const o=run(+d.hoverRun,1);d=o?{hover:o.go,hoverG:o.g}:{}}",
-    "const to=d&&d.hover&&(d.hoverG&&last[d.hoverG]?'#'+last[d.hoverG]:d.hover);",
-    "const s=to&&to!=='#'+under().id&&document.querySelector(to);",
-    "if(s){h={a:top,r:clip(top.getBoundingClientRect(),v),s,v:sv};seen(s);s.classList.add('hov');b.classList.add('h');inside=[]}",
-    "else if(sv&&rd)h={a:top,r:clip(top.getBoundingClientRect(),v),s:null,v:sv};else if(sv)rs(sv)};",
-    "document.addEventListener('pointermove',e=>{if(e.pointerType!=='touch')track(e.clientX,e.clientY)});",
-    // Scrolling moves hotspots under a pointer that stays still.
-    "document.addEventListener('scroll',()=>{if(px!=null)track(px,py)},true);",
-    "document.documentElement.addEventListener('pointerleave',e=>{if(e.pointerType!=='touch')track()});",
-    // A press under way drags none of the hotspots of the screen it began on once that is gone.
-    "addEventListener('hashchange',()=>{if(pt)pt.d=[];const f=h&&h.s||cur;unhover();inside=[];",
-    "const n=history.state||{i:0},t=shown(),k=q?null:n.i>st.i?n.t:n.i<st.i?st.r:null;q=0;st=n;cur=t;seen(t);if(end)end();if(k!=null&&f&&t&&f!==t&&!R.matches)play(f,t,'t'+k);",
-    "if(location.hash!==on)arm()});",
-    // A press with the mouse's main button, a finger or a pen (`pt`: its pointer, where it went
-    // down, the on drag hotspots under it). Once it moves more than 6 px it is a drag: the first
-    // of those whose transition goes the drag's way (`data-drag-d`: mostly left, right, up or
-    // down; none: any way) follows its `data-drag` link, as the player's on drag does. The
-    // top-most while pressing hotspot under it shows its `data-press` screen as a hover screen
-    // (`p`), whatever the pointer does, until the press ends; then the screen it came from shows
-    // again with the variables as they were. While it shows, the page holds the pointer
-    // (`setPointerCapture`), so its release reaches the page even outside the window, and losing
-    // the pointer ends the press; only such a press is held, as the click after it is dropped
-    // anyway and other presses keep their click's target. A press also ends when the window loses
-    // the focus, or when the mouse comes back with its button already up.
-    // A finger on an on drag hotspot doesn't scroll the page the way a drag there goes (another
-    // way it still scrolls, and the press ends with it), and a link or image under the press
-    // isn't dragged out of it.
-    "let pt=null,nc=0;const way=(w,x,y)=>!w||(w==='l'?x<0&&-x>=Math.abs(y):w==='r'?x>0&&x>=Math.abs(y):w==='t'?y<0&&-y>=Math.abs(x):y>0&&y>=Math.abs(x));",
-    "document.addEventListener('pointerdown',e=>{if(e.button)return;if(pt){if(pt.id!==e.pointerId)return;lift(pt)}nc=0;const hs=end?[]:at(e.clientX,e.clientY);",
-    "pt={id:e.pointerId,x:e.clientX,y:e.clientY,d:hs.filter(a=>a.dataset.drag||a.dataset.dragRun)};const a=!h&&hs.find(a=>a.dataset.press||a.dataset.pressRun);if(!a)return;",
-    "let d=a.dataset,sv=null;if(d.pressRun){sv=snap();const o=run(+d.pressRun,1);d=o?{press:o.go,pressG:o.g}:{}}",
-    "const to=d.press&&(d.pressG&&last[d.pressG]?'#'+last[d.pressG]:d.press),s=to&&to!=='#'+under().id&&document.querySelector(to);",
-    "if(s){h={a,p:1,s,v:sv};seen(s);s.classList.add('hov');b.classList.add('h');inside=[]}else if(sv&&rd)h={a,p:1,s:null,v:sv};else if(sv)rs(sv);",
-    "if(h&&h.p)try{document.documentElement.setPointerCapture(e.pointerId)}catch(x){}});",
-    "document.addEventListener('pointermove',e=>{if(!pt||e.pointerId!==pt.id)return;if(e.pointerType==='mouse'&&!(e.buttons&1))return lift(e);if(pt.m)return;",
-    "const x=e.clientX-pt.x,y=e.clientY-pt.y;if(Math.hypot(x,y)<=6)return;pt.m=nc=1;const a=!end&&pt.d.find(a=>way(a.dataset.dragD,x,y));if(a)act(a,'drag')});",
-    "const lift=e=>{if(!pt||e.id!==pt.id&&e.pointerId!==pt.id)return;pt=null;if(h&&h.p){const v=h.v;unhover();if(v)rs(v);nc=1}if(nc)setTimeout(()=>nc=0,0)};",
-    "document.addEventListener('pointerup',lift);document.addEventListener('pointercancel',lift);addEventListener('blur',()=>{if(pt)lift(pt)});",
-    "document.documentElement.addEventListener('lostpointercapture',lift);",
-    "document.addEventListener('touchmove',e=>{const t=e.touches[0];if(!pt||!t)return;const x=t.clientX-pt.x,y=t.clientY-pt.y;",
-    "if(h&&h.p||pt.d.some(a=>way(a.dataset.dragD,x,y)))e.preventDefault()},{passive:false});",
-    "document.addEventListener('dragstart',e=>{if(pt)e.preventDefault()});document.addEventListener('contextmenu',e=>{if(h&&h.p)e.preventDefault()});",
-    "addEventListener('pagehide',stop);addEventListener('pageshow',e=>{if(e.persisted){q=0;arm()}});arm();",
-    "function play(f,t,c){f.classList.add('out');t.classList.add('in');b.classList.add(c,'from');",
-    "const a=t.getBoundingClientRect(),o=f.getBoundingClientRect();f.style.setProperty('--clip',`inset(${a.top-o.top}px ${o.right-a.right}px ${o.bottom-a.bottom}px ${a.left-o.left}px)`);",
-    "b.offsetWidth;b.classList.remove('from');",
-    "const s=parseFloat(getComputedStyle(t.querySelector('.m')).transitionDuration)||0,w=setTimeout(end=()=>{clearTimeout(w);end=null;f.style.removeProperty('--clip');f.classList.remove('out');t.classList.remove('in');b.classList.remove(c)},s*1000+50)}"
-);
+const NAV_SCRIPT: &str = include_str!("export_html/runtime/nav.js");
 
 /// Variables and conditionals (`run`), as the player runs them: a hotspot's `data-run` (a click),
 /// `data-down-run` and `data-up-run` (its mouse down and mouse up), `data-enter-run`,
@@ -177,57 +158,7 @@ const NAV_SCRIPT: &str = concat!(
 /// top-level frame (`f`), else in `M`, else in the mode its frame or page chose (`b`). Expressions
 /// (`v` a literal, `r` a variable, `mo` a collection's mode name, `im` a variable in a mode, `o` and
 /// `a` an operator and its arguments) evaluate as `proto.evaluate` does: undefined is no value.
-const VAR_SCRIPT: &str = concat!(
-    "const M={},md=(p,c)=>p.f[c]??M[c]??p.b[c];",
-    "const rv=(id,mo,n)=>{const v=V[id],c=v&&C[v.c];if(!c||c.d==null||n>32)return;const m=mo(v.c);",
-    "const e=v.v.find(x=>x[0]===m)||v.v.find(x=>x[0]===c.d)||v.v[0];if(!e||e[1]===null)return;",
-    "return typeof e[1]==='object'?rv(e[1].a,mo,n+1):e[1]};",
-    // Numbers as text as the presenter writes them: big ones in full, never with an exponent.
-    "const big=x=>{const[m,e]=String(Math.abs(x)).split('e+');if(!e)return''+x;const[i,f='']=m.split('.');return(x<0?'-':'')+i+f+'0'.repeat(e-f.length)};",
-    "const tx=x=>typeof x==='string'?x:typeof x==='boolean'?''+x:typeof x!=='number'?undefined:",
-    "Math.abs(x)>=9e18?big(x):''+Math.sign(x)*Math.round(Math.abs(x)*100)/100;",
-    // Text compares by code points, as `proto.evaluate` does (not by UTF-16 units).
-    "const cp=(x,y)=>{const a=[...x],b=[...y],n=Math.min(a.length,b.length);for(let i=0;i<n;i++){const d=a[i].codePointAt(0)-b[i].codePointAt(0);if(d)return d}return a.length-b.length};",
-    "const sm=(x,y)=>typeof x==='number'&&typeof y==='number'?Math.abs(x-y)<=1e-9*Math.max(Math.abs(x),Math.abs(y),1):x===y;",
-    "const ap=(o,a)=>{const N=a.every(x=>typeof x==='number'),B=a.every(x=>typeof x==='boolean');",
-    "const fold=f=>{if(!N||!a.length)return;let r=a[0];for(let i=1;i<a.length;i++){r=f(r,a[i]);if(r===undefined)return}return isFinite(r)?r:undefined};",
-    "switch(o){case'add':if(a.some(x=>typeof x==='string')){let s='',n=0;for(const x of a){const t=tx(x);if(t===undefined)return;",
-    "if(n<1e4){const c=Array.from(t).slice(0,1e4-n);s+=c.join('');n+=c.length}}return s}return fold((x,y)=>x+y);",
-    "case'subtract':return fold((x,y)=>x-y);case'multiply':return fold((x,y)=>x*y);case'divide':return fold((x,y)=>y!==0?x/y:undefined);",
-    "case'equals':case'notEqual':{if(a.length<2)return;const q=a.slice(1).every(x=>sm(a[0],x));return o==='equals'?q:!q}",
-    "case'less':case'lessOrEqual':case'greater':case'greaterOrEqual':{if(a.length!==2)return;const[x,y]=a;",
-    "if(!(typeof x==='number'&&typeof y==='number'||typeof x==='string'&&typeof y==='string'))return;const c=typeof x==='number'?(x<y?-1:x>y?1:0):cp(x,y);",
-    "return o==='less'?c<0:o==='lessOrEqual'?c<=0:o==='greater'?c>0:c>=0}",
-    "case'and':return B&&a.length?a.every(x=>x):undefined;case'or':return B&&a.length?a.some(x=>x):undefined;",
-    "case'not':return a.length===1&&typeof a[0]==='boolean'?!a[0]:undefined;",
-    "case'negate':return a.length!==1?undefined:typeof a[0]==='number'?-a[0]:typeof a[0]==='boolean'?!a[0]:undefined}};",
-    "const ev=(e,p,d)=>{if(!e||d>32)return;const mo=c=>md(p,c);if('v'in e)return e.v??undefined;if('r'in e)return rv(e.r,mo,0);",
-    "if('mo'in e){const c=C[e.mo];return c&&c.n.length?(c.n.find(x=>x[0]===mo(e.mo))||c.n[0])[1]:undefined}",
-    "if('im'in e){const v=V[e.im[0]],c=v&&C[v.c];if(!c||!c.n.some(x=>x[0]===e.im[1]))return;return rv(e.im[0],k=>k===v.c?e.im[1]:mo(k),0)}",
-    // As in `proto.evaluate`, one operation's text operands hold at most 1 MiB of UTF-8 together.
-    "const a=[];let n=0;for(const x of e.a||[]){const y=ev(x,p,d+1);if(y===undefined)return;",
-    "if(typeof y==='string'){for(const c of y){const u=c.codePointAt(0);n+=u<128?1:u<2048?2:u<65536?3:4}if(n>1048576)return}a.push(y)}return ap(e.o,a)};",
-    // A set variable's value fits its type: numbers and booleans become text for a string variable.
-    "const setv=(o,p)=>{const v=V[o.set];if(!v)return;let x='e'in o?ev(o.e,p,0):o.v;if(x==null)return;",
-    "if(v.k==='string')x=tx(x);if(typeof x!==v.k)return;for(const e of v.v)e[1]=x;return 1};",
-    // While hovering puts the variables back as they were when the pointer leaves (`snap`, `rs`).
-    "const snap=()=>JSON.stringify([V,M]),rs=s=>{const[a,m]=JSON.parse(s);Object.assign(V,a);for(const k in M)delete M[k];Object.assign(M,m)};",
-    // `run` returns the link that acted and leaves in `rd` whether the steps did anything, as the
-    // player's actions say. While hovering (`hv`), the first screen link is the screen to show.
-    "let rd=0;const run=(k,hv)=>{const p=P[k];let done=0;rd=0;if(!p)return 0;const x=ops=>{let did=0;for(const o of ops)",
-    "if('go'in o){if(!done&&(hv?o.go[0]==='#'&&(done=o):go(o.go,o.nt,o)&&(done=1)))did=1}",
-    "else if('set'in o){if(setv(o,p))did=1}else if(o.mode){M[o.mode[0]]=o.mode[1];did=1}",
-    "else if(o.if){const b=o.if.find(b=>b[0]===null||ev(b[0],p,0)===true);if(b&&x(b[1]))did=1}return did};rd=x(p.a);return done};",
-    // A press (`data-down-run`) runs on the pointer going down, a release (`data-up-run`) where
-    // the pointer comes up after a press in the page; a release that did something, or a press
-    // that left the screen, keeps the click that follows from running (`sk`). A click from the
-    // keyboard runs the press and the release first.
-    "let pd=0,sk=0;const pa=e=>{const a=e.target&&e.target.closest&&e.target.closest('a');return a&&a.dataset};",
-    "document.addEventListener('pointerdown',e=>{if(e.button)return;pd=1;sk=0;const d=pa(e);if(d&&d.downRun&&run(+d.downRun))sk=1});",
-    "document.addEventListener('pointerup',e=>{if(e.button||!pd)return;pd=0;const d=pa(e);if(d&&d.upRun){run(+d.upRun);if(rd)sk=1}});",
-    "const press=(d,e)=>{if(!e.detail){sk=0;if(d.downRun&&run(+d.downRun))sk=1;else if(d.upRun){run(+d.upRun);if(rd)sk=1}}",
-    "if(sk){sk=0;return}if(d.run)run(+d.run)};"
-);
+const VAR_SCRIPT: &str = include_str!("export_html/runtime/vars.js");
 
 /// What set variable and set variable mode can't change in the page.
 const BOUND: &str = "text, fills and other properties bound to variables (screens show their exported values)";
@@ -609,7 +540,7 @@ fn mode_sources(doc: &Document, node: NodeId) -> (BTreeMap<String, String>, BTre
 
 /// The HTML for every visible top-level frame of `page`, starting at its first flow (else its first
 /// frame), and what the export left out. Errors when the page has no visible frames.
-fn prototype_html(doc: &Document, page: NodeId) -> Result<(String, usize, Vec<String>)> {
+fn prototype_html(doc: &Document, page: NodeId, assets: &mut dyn Assets, cache: &mut ScreenCache) -> Result<(String, usize, Vec<String>)> {
     let cmd = "file.exportPrototypeHtml";
     let mut doc = doc.in_srgb().into_owned();
     // Instances play their main component's interactions, as in the player.
@@ -651,6 +582,8 @@ fn prototype_html(doc: &Document, page: NodeId) -> Result<(String, usize, Vec<St
     // Each transition the links play: the key that tells it apart, and its CSS rules.
     let mut motions: Vec<(String, String)> = Vec::new();
     let mut programs = Programs { groups: &groups, list: Vec::new(), vars: BTreeSet::new(), colls: BTreeSet::new() };
+    let mut kept: HashMap<(NodeId, u64), (Document, String)> = HashMap::new();
+    cache.drawn = 0;
     for (i, &(frame, mut area)) in frames.iter().enumerate() {
         if doc.subtree(frame).iter().any(|n| *n != frame && doc.node(*n).is_some_and(|n| n.overflow != Overflow::None)) {
             left_out.insert("scrolling inside screens (those frames show as they are)".into());
@@ -667,13 +600,12 @@ fn prototype_html(doc: &Document, page: NodeId) -> Result<(String, usize, Vec<St
             (n.width, n.height) = (cw, ch);
             area = doc.world_bounds(frame).unwrap_or(area);
         }
-        let setting = ExportSetting { format: ExportFormat::Png, include_bounding_box: true, ..Default::default() };
-        // Screens look as on the canvas: fills hidden from exports still show.
-        let (png, _) = encode_file(&doc, &[frame], &setting, (MAX_SIDE / area.width().max(area.height())).min(2.0))?;
+        let scale = (MAX_SIDE / area.width().max(area.height())).min(2.0);
+        let src = cache.picture(&mut kept, &doc, frame, scale, assets)?;
         let name = attr_escape(&doc.get(frame)?.name);
         let (w, h) = (area.width(), area.height());
         let (vw, vh) = scroll.map_or((w, h), |(view, _)| view);
-        let img = format!("<img alt=\"{name}\" src=\"data:image/png;base64,{}\"", base64::engine::general_purpose::STANDARD.encode(png));
+        let img = format!("<img alt=\"{name}\" src=\"{}\"", attr_escape(&src));
         let in_groups = match screen_groups[i].as_slice() {
             [] => String::new(),
             g => format!(" data-g=\"{}\"", g.iter().map(usize::to_string).collect::<Vec<_>>().join(" ")),
@@ -771,6 +703,8 @@ fn prototype_html(doc: &Document, page: NodeId) -> Result<(String, usize, Vec<St
         s.push_str("</section>");
         screens.push((i, s));
     }
+    // Screens no longer on the page are let go.
+    cache.screens = kept;
     // The start screen goes last: it shows until a screen before it is the URL's target.
     screens.sort_by_key(|(i, _)| *i == start);
     let body: String = screens.into_iter().map(|(_, s)| s).collect();
@@ -1190,7 +1124,7 @@ pub(super) fn export_prototype_html(s: &mut Session, p: &Value) -> Result<Value>
         Some(_) => return Err(bad("file.exportPrototypeHtml", "`page` is not a page")),
         None => s.page()?,
     };
-    let (html, frames, left_out) = prototype_html(doc, page)?;
+    let (html, frames, left_out) = prototype_html(doc, page, &mut Inline, &mut ScreenCache::default())?;
     let warnings: Vec<String> = left_out.iter().map(|w| format!("left out: {w}")).collect();
     match string(p, "path") {
         Some(path) => {

@@ -202,6 +202,9 @@ pub fn start() {
                         figcraft_ui_egui::view_only::embed(&mut fig, link.as_deref(), play, start);
                     } else if let Some((file, start)) = present {
                         let (name, read) = fetch_prototype(&file);
+                        // The portal's address ends in `file`: its page title names the page and file.
+                        let title = web_sys::window().and_then(|w| w.document()).map(|d| d.title()).filter(|t| !t.trim().is_empty());
+                        let name = if portal_prototype.is_some() { title.unwrap_or(name) } else { name };
                         figcraft_ui_egui::view_only::open(&mut fig, &name, read, start);
                         if portal_prototype.is_some() {
                             crate::portal::prototype_view(&mut fig.ui.present_view, page_meta("bidtech-present-view").as_deref());

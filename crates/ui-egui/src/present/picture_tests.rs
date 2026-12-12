@@ -4,7 +4,7 @@
 use figcraft_doc::NodeId;
 use serde_json::json;
 
-use super::actions::same_picture;
+use figcraft_render::same_picture;
 
 fn node(v: &serde_json::Value) -> NodeId {
     NodeId(v["id"].as_u64().unwrap())

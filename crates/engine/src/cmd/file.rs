@@ -16,7 +16,7 @@ use crate::{DocState, EngineError, Result, Session, bad, spec};
 
 mod app_layout;
 mod export;
-mod export_html;
+pub mod export_html;
 pub(crate) mod import_ids;
 mod load;
 mod open;
