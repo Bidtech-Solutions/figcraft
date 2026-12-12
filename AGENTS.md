@@ -61,6 +61,8 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119
 37. You SHOULD answer review requests within 3 days. You SHOULD merge `main` into your PR only when a reviewer or maintainer asks, so a push doesn't needlessly rerun CI and reset reviews; a conflict alone is not a reason.
 
 ## This repository
+Bidtech fork: any agent continuing work here reads `docs/bidtech/AGENT-HANDOFF.md` first (operator decisions that override rules above, the phase loop, proven commands).
+
 <!-- craft-agents:end -->
 
 FigCraft is an open-source, pure-Rust (egui) design app (Figma-class): interface design, auto layout, components and variants, styles and variables, prototyping and inspection. It runs natively on macOS, Windows, Linux and FreeBSD, and in the browser via WASM.

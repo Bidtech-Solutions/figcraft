@@ -184,6 +184,9 @@ pub fn pending_opens(app: &mut FigApp, ctx: &egui::Context) {
         return;
     }
     app.ui.pending_open_frames = app.ui.pending_open_frames.saturating_add(1);
+    if crate::view_only::presenting_on_its_way(app) {
+        return;
+    }
     let title = match app.ui.pending_opens.first().map(|p| p.command) {
         Some("file.import" | "image.replace" | "motion.audio") => {
             let name = app

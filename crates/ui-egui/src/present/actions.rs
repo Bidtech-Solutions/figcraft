@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use figcraft_doc::Node;
 
+use super::layers::Part;
 use super::{
     Action, Document, Easing, FrameTex, NodeId, NodeKind, OverlayAnchor, OverlayPosition, OverlayState, Presenter, Rect, ScrollAnim, Temp,
     Transition, Trigger, Waiting,
@@ -388,12 +389,29 @@ impl Presenter {
         moving: bool,
         now: f64,
     ) -> Option<FrameTex> {
+        self.detail_texture_at(ctx, doc, id, px, whole, visible, moving, now, self.rev)
+    }
+
+    /// [`Self::detail_texture`] of `doc` as of revision `rev` (a scrolling frame's content keeps
+    /// its revision while it scrolls: see [`super::layers`]).
+    pub(super) fn detail_texture_at(
+        &mut self,
+        ctx: &egui::Context,
+        doc: &Document,
+        id: NodeId,
+        px: f64,
+        whole: figcraft_geom::Rect,
+        visible: figcraft_geom::Rect,
+        moving: bool,
+        now: f64,
+        rev: u64,
+    ) -> Option<FrameTex> {
         // Converted back from the screen, the view can stand a rounding error outside the frame,
         // which a detail (always inside the frame) never covers: a still view would then render a
         // new detail every frame.
         let visible = visible.intersect(whole);
         let (live, clock) = self.frame_clock(ctx, doc, id, now);
-        let key = (self.rev, px.to_bits(), clock.map_or(0, |c| c.0));
+        let key = (rev, px.to_bits(), clock.map_or(0, |c| c.0));
         let covers = |b: &figcraft_geom::Rect| b.x0 <= visible.x0 && b.y0 <= visible.y0 && b.x1 >= visible.x1 && b.y1 >= visible.y1;
         self.take_detail(ctx);
         // Text laid out before a font loaded is stale: a detail asked then is asked again. Read
@@ -452,6 +470,12 @@ impl Presenter {
     }
 
     pub(super) fn texture(&mut self, ctx: &egui::Context, doc: &Document, id: NodeId, px_scale: f64, now: f64) -> Option<FrameTex> {
+        self.texture_part(ctx, doc, id, Part::Whole, px_scale, now)
+    }
+
+    /// The texture of `part` of frame `id` as `doc` draws it (see [`Part`]): kept while the frame
+    /// draws the same.
+    pub(super) fn texture_part(&mut self, ctx: &egui::Context, doc: &Document, id: NodeId, part: Part, px_scale: f64, now: f64) -> Option<FrameTex> {
         self.texture_tick += 1;
         let tick = self.texture_tick;
         let (live, clock) = self.frame_clock(ctx, doc, id, now);
@@ -459,7 +483,7 @@ impl Presenter {
         // Text drawn with fonts since added lays out differently. Read before the render, so a font
         // that loads during it makes the texture stale rather than passing as current.
         let fonts = figcraft_text::layout_generation();
-        if let Some(cached) = self.textures.get_mut(&id)
+        if let Some(cached) = self.textures.get_mut(&(id, part))
             && cached.key.1 == key.1
             && cached.key.2 == key.2
             && cached.fonts == fonts
@@ -478,18 +502,17 @@ impl Presenter {
         self.uploaded.push((Some(id), img.clone()));
         let tex = ctx.load_texture(format!("present-{}", id.0), img, egui::TextureOptions::LINEAR);
         let ft = FrameTex { key, tex, bounds, doc: Some(Arc::new(doc.clone())), fonts, used: tick };
-        self.textures.insert(id, ft.clone());
-        self.evict_textures(id);
+        self.textures.insert((id, part), ft.clone());
+        self.evict_textures((id, part));
         Some(ft)
     }
 
     /// Keeps at most [`MAX_TEXTURES`] whole-frame textures, the least recently drawn let go first.
     /// Each keeps the document it was drawn from, so an unbounded set would hold a copy per frame
     /// presented; a frame let go is only drawn again, which costs time.
-    fn evict_textures(&mut self, keep: NodeId) {
+    fn evict_textures(&mut self, keep: (NodeId, Part)) {
         while self.textures.len() > MAX_TEXTURES {
-            let Some(old) =
-                self.textures.iter().filter(|(id, _)| **id != keep && **id != self.current).min_by_key(|(_, t)| t.used).map(|(id, _)| *id)
+            let Some(old) = self.textures.iter().filter(|(k, _)| **k != keep && k.0 != self.current).min_by_key(|(_, t)| t.used).map(|(k, _)| *k)
             else {
                 break;
             };

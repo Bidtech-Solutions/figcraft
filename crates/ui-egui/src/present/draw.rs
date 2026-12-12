@@ -1,8 +1,10 @@
 use super::actions::texture_scale;
+use super::layers::Drawn;
 use super::layout::{Layout, Place, hotspots};
 use super::transition::{smart_interpolate, transition_frames};
 use super::{
-    ACCENT, Color32, CornerRadius, FLASH_SECS, NodeId, OverlayState, Pos2, Presenter, Rect, Stroke, StrokeKind, Transition, Vec2, pos2, vec2,
+    ACCENT, Color32, CornerRadius, FLASH_SECS, FrameTex, NodeId, OverlayState, Pos2, Presenter, Rect, Stroke, StrokeKind, Transition, Vec2, pos2,
+    vec2,
 };
 
 pub(super) fn draw(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Context, l: &Layout, now: f64) {
@@ -17,7 +19,11 @@ pub(super) fn draw(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Conte
     // on is only rendered once it is shown: rendered up front, it would hold up the transition's
     // first frames.
     let smart = p.anim.as_ref().is_some_and(|a| matches!(a.transition, Transition::SmartAnimate) && (now - a.start) / a.dur.max(1e-3) < 1.0);
-    let to_tex = if smart { None } else { p.texture(ctx, &l.disp, p.current, px, now) };
+    // A frame scrolling inside its screen draws from layers that stay while it scrolls.
+    let layered = if smart { None } else { p.layer_pieces(ctx, px, now) };
+    p.drawn_layers = layered.clone();
+    let to_tex = if smart || layered.is_some() { None } else { p.texture(ctx, &l.disp, p.current, px, now) };
+    let to_pic = to_tex.as_ref().map(Pic::Tex).or(layered.as_ref().map(Pic::Layers));
     // Transition progress.
     let mut drawn = false;
     if let Some(a) = &p.anim {
@@ -28,32 +34,31 @@ pub(super) fn draw(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Conte
             ctx.request_repaint();
             let e = a.easing.eval(raw);
             let from_place = a.from_doc.world_bounds(a.from_frame).map(|fb| Place::centered(fb, l.screen.center(), l.scale));
+            let from_pic = a.from_tex.as_ref().map(Pic::Tex).or(a.from_layers.as_ref().map(Pic::Layers));
             if matches!(a.transition, Transition::SmartAnimate) {
                 drawn = smart_frame(p, painter, ctx, l, e, now);
-            } else if let (Some(ft), Some(to), Some(fp)) = (&a.from_tex, &to_tex, from_place) {
+            } else if let (Some(from), Some(to), Some(fp)) = (from_pic, to_pic, from_place) {
                 let f = transition_frames(a.transition, e as f32);
-                let from_rect = fp.rect(ft.bounds);
+                let from_rect = from.rect(&fp);
                 let from_frame_rect = a.from_doc.world_bounds(a.from_frame).map(|b| fp.rect(b)).unwrap_or(from_rect);
-                let to_rect = l.place.rect(to.bounds);
+                let to_rect = to.rect(&l.place);
                 let off = |r: Rect, o: (f32, f32)| vec2(r.width() * o.0, r.height() * o.1);
                 // Without a device a dissolve shows both frames whole; on one, the screen clips.
                 let dissolve_both = l.device.is_none() && matches!(a.transition, Transition::Dissolve);
                 let clip = painter.with_clip_rect(if dissolve_both { l.screen.union(from_frame_rect) } else { l.screen });
-                let from_rect = from_rect.translate(off(from_frame_rect, f.from_off));
-                let to_rect = to_rect.translate(off(l.screen, f.to_off));
+                let from_shift = off(from_frame_rect, f.from_off);
+                let to_shift = off(l.screen, f.to_off);
                 let tint = Color32::WHITE.gamma_multiply(f.to_alpha);
-                let visible = clip.clip_rect().intersect(to_rect);
-                if tint.a() > 0 && visible.is_positive() && !(f.from_on_top && from_rect.contains_rect(visible)) {
+                let visible = clip.clip_rect().intersect(to_rect.translate(to_shift));
+                if tint.a() > 0 && visible.is_positive() && !(f.from_on_top && from_rect.translate(from_shift).contains_rect(visible)) {
                     p.visible_frame = Some(p.current);
                 }
                 let draw_from = |p: &egui::Painter| {
                     if f.from_alpha > 0.0 {
-                        p.image(ft.tex.id(), from_rect, uv, Color32::WHITE.gamma_multiply(f.from_alpha));
+                        from.draw(p, &fp, from_shift, Color32::WHITE.gamma_multiply(f.from_alpha));
                     }
                 };
-                let draw_to = |p: &egui::Painter| {
-                    p.image(to.tex.id(), to_rect, uv, tint);
-                };
+                let draw_to = |p: &egui::Painter| to.draw(p, &l.place, to_shift, tint);
                 if f.from_on_top {
                     draw_to(&clip);
                     draw_from(&clip);
@@ -64,6 +69,10 @@ pub(super) fn draw(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Conte
                 drawn = true;
             }
         }
+    }
+    if !drawn && let Some(layers) = &layered {
+        draw_layers(p, painter, ctx, l, layers, now);
+        drawn = true;
     }
     // A Smart Animate that couldn't render its frame shows the screen it lands on.
     let to_tex = if !drawn && smart { p.texture(ctx, &l.disp, p.current, px, now) } else { to_tex };
@@ -147,6 +156,82 @@ pub(super) fn draw(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Conte
             painter.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.5, ACCENT.gamma_multiply(a)), StrokeKind::Outside);
         }
         ctx.request_repaint();
+    }
+}
+
+/// What a screen draws from: one texture of it, or its layers (see [`super::layers`]).
+#[derive(Clone, Copy)]
+enum Pic<'a> {
+    Tex(&'a FrameTex),
+    Layers(&'a Drawn),
+}
+
+impl Pic<'_> {
+    /// The screen area it covers, placed by `place`.
+    fn rect(&self, place: &Place) -> Rect {
+        match self {
+            Pic::Tex(t) => place.rect(t.bounds),
+            Pic::Layers(d) => place.rect(d.screen),
+        }
+    }
+
+    /// Draw it placed by `place`, moved by `shift`, tinted.
+    fn draw(&self, painter: &egui::Painter, place: &Place, shift: Vec2, tint: Color32) {
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        match self {
+            Pic::Tex(t) => {
+                painter.image(t.tex.id(), place.rect(t.bounds).translate(shift), uv, tint);
+            }
+            Pic::Layers(d) => {
+                let clip = painter.with_clip_rect(painter.clip_rect().intersect(place.rect(d.screen).translate(shift)));
+                for (t, (dx, dy)) in &d.pieces {
+                    let r = place.rect(t.bounds).translate(shift + vec2((dx * place.scale) as f32, (dy * place.scale) as f32));
+                    clip.image(t.tex.id(), r, uv, tint);
+                }
+            }
+        }
+    }
+}
+
+/// The presented frame drawn from its layers, at rest: each on whole device pixels. A content
+/// texture capped below the device's resolution gets the sharp detail of the part in view, as a
+/// whole frame does.
+fn draw_layers(p: &mut Presenter, painter: &egui::Painter, ctx: &egui::Context, l: &Layout, d: &Drawn, now: f64) {
+    let ppp = f64::from(ctx.pixels_per_point());
+    let px = l.scale * ppp;
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let screen = l.clip.intersect(l.place.rect(d.screen));
+    if !screen.is_positive() {
+        return;
+    }
+    p.visible_frame = Some(p.current);
+    let on_screen = painter.with_clip_rect(screen);
+    let moving = p.fling.is_some() || p.drag_scroll.is_some() || p.wheel.is_some() || p.scroll_anim.is_some();
+    for (i, (t, (dx, dy))) in d.pieces.iter().enumerate() {
+        let r = l.place.rect(t.bounds).translate(vec2((dx * l.scale) as f32, (dy * l.scale) as f32));
+        let r = sized(r.translate(to_pixel(r.min, ppp)), &t.tex, ppp);
+        // The content (the second piece after the frame's own paint, or the first without it) may
+        // be capped: the part in view then comes from a detail at the device's resolution.
+        let content = p.layers.as_ref().filter(|ly| ly.frame == d.frame && t.bounds == ly.content.world_bounds(ly.frame).unwrap_or(t.bounds));
+        let detail = match content.map(|ly| (ly.content.clone(), ly.base_rev)) {
+            Some((doc, rev)) if i <= 1 => {
+                let (a, b) = (l.place.page(screen.min), l.place.page(screen.max));
+                let visible = figcraft_geom::Rect::new(a.x - dx, a.y - dy, b.x - dx, b.y - dy);
+                p.detail_texture_at(ctx, &doc, d.frame, px, t.bounds, visible, moving, now, rev)
+            }
+            _ => None,
+        };
+        let Some(dt) = detail else {
+            on_screen.image(t.tex.id(), r, uv, Color32::WHITE);
+            continue;
+        };
+        let shift = r.min - l.place.rect(t.bounds).translate(vec2((dx * l.scale) as f32, (dy * l.scale) as f32)).min;
+        let dr = l.place.rect(dt.bounds).translate(vec2((dx * l.scale) as f32, (dy * l.scale) as f32) + shift);
+        let dr = sized(dr, &dt.tex, ppp);
+        for part in base_parts(screen, Some(screen.intersect(dr))) {
+            painter.with_clip_rect(part).image(t.tex.id(), r, uv, Color32::WHITE);
+        }
+        on_screen.image(dt.tex.id(), dr, uv, Color32::WHITE);
     }
 }
 

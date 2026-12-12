@@ -48,6 +48,9 @@ impl Presenter {
                 if self.scroll.get(&f) != Some(&v) {
                     self.scroll.insert(f, v);
                     self.rev += 1;
+                    if f == self.current {
+                        self.scroll_revs += 1;
+                    }
                 }
             }
             Scroller::View => self.pan = Some(v),
@@ -122,6 +125,7 @@ impl Presenter {
         self.scroll_anim = None;
         self.stop_scrolling();
         self.rev += 1;
+        self.scroll_revs += 1;
     }
 }
 
@@ -292,11 +296,17 @@ pub fn fit_viewport(doc: &mut Document, frame: NodeId, (w, h): (f64, f64)) {
     }
 }
 
+/// The offset a sticky layer whose edge is at `pos` gets when its frame scrolls `s`: it scrolls
+/// until it reaches the frame's edge, then stays there.
+pub(super) fn sticky_offset(pos: f64, s: f64) -> f64 {
+    if pos >= 0.0 && pos - s < 0.0 { -pos } else { -s }
+}
+
 /// Shift scrolling frames' children by their scroll offsets. Fixed children stay put; sticky
 /// children scroll until they reach the frame's top/left edge, then stay there.
 pub fn apply_scroll(doc: &Document, scroll: &HashMap<NodeId, (f64, f64)>) -> Document {
     let mut out = doc.clone();
-    let sticky = |pos: f64, s: f64| if pos >= 0.0 && pos - s < 0.0 { -pos } else { -s };
+    let sticky = sticky_offset;
     for (&frame, &(sx, sy)) in scroll {
         if !sx.is_finite() || !sy.is_finite() || (sx == 0.0 && sy == 0.0) {
             continue;

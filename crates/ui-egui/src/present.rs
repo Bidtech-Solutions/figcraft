@@ -46,6 +46,7 @@ mod detail;
 mod device;
 mod draw;
 mod input;
+mod layers;
 mod layout;
 mod media;
 mod navigate;
@@ -163,6 +164,8 @@ struct Anim {
     from_doc: Document,
     from_frame: NodeId,
     from_tex: Option<FrameTex>,
+    /// The frame left drew in layers (it was scrolling inside its screen): drawn from them.
+    from_layers: Option<layers::Drawn>,
     transition: Transition,
     start: f64,
     dur: f64,
@@ -354,7 +357,14 @@ pub struct Presenter {
     #[cfg(test)]
     uploaded: Vec<(Option<NodeId>, egui::ColorImage)>,
     temp: Option<Temp>,
-    textures: HashMap<NodeId, FrameTex>,
+    textures: HashMap<(NodeId, layers::Part), FrameTex>,
+    /// How many of `rev`'s steps were the presented frame scrolling: its layers stay while only
+    /// that changes ([`layers::ScrollLayers`]).
+    scroll_revs: u64,
+    /// The presented frame's layers while it scrolls inside its screen.
+    layers: Option<layers::ScrollLayers>,
+    /// What the last frame drew in layers, for a transition leaving it.
+    drawn_layers: Option<layers::Drawn>,
     /// Counts the whole-frame textures drawn or kept, for the least recently used to be let go.
     texture_tick: u64,
     /// The part of the presented frame in view, drawn at device scale over the (capped) whole-frame
@@ -536,6 +546,9 @@ impl Presenter {
             uploaded: Vec::new(),
             temp: None,
             textures: HashMap::new(),
+            scroll_revs: 0,
+            layers: None,
+            drawn_layers: None,
             texture_tick: 0,
             detail: None,
             detail_asked: None,

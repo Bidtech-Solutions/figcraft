@@ -16,7 +16,7 @@ use serde_json::json;
 
 use crate::i18n::{tr, trf};
 use crate::pending_open::PendingOpen;
-use crate::theme::{Tokens, regular};
+use crate::theme::{Tokens, regular, semibold};
 use crate::{FigApp, ReadFuture};
 
 /// The view-only window's state (the window only presents while `FigApp::ui.view_only` is set).
@@ -154,11 +154,29 @@ pub fn show(app: &mut FigApp, ui: &mut Ui) {
         .view_only
         .as_ref()
         .and_then(|v| v.note.clone().or_else(|| v.embed.as_ref().filter(|_| !v.presented).map(|_| tr("Opening the file…").to_string())));
+    // A page that only presents a file shows the file's name while it arrives, not the editor's
+    // card for opening files.
+    let loading = app.ui.view_only.as_ref().filter(|v| v.note.is_none() && v.embed.is_none() && !v.presented).map(|v| v.name.clone());
     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
         if let Some(note) = note {
             ui.centered_and_justified(|ui| ui.label(egui::RichText::new(note).font(regular(14.0)).color(t.text_secondary)));
+        } else if let Some(name) = loading {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() / 2.0 - 40.0).max(0.0));
+                ui.add(egui::Spinner::new().size(24.0));
+                ui.add_space(12.0);
+                ui.label(egui::RichText::new(name).font(semibold(15.0)).color(t.text));
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(tr("Loading the prototype…")).font(regular(13.0)).color(t.text_secondary));
+            });
         }
     });
+}
+
+/// Whether the window only presents a file that is still on its way (its own loading screen shows,
+/// so the editor's card for opening files doesn't).
+pub(crate) fn presenting_on_its_way(app: &FigApp) -> bool {
+    app.ui.view_only.as_ref().is_some_and(|v| v.embed.is_none() && !v.presented)
 }
 
 /// Once the file is open: start the presenter (once; an embed's canvas: show it), or note why it

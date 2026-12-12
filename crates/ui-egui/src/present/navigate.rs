@@ -1,3 +1,4 @@
+use super::layers::Part;
 use super::scroll::{apply_scroll, clamp_scroll, fit_viewport, page_settings, raise_fixed, viewport};
 use super::{
     Action, Anim, Arc, Document, Easing, HashMap, HashSet, NodeId, Presenter, Scroller, Snapshot, Transition, Trigger, Value, VecDeque, Visit, json,
@@ -188,11 +189,12 @@ impl Presenter {
     /// Start a transition from the state as it is now; call before changing the state.
     pub(super) fn begin(&mut self, transition: Transition, dur: f64, easing: Easing, now: f64) {
         let Some(from_doc) = self.display() else { return };
-        let from_tex = self.textures.get(&self.current).cloned();
+        let from_layers = self.drawn_layers.clone().filter(|d| d.frame == self.current);
+        let from_tex = if from_layers.is_some() { None } else { self.textures.get(&(self.current, Part::Whole)).cloned() };
         self.anim = if matches!(transition, Transition::Instant) || dur <= 0.0 {
             None
         } else {
-            Some(Anim { from_doc, from_frame: self.current, from_tex, transition, start: now, dur, easing, follow: None, shown: false })
+            Some(Anim { from_doc, from_frame: self.current, from_tex, from_layers, transition, start: now, dur, easing, follow: None, shown: false })
         };
     }
 

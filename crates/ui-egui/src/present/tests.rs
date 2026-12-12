@@ -1023,6 +1023,55 @@ fn without_a_device_fixed_and_sticky_layers_keep_to_the_window_to_the_end_of_the
     assert!((on_screen(sticky).min.y - area.min.y).abs() < 1.0, "the sticky bar holds at the window's top: {:?}", on_screen(sticky));
 }
 
+/// A dashboard taller than the window with a pinned header scrolls by moving its layers' textures:
+/// drawing the whole frame again at each wheel step made it crawl in the browser (a few frames a
+/// second), so a scroll step uploads nothing, the content moves and the header stays.
+#[test]
+fn a_frame_with_fixed_layers_scrolls_without_drawing_itself_again() {
+    let mut session = figcraft_engine::Session::new();
+    let frame = id(&session
+        .execute("node.create", &json!({"type": "frame", "width": 1440, "height": 1200, "props": {"overflow": "vertical", "fill": "#FFFFFF"}}))
+        .unwrap());
+    let mut layer = |y: f64, height: f64, position: &str| {
+        let r = id(&session
+            .execute("node.create", &json!({"type": "rectangle", "parent": frame, "x": 0, "y": y, "width": 1440, "height": height}))
+            .unwrap());
+        session.execute("node.set", &json!({"id": r, "props": {"scrollPosition": position}})).unwrap();
+    };
+    layer(100.0, 4000.0, "scrolls");
+    layer(0.0, 80.0, "fixed");
+    let mut ui = Ui::new(session);
+    ui.run("proto.present", json!({"start": frame}));
+    ui.app.ui.present.as_mut().unwrap().view.scale = PresentScale::FitWidth;
+    ui.frames(3, Vec::new);
+    let tallest = |m: &[PresentMesh]| m.iter().max_by(|a, b| a.rect.height().total_cmp(&b.rect.height())).map(|m| m.rect).unwrap();
+    let before = present_meshes(&mut ui, 1.0);
+    ui.app.ui.present.as_mut().unwrap().uploaded.clear();
+    let steps = 12;
+    ui.frames(steps, || {
+        vec![
+            egui::Event::PointerMoved(pos2(720.0, 500.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                source: egui::MouseWheelSource::Unknown,
+                delta: vec2(0.0, -60.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Default::default(),
+            },
+        ]
+    });
+    let p = ui.app.ui.present.as_mut().unwrap();
+    assert!(p.scroll.get(&p.current).is_some_and(|s| s.1 > 100.0), "the wheel scrolled the frame: {:?}", p.scroll);
+    let uploads = p.uploaded.iter().filter(|(id, _)| *id == Some(p.current)).count();
+    assert!(uploads < steps / 2, "scrolling draws the frame again only now and then, not at each step: {uploads} uploads");
+    let after = present_meshes(&mut ui, 1.0);
+    assert!(tallest(&after).min.y < tallest(&before).min.y - 100.0, "the content moved up: {:?} then {:?}", tallest(&before), tallest(&after));
+    // The fixed layers draw last, over the content, where they were.
+    let (pinned_before, pinned_after) = (before.last().unwrap().rect, after.last().unwrap().rect);
+    assert!(pinned_after.height() < tallest(&after).height(), "the header is drawn on its own, above the content");
+    assert!((pinned_after.min - pinned_before.min).length() < 1.0, "the header stays put: {pinned_before:?} then {pinned_after:?}");
+}
+
 #[test]
 fn the_presenter_keeps_a_bounded_number_of_frame_textures() {
     let mut d = Document::new("t");
@@ -1035,9 +1084,9 @@ fn the_presenter_keeps_a_bounded_number_of_frame_textures() {
         p.texture(&ctx, &d, *id, 1.0, 0.0).expect("a frame is drawn");
     }
     assert_eq!(p.textures.len(), super::actions::MAX_TEXTURES, "the textures held are capped");
-    assert!(p.textures.contains_key(frames.last().unwrap()), "the frame drawn last is kept");
-    assert!(p.textures.contains_key(&p.current), "the frame presented is kept, though it was drawn first");
-    assert!(!p.textures.contains_key(&frames[1]), "the least recently drawn other frame is let go");
+    assert!(p.textures.contains_key(&(*frames.last().unwrap(), super::layers::Part::Whole)), "the frame drawn last is kept");
+    assert!(p.textures.contains_key(&(p.current, super::layers::Part::Whole)), "the frame presented is kept, though it was drawn first");
+    assert!(!p.textures.contains_key(&(frames[1], super::layers::Part::Whole)), "the least recently drawn other frame is let go");
 }
 
 #[test]
