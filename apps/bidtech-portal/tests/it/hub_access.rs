@@ -181,7 +181,7 @@ fn the_portal_manages_files_only_from_this_machine() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = figcraft_server::config::Config { data: dir.path().to_path_buf(), ..Default::default() };
     let store = figcraft_server::store::Store::open(dir.path(), cfg.store()).unwrap();
-    let mut backend = PortalBackend::new(store, f.db.clone(), "k".into());
+    let mut backend = PortalBackend::new(store, f.db.clone(), "k".into(), Default::default());
     let elsewhere: IpAddr = "10.1.2.3".parse().unwrap();
     let here: IpAddr = "127.0.0.1".parse().unwrap();
     assert!(matches!(backend.admin(elsewhere, Admin::Files, &|_| None).reply, AdminReply::Failed { .. }));

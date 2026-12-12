@@ -43,7 +43,8 @@ impl View {
         }
     }
 
-    fn key(&self) -> String {
+    /// How the builder and the caches name it.
+    pub fn key(&self) -> String {
         match self {
             View::Device(Some(d)) => format!("device:{d}"),
             v => v.id().to_string(),

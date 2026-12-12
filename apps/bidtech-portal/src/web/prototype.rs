@@ -1,6 +1,8 @@
-//! A page's prototype link: `/<code>/<file>/<page>` is the editor's page made to present only
-//! that prototype, full-window ([`crate::prototype`]), and `/p/<code>/file` the copy of the file
-//! it presents. Neither asks anyone to sign in: the link is for showing the product to anyone.
+//! A page's prototype link: `/<code>/<file>/<page>` is its page built as HTML when there is one
+//! that plays it ([`crate::proto_html`]), else the editor's page made to present only that
+//! prototype, full-window ([`crate::prototype`]); `/p/<code>/file` is the copy of the file the
+//! editor presents and `/p/<code>/a/<name>` the HTML page's pictures. None asks anyone to sign in:
+//! the link is for showing the product to anyone.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use figcraft_engine::doc::NodeId;
 use serde::Deserialize;
 
-use super::{Problem, Shared, blocking, internal};
+use super::{App, Problem, Shared, blocking, internal};
 use crate::db::ProtoLink;
 use crate::i18n::Lang;
 use crate::prototype::{self, View};
@@ -48,7 +50,7 @@ fn gone(lang: Lang) -> Problem {
 }
 
 /// The link `code` names, when its file is still there; with the file's name.
-fn find(app: &Shared, code: &str) -> Result<Option<(ProtoLink, String)>, String> {
+fn find(app: &App, code: &str) -> Result<Option<(ProtoLink, String)>, String> {
     let Some(link) = app.db.proto_link(code)? else { return Ok(None) };
     if app.db.file_trashed(&link.file)? {
         return Ok(None);
@@ -67,15 +69,36 @@ pub async fn page(
 ) -> Result<Response, Problem> {
     let a = app.clone();
     let c = code.clone();
+    let view = q.view();
+    let v = view.clone();
     let found = blocking(move || -> Result<_, String> {
         let Some((link, name)) = find(&a, &c)? else { return Ok(None) };
+        // The page built as HTML, when it plays this prototype; else the builder makes it now.
+        let built = if crate::proto_html::VIEWS.contains(&v) { a.db.proto_build(&link.code, &v.key())? } else { None };
+        if built.is_none() {
+            a.hub.feed().want(&link.file);
+        }
+        let html = built.filter(crate::proto_html::served).map(|b| b.html);
         let fonts: Vec<String> = a.db.fonts()?.iter().map(|f| format!("/fonts/{}?p={}", f.id, link.code)).collect();
-        Ok(Some((link, name, fonts.join(" "))))
+        Ok(Some((link, name, fonts.join(" "), html)))
     })
     .await?
     .map_err(internal)?;
-    let Some((link, name, fonts)) = found else { return Err(gone(lang)) };
-    let view = q.view();
+    let Some((link, name, fonts, built)) = found else { return Err(gone(lang)) };
+    if let Some(html) = built {
+        let mut r = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();
+        let h = r.headers_mut();
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+        // The page's own script and style, its pictures from here; links leave it as links do.
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+            ),
+        );
+        return Ok(r);
+    }
     let file = match &view {
         View::Device(Some(d)) => format!("/p/{code}/file?view=device&device={}", super::encode(d)),
         v => format!("/p/{code}/file?view={}", v.id()),
@@ -97,7 +120,7 @@ pub async fn page(
 
 /// Who the portal joins the file as to make the prototype: whoever made the link while they may
 /// still edit it, else the file's maker while they may.
-fn maker(app: &Shared, link: &ProtoLink) -> Result<Option<i64>, String> {
+pub(crate) fn maker(app: &App, link: &ProtoLink) -> Result<Option<i64>, String> {
     let file = app.db.file(&link.file)?;
     for who in [link.created_by, file.and_then(|f| f.created_by)].into_iter().flatten() {
         if app.db.file_role(who, &link.file)?.is_some_and(Role::can_edit) {
@@ -144,4 +167,34 @@ pub async fn file(State(app): State<Shared>, lang: Lang, Path(code): Path<String
         Made::Gone => Err(gone(lang)),
         Made::Busy => Err(Problem::new(StatusCode::SERVICE_UNAVAILABLE, lang.t("The server is busy: try again in a minute."))),
     }
+}
+
+/// `GET /p/{code}/a/{name}`: a picture of the link's HTML page. Named by its content, so it never
+/// changes: browsers keep it.
+pub async fn asset(State(app): State<Shared>, lang: Lang, Path((code, name)): Path<(String, String)>) -> Result<Response, Problem> {
+    if !crate::proto_html::asset_name(&name) {
+        return Err(gone(lang));
+    }
+    let a = app.clone();
+    let n = name.clone();
+    let bytes = blocking(move || -> Result<Option<Vec<u8>>, String> {
+        if find(&a, &code)?.is_none() {
+            return Ok(None);
+        }
+        a.blobs.get(&format!("protos/{code}/{n}"))
+    })
+    .await?
+    .map_err(internal)?;
+    let Some(bytes) = bytes else { return Err(gone(lang)) };
+    let kind = match name.rsplit('.').next() {
+        Some("jpg") => "image/jpeg",
+        Some("mp4") => "video/mp4",
+        _ => "image/png",
+    };
+    let mut r = bytes.into_response();
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
+    Ok(r)
 }

@@ -119,6 +119,8 @@ impl Worker {
         }
         let db = &self.app.db;
         let link = db.ensure_proto_link(&file, page.0, &page_name, self.user).map_err(db_err)?;
+        // Its HTML page is built from now on, ready by the time the link is opened.
+        self.app.hub.feed().want(&file);
         let file_name = db.file(&file).map_err(db_err)?.map(|f| f.name).unwrap_or_default();
         Ok(json!({
             "link": crate::web::prototype::address(&self.app.cfg.public_url, &link, &file_name, &view),

@@ -20,6 +20,7 @@ use figcraft_server::config::Config;
 use figcraft_server::store::Store;
 
 use crate::db::Db;
+use crate::proto_html::Feed;
 use crate::secret;
 
 /// The store wrapped with the portal's rules (see the module docs).
@@ -28,11 +29,13 @@ pub struct PortalBackend {
     db: Arc<Db>,
     /// The portal's managing secret.
     key: String,
+    /// Files with prototype links get their pages built from each change.
+    feed: Feed,
 }
 
 impl PortalBackend {
-    pub fn new(store: Store, db: Arc<Db>, key: String) -> Self {
-        Self { store, db, key }
+    pub fn new(store: Store, db: Arc<Db>, key: String, feed: Feed) -> Self {
+        Self { store, db, key, feed }
     }
 
     fn admission(&self, file: &str, token: &str) -> Result<Admission, String> {
@@ -74,6 +77,7 @@ impl Backend for PortalBackend {
 
     fn changed(&mut self, file: &str, server: &mut Server) {
         self.store.changed(file, server);
+        self.feed.changed(file, server.document());
     }
 
     fn flush(&mut self) -> Vec<String> {
@@ -185,9 +189,11 @@ pub fn start(settings: &HubSettings, db: Arc<Db>) -> Result<RunningHub, String> 
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let key = secret::token()?;
     let limits = cfg.net();
-    let hosting = Hosting::serve(listener, PortalBackend::new(store, db, key.clone()), limits).map_err(|e| format!("can't start the hub: {e}"))?;
+    let feed = Feed::default();
+    let hosting = Hosting::serve(listener, PortalBackend::new(store, db, key.clone(), feed.clone()), limits)
+        .map_err(|e| format!("can't start the hub: {e}"))?;
     log::info!("hub listening on {addr}, files in {}", cfg.data.display());
-    Ok(RunningHub { hosting, client: HubClient { addr, key, limits } })
+    Ok(RunningHub { hosting, client: HubClient { addr, key, limits, feed } })
 }
 
 /// The portal's managing connection to its own hub (blocking: call it off the async runtime).
@@ -196,11 +202,18 @@ pub struct HubClient {
     addr: SocketAddr,
     key: String,
     limits: NetLimits,
+    /// What the hub feeds the prototype page builder ([`crate::proto_html`]).
+    feed: Feed,
 }
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 impl HubClient {
+    /// The prototype page builder's feed.
+    pub fn feed(&self) -> &Feed {
+        &self.feed
+    }
+
     fn endpoint(&self) -> Endpoint {
         Endpoint::plain(format!("127.0.0.1:{}", self.addr.port()))
     }
@@ -251,7 +264,7 @@ impl HubClient {
     /// The same hub reached at `addr` instead: a relay in between that forwards to [`Self::addr`]
     /// (the tests' slow connection).
     pub fn through(&self, addr: SocketAddr) -> Self {
-        Self { addr, key: self.key.clone(), limits: self.limits }
+        Self { addr, key: self.key.clone(), limits: self.limits, feed: self.feed.clone() }
     }
 }
 

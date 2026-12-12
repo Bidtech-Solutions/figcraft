@@ -56,9 +56,10 @@ Link `/e14e0abb/masterkos-dashboard-kos-melati/mastersewa`, Chrome 1400×900:
   - `pin_sidebars` tetap dipakai.
   - Target: scroll MasterSewa ≥ 50 FPS.
 - [x] **A1 — Restrukturisasi ekspor:** skrip menjadi file, sink keluaran, cache layer, `same_picture` dipindah. Tanpa perubahan perilaku; 36 tes tetap lulus. Selesai: `export_html/runtime/{nav,vars}.js`, `figcraft_engine::{Assets, Inline, ScreenCache, prototype_page}`, `figcraft_render::same_picture`; tes baru: ekspor ulang hanya menggambar layar yang berubah.
-- [ ] **A2 — Builder dan penyajian di portal:**
+- [x] **A2 — Builder dan penyajian di portal:**
   - hook hub, thread builder, migrasi 11, blob, rute aset, cadangan wasm;
   - poster layar pertama saat wasm dimuat.
+  - Selesai: `apps/bidtech-portal/src/proto_html.rs` (`Feed` diisi hub di `PortalBackend::changed`, thread `proto-html`, tenang 2 s / paling lama 10 s), migrasi 12 `proto_builds` (migrasi 11 dipakai B4), blob `protos/<code>/<hash>.png`, rute `/p/{code}/a/{name}` (immutable), sapu gambar yang tak dipakai. HTML disajikan hanya untuk tampilan yang ada di `VIEWS` (sekarang `fit`) dan bila `left_out` kosong; selain itu presenter wasm. Fill dan device menyusul di A3. Poster ditunda: layar memuat dari A0 sudah menggantikan dialog editor.
 - [ ] **A3 — Tampilan dan teks:**
   - mode penuhi lebar, muat layar, dan device dengan bingkai;
   - lapisan tertahan dan menempel;
@@ -138,7 +139,7 @@ Setiap langkah melalui fmt, clippy dan tes, lalu commit, push ke main, satu `gh 
 - [x] 0. Rencana dicatat di dokumen ini dan di `progres.md`.
 - [x] 1. A0: presenter wasm diperbaiki (bug production).
 - [x] 2. B4: perbaikan cara bertanya.
-- [ ] 3. A1–A2: restrukturisasi ekspor, builder dan penyajian di portal.
+- [x] 3. A1–A2: restrukturisasi ekspor, builder dan penyajian di portal.
 - [ ] 4. B1–B2: `design.system` dan `design.components`, allowlist, deteksi lewat page, guide.
 - [ ] 5. B3, B5, B6: brief diperluas, cek isi, siklus cek/review, aturan audit baru, `proto.check`.
 - [ ] 6. B7: brief di editor dengan suntingan dua arah.

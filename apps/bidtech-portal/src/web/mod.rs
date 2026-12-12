@@ -193,6 +193,7 @@ pub fn router(app: Shared) -> Router {
         .route("/account/apps", get(oauth::apps_page))
         .route("/account/apps/{id}", post(oauth::disconnect))
         .route("/p/{code}/file", get(prototype::file))
+        .route("/p/{code}/a/{name}", get(prototype::asset))
         .route("/{code}/{file}/{page}", get(prototype::page))
         .route("/mcp", post(mcp::post).get(mcp::get).delete(mcp::delete).layer(DefaultBodyLimit::max(max_upload)))
         .fallback(|lang: Lang| async move { Problem::new(StatusCode::NOT_FOUND, lang.t("Page not found.")) })

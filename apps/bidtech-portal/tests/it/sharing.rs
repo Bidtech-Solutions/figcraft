@@ -197,6 +197,70 @@ async fn a_page_s_prototype_link_shows_it_to_anyone_and_only_editors_see_it() {
     assert_eq!(w.get(&proto, None).await.status(), StatusCode::NOT_FOUND);
 }
 
+/// The prototype page at `proto` once `ready` holds for it, waiting for the builder.
+async fn page_when(w: &Web, proto: &str, what: &str, ready: impl Fn(&str) -> bool) -> String {
+    for _ in 0..80 {
+        let html = text(w.get(proto, None).await).await;
+        if ready(&html) {
+            return html;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prototype_link_is_built_as_html_while_people_design_and_falls_back_to_the_player() {
+    let w = web();
+    let file = w.f.file.clone();
+    let page = figcraft_engine::doc::Document::new("Poster").pages[0].0;
+    let (ada, _) = w.sign_in("ada@example.com").await;
+    let mut s = open(&w, &ada, &file, "Ada").await.expect("the owner's editor");
+    let id = |v: serde_json::Value| v["id"].as_u64().unwrap();
+    let home = id(s.execute("frame.create", &serde_json::json!({"x": 0, "y": 0, "width": 200, "height": 300, "name": "Home"})).unwrap());
+    let next = id(s.execute("frame.create", &serde_json::json!({"x": 300, "y": 0, "width": 200, "height": 300, "name": "Next"})).unwrap());
+    s.execute("proto.interaction.add", &serde_json::json!({"id": home, "action": {"type": "navigate", "dest": next}})).unwrap();
+    pump(&mut [&mut s], "the frames sent", |s| live(s[0]));
+
+    let dialog = format!("/file/{file}/share?embed=1&page={page}&pageName=Landing%20page");
+    let shown = text(w.get(&dialog, Some(&ada)).await).await;
+    let at = shown.find(&format!("value=\"{SITE}/")).map(|i| i + "value=\"".len()).expect("links on the page");
+    let proto = shown[at..].split("value=\"").filter_map(|v| v.split('"').next()).find(|l| l.ends_with("/poster/landing-page")).unwrap();
+    let proto = format!("{}?view=fit", proto.trim_start_matches(SITE));
+    let code = proto.split('/').nth(1).unwrap().to_string();
+
+    // Nobody signs in: the page is HTML once built, its pictures from the portal for good.
+    let built = page_when(&w, &proto, "the HTML page", |h| h.contains("<section id=\"s0\"")).await;
+    assert!(!built.contains("<base href=\"/app/\">"), "not the editor");
+    let src = built.split("src=\"").nth(1).and_then(|s| s.split('"').next()).unwrap().to_string();
+    assert!(src.starts_with(&format!("/p/{code}/a/")), "{src}");
+    let r = w.get(&src, None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["content-type"], "image/png");
+    assert!(r.headers()["cache-control"].to_str().unwrap().contains("immutable"));
+    assert_eq!(w.get(&format!("/p/{code}/a/../../x.png"), None).await.status(), StatusCode::NOT_FOUND);
+
+    // An edit builds it again, drawing the screen that changed.
+    s.execute("shape.rectangle", &serde_json::json!({"x": 10, "y": 10, "width": 50, "height": 50, "parent": next})).unwrap();
+    pump(&mut [&mut s], "the edit sent", |s| live(s[0]));
+    let again = page_when(&w, &proto, "the page built again", |h| h.contains("<section id=\"s0\"") && h != built).await;
+    let picture = |html: &str, screen: usize| {
+        let at = html.find(&format!("<section id=\"s{screen}\"")).unwrap();
+        html[at..].split("src=\"").nth(1).and_then(|s| s.split('"').next()).unwrap().to_string()
+    };
+    assert_eq!(picture(&again, 0), picture(&built, 0), "the screen that didn't change keeps its picture");
+    assert_ne!(picture(&again, 1), picture(&built, 1), "the one that changed is drawn again");
+
+    // Something the HTML page can't play yet: the link shows the player instead.
+    s.execute(
+        "proto.interaction.add",
+        &serde_json::json!({"id": home, "trigger": {"type": "keyPress", "key": "Space"}, "action": {"type": "navigate", "dest": next}}),
+    )
+    .unwrap();
+    pump(&mut [&mut s], "the key sent", |s| live(s[0]));
+    page_when(&w, &proto, "the player", |h| h.contains("<base href=\"/app/\">")).await;
+}
+
 /// Make folder `name` at the top as `cookie`: its id.
 async fn folder(w: &Web, cookie: &str, csrf: &str, name: &str, inside: Option<i64>) -> i64 {
     let parent = inside.map(|i| i.to_string()).unwrap_or_default();

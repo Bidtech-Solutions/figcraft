@@ -11,6 +11,7 @@ use crate::roles::{Grant, Object, Principal, Role, Subject, effective};
 use crate::secret::{self, now};
 
 mod brief;
+mod proto_builds;
 mod sharing;
 pub use brief::{BriefAsk, BriefRow};
 pub use sharing::{FileLink, Guest, GuestTicket, ProtoLink};
@@ -309,6 +310,17 @@ CREATE TABLE brief_asks (
     // 11: the rounds of questions a person asked for past the usual two ("ask me more").
     r"
 ALTER TABLE briefs ADD COLUMN extra INTEGER NOT NULL DEFAULT 0;
+",
+    // 12: prototype links' pages as HTML, built in the background (one per link and view).
+    r"
+CREATE TABLE proto_builds (
+    code TEXT NOT NULL REFERENCES proto_links(code) ON DELETE CASCADE,
+    view TEXT NOT NULL,
+    html TEXT NOT NULL,
+    left_out TEXT NOT NULL,
+    built_at INTEGER NOT NULL,
+    PRIMARY KEY (code, view)
+);
 ",
 ];
 

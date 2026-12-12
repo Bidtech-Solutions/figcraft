@@ -107,6 +107,7 @@ fn web_built(env: &[(&str, &str)], mail: Option<Arc<dyn bidtech_portal::mail::Ou
     let mut app = App::new(cfg, f.db.clone(), hub, std::fs::read_to_string(site.path().join("index.html")).unwrap()).unwrap();
     app.mail = mail;
     let app = Arc::new(app);
+    bidtech_portal::proto_html::spawn(&app);
     // The page names the public address; the test joins the hub on loopback (see `link_here`).
     for u in [f.owner, f.viewer, f.stranger] {
         f.db.set_password(u, &hash_password(PASSWORD).unwrap()).unwrap();

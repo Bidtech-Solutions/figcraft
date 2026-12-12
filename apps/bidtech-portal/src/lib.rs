@@ -24,6 +24,7 @@ pub mod icons;
 pub mod mail;
 pub mod mcp;
 pub mod oauth;
+pub mod proto_html;
 pub mod prototype;
 pub mod roles;
 pub mod s3;

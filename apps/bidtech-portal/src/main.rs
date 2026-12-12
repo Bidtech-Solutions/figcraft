@@ -84,6 +84,7 @@ fn serve() -> Result<(), String> {
     let listen = cfg.listen.clone();
     bidtech_portal::icons::start(&cfg.data, cfg.icons);
     let app = Arc::new(App::new(cfg, db.clone(), running.client.clone(), index)?);
+    bidtech_portal::proto_html::spawn(&app);
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| format!("can't start: {e}"))?;
     let served = rt.block_on(async move {
         let listener = tokio::net::TcpListener::bind(&listen).await.map_err(|e| format!("can't listen on {listen}: {e}"))?;
@@ -117,6 +118,7 @@ async fn housekeeping(app: Arc<App>) {
                 a.db.sweep_guests(90 * 86_400)?;
                 a.db.sweep_brief_asks()?;
                 bidtech_portal::exports::sweep(&a.db, a.blobs.as_ref())?;
+                bidtech_portal::proto_html::sweep(&a.db, a.blobs.as_ref())?;
             }
             Ok(())
         })
