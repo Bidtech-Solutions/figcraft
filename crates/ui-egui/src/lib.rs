@@ -205,6 +205,8 @@ mod field_tests;
 #[cfg(test)]
 mod field_wheel_tests;
 #[cfg(test)]
+mod file_filters_tests;
+#[cfg(test)]
 mod font_menu_regrow_tests;
 #[cfg(test)]
 mod frame_add_tests;
@@ -631,8 +633,9 @@ pub(crate) use clock::repaint_in;
 pub use clock::{AUTO_SAVE_SECS, AUTOSAVE_SECS, FrameClock, ToastClock};
 pub(crate) use open::{drop_overlay, dropped_bytes, is_document, opens};
 pub use services::{
-    ContentsFuture, Delivery, DialogFuture, MAX_CLIPBOARD_PNG_BYTES, ManyContentsFuture, ManyFuture, NoServices, ReadFuture, Services, TextFuture,
-    ThumbnailFuture, browser_can_read, browser_stopped, egui_copy_png, egui_copy_text, save_forgotten_on_open, save_unconfirmed, unreadable,
+    ContentsFuture, Delivery, DialogFuture, FileKind, MAX_CLIPBOARD_PNG_BYTES, ManyContentsFuture, ManyFuture, NoServices, ReadFuture, Services,
+    TextFuture, ThumbnailFuture, browser_can_read, browser_stopped, egui_copy_png, egui_copy_text, file_filters, file_kind, save_forgotten_on_open,
+    save_unconfirmed, unreadable,
 };
 use services::{DialogDone, PickFuture, Picked, RepaintWaker};
 pub use state::{

@@ -453,21 +453,21 @@ struct WebServices {
 }
 
 impl Services for WebServices {
-    /// An `<input type="file">` taking `exts`, clicked; its file is read once picked.
+    /// The browser's file picker taking `exts` ([`pick_sorted`]); its file is read once picked.
     fn pick_open_contents(&mut self, _title: &str, exts: &[&str]) -> Option<ContentsFuture> {
-        let accept = exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(",");
+        let filters = figcraft_ui_egui::file_filters(exts);
         Some(Box::pin(async move {
-            pick_file(&accept).await.unwrap_or_else(|e| {
+            pick_sorted(&filters, false).await.map(|files| files.and_then(|f| f.into_iter().next())).unwrap_or_else(|e| {
                 log::error!("couldn't open a file: {e:?}");
                 None
             })
         }))
     }
-    /// [`Self::pick_open_contents`] with the input taking several files.
+    /// [`Self::pick_open_contents`] taking several files.
     fn pick_open_contents_many(&mut self, _title: &str, exts: &[&str]) -> Option<ManyContentsFuture> {
-        let accept = exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(",");
+        let filters = figcraft_ui_egui::file_filters(exts);
         Some(Box::pin(async move {
-            pick_files(&accept, true).await.unwrap_or_else(|e| {
+            pick_sorted(&filters, true).await.unwrap_or_else(|e| {
                 log::error!("couldn't open files: {e:?}");
                 None
             })
@@ -637,15 +637,65 @@ impl Services for WebServices {
     }
 }
 
-/// The file picked in the browser's file picker (`accept`: the extensions it offers), with its
-/// name; `None` when the picker is cancelled, `Some(Err)` with what to tell the user when the file
-/// can't be read.
-async fn pick_file(accept: &str) -> Result<Option<Result<(String, Vec<u8>), String>>, wasm_bindgen::JsValue> {
-    Ok(pick_files(accept, false).await?.and_then(|files| files.into_iter().next()))
+/// Files picked through the browser's file picker with a filter for each of `filters` (every file
+/// it takes, then videos and pictures apart) where it has one (`showOpenFilePicker`), else
+/// through the file input taking the first filter's files.
+async fn pick_sorted(
+    filters: &[(String, Vec<String>)],
+    multiple: bool,
+) -> Result<Option<Vec<Result<(String, Vec<u8>), String>>>, wasm_bindgen::JsValue> {
+    if let Some(picked) = open_file_picker(filters, multiple).await {
+        return Ok(picked);
+    }
+    let accept = filters.first().map(|(_, exts)| exts.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(",")).unwrap_or_default();
+    pick_files(&accept, multiple).await
 }
 
-/// [`pick_file`] for one or, when `multiple`, several files: each read in turn, in the order the
-/// picker lists them; `None` when the picker is cancelled or picked nothing.
+/// The files picked through `showOpenFilePicker`, one file type per filter: `Some(None)` when the
+/// picker was closed; `None` where the browser has no such picker or refuses it here (an embedding
+/// frame, no click just before), for the file input to be used instead.
+async fn open_file_picker(filters: &[(String, Vec<String>)], multiple: bool) -> Option<Option<Vec<Result<(String, Vec<u8>), String>>>> {
+    use figcraft_ui_egui::{FileKind, file_kind};
+    use js_sys::{Array, Function, Object, Promise, Reflect};
+    let window = web_sys::window()?;
+    let show: Function = Reflect::get(&window, &"showOpenFilePicker".into()).ok()?.dyn_into().ok()?;
+    let types = Array::new();
+    for (label, exts) in filters {
+        let accept = Object::new();
+        for (mime, kind) in [("image/*", FileKind::Picture), ("video/*", FileKind::Video), ("application/octet-stream", FileKind::Other)] {
+            let of_kind: Array = exts.iter().filter(|e| file_kind(e) == kind).map(|e| wasm_bindgen::JsValue::from_str(&format!(".{e}"))).collect();
+            if of_kind.length() > 0 {
+                Reflect::set(&accept, &mime.into(), &of_kind).ok()?;
+            }
+        }
+        let kind = Object::new();
+        Reflect::set(&kind, &"description".into(), &label.as_str().into()).ok()?;
+        Reflect::set(&kind, &"accept".into(), &accept).ok()?;
+        types.push(&kind);
+    }
+    let options = Object::new();
+    Reflect::set(&options, &"types".into(), &types).ok()?;
+    Reflect::set(&options, &"multiple".into(), &multiple.into()).ok()?;
+    let promise: Promise = show.call1(&window, &options).ok()?.dyn_into().ok()?;
+    let handles: Array = match wasm_bindgen_futures::JsFuture::from(promise).await {
+        Ok(h) => h.dyn_into().ok()?,
+        // Closed without a file; anything else (not allowed here) falls back to the input.
+        Err(e) => return (Reflect::get(&e, &"name".into()).ok()?.as_string().as_deref() == Some("AbortError")).then_some(None),
+    };
+    let mut read = Vec::new();
+    for handle in handles.iter() {
+        let get: Function = Reflect::get(&handle, &"getFile".into()).ok()?.dyn_into().ok()?;
+        let promise: Promise = get.call0(&handle).ok()?.dyn_into().ok()?;
+        let file: web_sys::File = wasm_bindgen_futures::JsFuture::from(promise).await.ok()?.dyn_into().ok()?;
+        read.push(read_file(&file).await.map(|bytes| (file.name(), bytes)));
+    }
+    Some((!read.is_empty()).then_some(read))
+}
+
+/// The files picked in the file input (`accept`: the extensions it offers), one or, when
+/// `multiple`, several, each read in turn in the order the picker lists them: with its name, or
+/// what to tell the user when it can't be read; `None` when the picker is cancelled or picked
+/// nothing.
 async fn pick_files(accept: &str, multiple: bool) -> Result<Option<Vec<Result<(String, Vec<u8>), String>>>, wasm_bindgen::JsValue> {
     let window = web_sys::window().ok_or("no window")?;
     let document = window.document().ok_or("no document")?;

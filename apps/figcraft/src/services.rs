@@ -788,6 +788,12 @@ impl Desktop {
             None => dialog,
         }
     }
+
+    /// [`Self::dialog_in_last_folder`] for opening one of `exts`, with a filter for each kind of
+    /// file it takes ([`figcraft_ui_egui::file_filters`]): every one, then videos and pictures apart.
+    fn open_dialog(&self, title: &str, exts: &[&str]) -> rfd::AsyncFileDialog {
+        figcraft_ui_egui::file_filters(exts).into_iter().fold(self.dialog_in_last_folder(title), |d, (label, exts)| d.add_filter(label, &exts))
+    }
 }
 
 /// `pick`, with the folder of what it picks kept in `last` for the next dialog.
@@ -811,11 +817,11 @@ impl Services for Desktop {
     }
 
     fn pick_open(&mut self, title: &str, exts: &[&str]) -> DialogFuture {
-        let pick = picked(self.dialog_in_last_folder(title).add_filter("Supported files", exts).pick_file());
+        let pick = picked(self.open_dialog(title, exts).pick_file());
         remembering(self.last_folder.clone(), pick, false)
     }
     fn pick_open_many(&mut self, title: &str, exts: &[&str]) -> figcraft_ui_egui::ManyFuture {
-        let pick = self.dialog_in_last_folder(title).add_filter("Supported files", exts).pick_files();
+        let pick = self.open_dialog(title, exts).pick_files();
         let last = self.last_folder.clone();
         Box::pin(async move {
             let paths: Vec<PathBuf> = pick.await?.iter().map(|f| f.path().to_path_buf()).collect();

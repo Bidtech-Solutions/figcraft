@@ -3,6 +3,49 @@ use figcraft_engine::cmd::file::FileSnapshot;
 
 pub const MAX_CLIPBOARD_PNG_BYTES: usize = 256 * 1024 * 1024;
 
+/// What kind of file an extension (lowercase, without its dot) names, for a picker's filters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Picture,
+    Video,
+    Other,
+}
+
+/// The kind of file extension `ext` names.
+pub fn file_kind(ext: &str) -> FileKind {
+    let ext = ext.to_ascii_lowercase();
+    if figcraft_format::video::EXTENSIONS.contains(&ext.as_str()) {
+        FileKind::Video
+    } else if crate::colorpicker::IMAGE_FILES.contains(&ext.as_str())
+        || ext == "svg"
+        || figcraft_format::raw::openable_extensions().contains(&ext.as_str())
+    {
+        FileKind::Picture
+    } else {
+        FileKind::Other
+    }
+}
+
+/// The filters a file picker offering `exts` lists, by name: every file it takes first (the one it
+/// starts on), then, where it takes both pictures and videos, the pictures and the videos apart,
+/// so a video can be looked for on its own. The list of every file puts the everyday pictures and
+/// the videos ahead of the rest (camera raw formats), so a filter whose name shows only its first
+/// extensions still shows that videos are taken.
+pub fn file_filters(exts: &[&str]) -> Vec<(String, Vec<String>)> {
+    let everyday = |e: &&str| crate::colorpicker::IMAGE_FILES.contains(e) || *e == "svg";
+    let of = |kind: FileKind| exts.iter().filter(|e| file_kind(e) == kind).map(|e| (*e).to_string()).collect::<Vec<_>>();
+    let (pictures, videos) = (of(FileKind::Picture), of(FileKind::Video));
+    let mut all: Vec<String> = exts.iter().filter(|e| everyday(e)).map(|e| (*e).to_string()).collect();
+    all.extend(videos.iter().cloned());
+    all.extend(exts.iter().filter(|e| !everyday(e) && file_kind(e) != FileKind::Video).map(|e| (*e).to_string()));
+    let mut filters = vec![(i18n::tr("Supported files").to_string(), all)];
+    if !pictures.is_empty() && !videos.is_empty() {
+        filters.push((i18n::tr("Videos").to_string(), videos));
+        filters.push((i18n::tr("Images").to_string(), pictures));
+    }
+    filters
+}
+
 /// Platform services the app crate provides (file dialogs, clipboard, URLs).
 pub trait Services {
     /// Where the in-app agent keeps `agents.json` (its providers and API keys): the app's
