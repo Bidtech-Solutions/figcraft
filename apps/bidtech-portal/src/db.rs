@@ -306,6 +306,10 @@ CREATE TABLE brief_asks (
     used INTEGER
 );
 ",
+    // 11: the rounds of questions a person asked for past the usual two ("ask me more").
+    r"
+ALTER TABLE briefs ADD COLUMN extra INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 pub type Result<T> = std::result::Result<T, String>;

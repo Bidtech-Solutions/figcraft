@@ -232,7 +232,7 @@ People ask "design me a dashboard for a boarding-house app" and expect something
 
 Choose the mode from how the person wrote:
 - **guided** (default): a short request or an idea ("desainkan dashboard aplikasi kos", "make a landing page for my café"). Ask first.
-- **autopilot**: they don't want questions ("terserah kamu", "langsung aja", "skip", "you decide", "just make it"), or they skip or refuse your questions at any point. Decide everything yourself at the highest standard. `design_brief {"mode": "autopilot"}`.
+- **autopilot**: they don't want questions ("terserah kamu", "langsung aja", "skip", "you decide", "just make it"), or they choose to skip your questions at any point (a form they only close or decline is not that: ask in the chat instead). Decide everything yourself at the highest standard. `design_brief {"mode": "autopilot"}`.
 - **systematic**: they gave a detailed specification (pages, colours, fonts, contents). Don't invent: ask only for what is truly missing; if they say not to assume, leave it empty and say so. `design_brief {"mode": "systematic"}`.
 
 Switch whenever they show it: "udah, kamu tentukan sisanya" mid-way means autopilot for what is left.
@@ -243,7 +243,7 @@ In the person's language, lowest tier first:
 - **identity**: app name, logo ("Sudah ada logo?"), palette, fonts, style, references ("Ada aplikasi atau situs yang ingin ditiru gayanya?").
 - **detail**: what each page shows, layout, features, an existing design system. Draft these yourself and show them.
 
-After two rounds, assume the rest (not in systematic mode).
+After two rounds, assume the rest (not in systematic mode), unless the person asks for more questions: then `design_brief {"more": true}` allows another round (up to three more). Every way of asking offers them "ask me more" and "skip, decide for me".
 
 ### Asking, best way first
 1. **Your own question form**, if you have one (a tool that asks the person with choices): use it.
@@ -385,7 +385,7 @@ Follow the guide bidtech://guide/sharing (read it with resources/read). Check th
         defaults: &[("mode", "guided")],
         text: "Design this in the open portal file: {idea}. Mode: {mode}.
 
-Follow the guide bidtech://guide/design-brief (read it with resources/read). Call design_brief first and follow its `next`: in guided mode ask the person at most 5 questions a round (your own question form if you have one, else ask_user), with 3-4 concrete options and room for their own answer, at most 2 rounds; if they skip or refuse, switch to autopilot and decide yourself; in systematic mode ask only for what is missing and invent nothing. Save everything with design_brief and its source. Make the design system first (colour variables, text styles, spacing, base components, a \"Design System\" frame beside the screens), then the screens with realistic content and every state. Check each with a screenshot, and end with a summary of what was said, chosen and assumed.",
+Follow the guide bidtech://guide/design-brief (read it with resources/read). Call design_brief first and follow its `next`: in guided mode ask the person at most 5 questions a round (your own question form if you have one, else ask_user), with 3-4 concrete options and room for their own answer, at most 2 rounds unless they ask for more (design_brief with more: true); if they choose to skip, switch to autopilot and decide yourself (a closed form is not a skip: ask in the chat); in systematic mode ask only for what is missing and invent nothing. Save everything with design_brief and its source. Make the design system first (colour variables, text styles, spacing, base components, a \"Design System\" frame beside the screens), then the screens with realistic content and every state. Check each with a screenshot, and end with a summary of what was said, chosen and assumed.",
     },
 ];
 

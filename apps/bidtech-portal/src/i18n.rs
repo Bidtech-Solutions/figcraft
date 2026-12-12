@@ -434,6 +434,11 @@ fn indonesian(en: &str) -> Option<&'static str> {
         "My answers:" => "Jawaban saya:",
         "I'd rather not answer these: decide them yourself." => "Saya tidak ingin menjawab ini: putuskan sendiri.",
         "(no answer)" => "(tidak dijawab)",
+        "Ask me more questions after these" => "Tanyakan pertanyaan lain setelah ini",
+        "Please ask me more questions after these." => "Tolong tanyakan pertanyaan lain setelah ini.",
+        "Add \"more\" if you'd like more questions after these, or reply \"skip\" to let the designer decide." => {
+            "Tambahkan \"lagi\" bila ingin pertanyaan lain setelah ini, atau balas \"lewati\" agar desainer yang memutuskan."
+        }
         _ => return None,
     })
 }

@@ -1790,8 +1790,22 @@ async fn a_client_that_draws_forms_is_asked_on_the_call_s_stream_and_its_answers
     assert_eq!(out["via"], "elicitation", "{out}");
     let brief = payload(&tool(&w, &ada, &s, "design_brief", json!({})).await);
     assert_eq!(brief["brief"]["identity"]["palette"]["source"], "chosen", "{brief}");
+    assert_eq!(brief["brief"]["identity"]["palette"]["via"], "elicitation", "the person's own answer, provably");
     assert_eq!(brief["brief"]["core"]["pages"]["value"], json!(["Beranda", "Tagihan", "Laporan"]));
+    let allowed = brief["roundsAllowed"].as_i64().unwrap();
 
+    // Declining the client's form isn't a skip: the questions come back as text for the chat.
     let (_, declined) = elicited(&w, &ada, &s, json!({"action": "decline"})).await;
-    assert_eq!(payload(&declined)["mode"], "autopilot", "{declined}");
+    let declined = payload(&declined);
+    assert_eq!(declined["via"], "text", "{declined}");
+    assert!(declined["text"].as_str().is_some_and(|t| !t.is_empty()), "{declined}");
+    assert_eq!(payload(&tool(&w, &ada, &s, "design_brief", json!({})).await)["mode"], "guided");
+
+    // Asking for more allows another round; choosing skip switches to autopilot.
+    let (_, more) = elicited(&w, &ada, &s, json!({"action": "accept", "content": {"name": "KosKu", "__more": true}})).await;
+    assert_eq!(payload(&more)["more"], true, "{more}");
+    let brief = payload(&tool(&w, &ada, &s, "design_brief", json!({})).await);
+    assert!(brief["roundsAllowed"].as_i64().unwrap() > allowed, "{brief}");
+    let (_, skipped) = elicited(&w, &ada, &s, json!({"action": "accept", "content": {"__skip": true}})).await;
+    assert_eq!(payload(&skipped)["mode"], "autopilot", "{skipped}");
 }

@@ -7,7 +7,7 @@ use figcraft_engine::doc::StyleKind;
 use serde_json::{Value, json};
 
 use super::Worker;
-use crate::brief::{Brief, DesignSystem, FIELDS, Mode, Source};
+use crate::brief::{Brief, DesignSystem, FIELDS, MAX_EXTRA, Mode, Source, Via};
 use crate::roles::Role;
 
 /// The tools that build: the first of them in a session is reminded of an empty brief.
@@ -22,12 +22,13 @@ pub(super) fn tools() -> Vec<Value> {
     vec![json!({
         "name": "design_brief",
         "title": "Design brief",
-        "description": format!("The open file's design brief: what the design is for and looks like, kept on the portal for later sessions and other agents. Call it first for any new design request, then follow `next`. Each field remembers its source: user (the person said it), chosen (the person picked one of your options) or assumed (you decided). `readiness` lists what is missing by tier and whether the file has a design system (variables or a \"Design System\" frame). Modes: guided (default: ask first), autopilot (the person won't be asked: decide, mark it assumed), systematic (they gave a detailed spec: ask only for what is missing, invent nothing). Fields: {}. Guide: bidtech://guide/design-brief.\n\nExamples: `design_brief {{}}` reads it; `design_brief {{\"set\": {{\"purpose\": \"Kelola kos: kamar, penyewa, tagihan\", \"platform\": \"web\", \"pages\": [\"Beranda\", \"Kamar\", \"Tagihan\"]}}, \"source\": \"user\"}}`; `design_brief {{\"set\": {{\"palette\": {{\"value\": \"Teal tenang: #0F766E, #F0FDFA, aksen #F59E0B\", \"source\": \"chosen\"}}}}, \"asked\": true}}`; `design_brief {{\"mode\": \"autopilot\"}}` when the person says skip or \"terserah\".", fields.join(", ")),
+        "description": format!("The open file's design brief: what the design is for and looks like, kept on the portal for later sessions and other agents. Call it first for any new design request, then follow `next`. Each field remembers its source: user (the person said it), chosen (the person picked one of your options) or assumed (you decided), and `via`: elicitation or form (the person's own answer in a form) or agent (you saved it). `readiness` lists what is missing by tier and whether the file has a design system (variables or a \"Design System\" frame). Modes: guided (default: ask first), autopilot (the person won't be asked: decide, mark it assumed), systematic (they gave a detailed spec: ask only for what is missing, invent nothing). Fields: {}. Guide: bidtech://guide/design-brief.\n\nExamples: `design_brief {{}}` reads it; `design_brief {{\"set\": {{\"purpose\": \"Kelola kos: kamar, penyewa, tagihan\", \"platform\": \"web\", \"pages\": [\"Beranda\", \"Kamar\", \"Tagihan\"]}}, \"source\": \"user\"}}`; `design_brief {{\"set\": {{\"palette\": {{\"value\": \"Teal tenang: #0F766E, #F0FDFA, aksen #F59E0B\", \"source\": \"chosen\"}}}}, \"asked\": true}}`; `design_brief {{\"mode\": \"autopilot\"}}` when the person says skip or \"terserah\".", fields.join(", ")),
         "inputSchema": {"type": "object", "properties": {
             "set": {"type": "object", "description": "fields to set: a value, {value, source?, note?}, or null to clear (lists: pages, references, features; pageContents: text by page; platform: web|mobile|responsive; designSystem: {status: none|exists|made, frame?})"},
             "source": {"type": "string", "enum": ["user", "chosen", "assumed"], "description": "where the values in `set` came from (default user)"},
             "mode": {"type": "string", "enum": ["guided", "autopilot", "systematic"]},
             "asked": {"type": "boolean", "description": "you asked the person a round of questions"},
+            "more": {"type": "boolean", "description": "the person asked for more questions: one more round is allowed past the usual two"},
         }, "additionalProperties": false},
         "annotations": super::annotations("Design brief", false, false),
     })]
@@ -68,7 +69,7 @@ impl Worker {
 
     /// Keep `brief` as the open file's, and say who changed what in the audit log.
     pub(super) fn save_brief(&self, file: &str, brief: &Brief, what: &str) -> Result<(), String> {
-        self.app.db.put_brief(file, brief.mode.id(), brief.rounds, &brief.data(), self.user).map_err(db_err)?;
+        self.app.db.put_brief(file, brief.mode.id(), (brief.rounds, brief.extra), &brief.data(), self.user).map_err(db_err)?;
         self.app.db.audit(Some(self.user), "design brief changed", file, what).map_err(db_err)
     }
 
@@ -85,8 +86,10 @@ impl Worker {
         let changes = args.get("set").filter(|v| !v.is_null());
         let mode = args.get("mode").and_then(Value::as_str);
         let asked = args.get("asked").and_then(Value::as_bool) == Some(true);
+        let more = args.get("more").and_then(Value::as_bool) == Some(true);
         let mut changed: Vec<String> = Vec::new();
-        if changes.is_some() || mode.is_some() || asked {
+        let mut notes: Vec<String> = Vec::new();
+        if changes.is_some() || mode.is_some() || asked || more {
             if !role.can_edit() {
                 return Err("Only the file's editors and owners change its design brief; you may read it".into());
             }
@@ -100,7 +103,14 @@ impl Worker {
                     None => Source::User,
                     Some(s) => Source::parse(s).ok_or_else(|| format!("`source` is user, chosen or assumed, not `{s}`"))?,
                 };
-                changed.extend(brief.set(c, source)?);
+                changed.extend(brief.set(c, source, Via::Agent)?);
+            }
+            if more {
+                if brief.ask_more() {
+                    changed.push("roundsAllowed".into());
+                } else {
+                    notes.push(format!("The person already had {MAX_EXTRA} more rounds: decide the rest yourself and mark it assumed."));
+                }
             }
             if asked {
                 brief.rounds += 1;
@@ -111,6 +121,9 @@ impl Worker {
         let mut out = brief.report(&self.design_system()?);
         if !changed.is_empty() {
             out["changed"] = json!(changed);
+        }
+        if !notes.is_empty() {
+            out["notes"] = json!(notes);
         }
         Ok(out)
     }

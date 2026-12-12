@@ -12,6 +12,8 @@ use crate::secret::{self, now};
 pub struct BriefRow {
     pub mode: String,
     pub rounds: i64,
+    /// Rounds the person asked for past the usual ones.
+    pub extra: i64,
     pub data: String,
     pub updated: i64,
     pub updated_by: Option<i64>,
@@ -32,20 +34,20 @@ impl Db {
     /// `file`'s brief, if anyone has written one.
     pub fn brief(&self, file: &str) -> Result<Option<BriefRow>> {
         self.c()
-            .query_row("SELECT mode, rounds, data, updated, updated_by FROM briefs WHERE file_id = ?1", [file], |r| {
-                Ok(BriefRow { mode: r.get(0)?, rounds: r.get(1)?, data: r.get(2)?, updated: r.get(3)?, updated_by: r.get(4)? })
+            .query_row("SELECT mode, rounds, extra, data, updated, updated_by FROM briefs WHERE file_id = ?1", [file], |r| {
+                Ok(BriefRow { mode: r.get(0)?, rounds: r.get(1)?, extra: r.get(2)?, data: r.get(3)?, updated: r.get(4)?, updated_by: r.get(5)? })
             })
             .optional()
             .map_err(sql)
     }
 
-    /// Keep `file`'s brief as `mode`, `rounds` and `data`, written by `by`.
-    pub fn put_brief(&self, file: &str, mode: &str, rounds: i64, data: &str, by: i64) -> Result<()> {
+    /// Keep `file`'s brief as `mode`, `rounds` (and `extra` asked for) and `data`, written by `by`.
+    pub fn put_brief(&self, file: &str, mode: &str, rounds: (i64, i64), data: &str, by: i64) -> Result<()> {
         self.c()
             .execute(
-                "INSERT INTO briefs (file_id, mode, rounds, data, updated, updated_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT (file_id) DO UPDATE SET mode = ?2, rounds = ?3, data = ?4, updated = ?5, updated_by = ?6",
-                params![file, mode, rounds, data, now(), by],
+                "INSERT INTO briefs (file_id, mode, rounds, extra, data, updated, updated_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (file_id) DO UPDATE SET mode = ?2, rounds = ?3, extra = ?4, data = ?5, updated = ?6, updated_by = ?7",
+                params![file, mode, rounds.0, rounds.1, data, now(), by],
             )
             .map(|_| ())
             .map_err(sql)

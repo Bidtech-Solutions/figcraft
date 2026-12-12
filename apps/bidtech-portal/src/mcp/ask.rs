@@ -18,7 +18,7 @@ use maud::{DOCTYPE, PreEscaped, html};
 use serde_json::{Map, Value, json};
 
 use super::Worker;
-use crate::brief::{self, Brief, Mode, Source};
+use crate::brief::{self, Brief, Mode, Source, Via};
 use crate::i18n::Lang;
 
 /// The form's address.
@@ -37,6 +37,10 @@ const MAX_QUESTION: usize = 500;
 const MAX_LABEL: usize = 120;
 const MAX_DESCRIPTION: usize = 300;
 const MAX_ANSWER: usize = 2000;
+/// The client's form: the person's choice to be asked another round after this one.
+const MORE: &str = "__more";
+/// The client's form: the person's choice to skip and let the agent decide.
+const SKIP: &str = "__skip";
 
 /// What the client said it can do when the session started.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,7 +80,7 @@ pub(super) fn tools(caps: &Caps) -> Vec<Value> {
     let mut ask = json!({
         "name": "ask_user",
         "title": "Ask the person",
-        "description": "Put a round of design questions to the person (at most 5, up to 4 options each, always with room for their own answer) in the best way this client allows: a form the client draws (the answers come back in this call), the portal's form in the chat (palettes as swatches, fonts as samples; the answers arrive later as a message from the person and in design_brief), or numbered text for you to paste into the chat. The answer's `via` says which: elicitation, form or text. Use it only when you have no question form of your own; ask in the person's language (`lang`). Give a question a brief `field` to save its answer there (source chosen, or user for their own words). A person who skips means: switch to autopilot (design_brief {mode: \"autopilot\"}).\n\nExample: `ask_user {\"lang\": \"id\", \"questions\": [{\"id\": \"palette\", \"field\": \"palette\", \"question\": \"Warna apa yang cocok untuk aplikasi kos Anda?\", \"options\": [{\"label\": \"Teal tenang\", \"description\": \"rapi, terpercaya\", \"preview\": {\"type\": \"palette\", \"colors\": [\"#0F766E\", \"#F0FDFA\", \"#F59E0B\"]}}, {\"label\": \"Biru profesional\", \"description\": \"formal, jelas\", \"preview\": {\"type\": \"palette\", \"colors\": [\"#1D4ED8\", \"#EFF6FF\", \"#F97316\"]}}]}, {\"id\": \"pages\", \"field\": \"pages\", \"kind\": \"multi\", \"question\": \"Halaman apa saja?\", \"options\": [{\"label\": \"Beranda\"}, {\"label\": \"Kamar\"}, {\"label\": \"Penyewa\"}, {\"label\": \"Tagihan\"}]}]}`.",
+        "description": "Put a round of design questions to the person (at most 5, up to 4 options each, always with room for their own answer) in the best way this client allows: a form the client draws (the answers come back in this call), the portal's form in the chat (palettes as swatches, fonts as samples; the answers arrive later as a message from the person and in design_brief), or numbered text for you to paste into the chat. The answer's `via` says which: elicitation, form or text. Use it only when you have no question form of your own; ask in the person's language (`lang`). Give a question a brief `field` to save its answer there (source chosen, or user for their own words). Each way of asking offers the person \"skip, decide for me\" and \"ask me more\". Only their skip switches the brief to autopilot; a form they close or decline is not a skip: this call then gives you `text` to ask in the chat instead.\n\nExample: `ask_user {\"lang\": \"id\", \"questions\": [{\"id\": \"palette\", \"field\": \"palette\", \"question\": \"Warna apa yang cocok untuk aplikasi kos Anda?\", \"options\": [{\"label\": \"Teal tenang\", \"description\": \"rapi, terpercaya\", \"preview\": {\"type\": \"palette\", \"colors\": [\"#0F766E\", \"#F0FDFA\", \"#F59E0B\"]}}, {\"label\": \"Biru profesional\", \"description\": \"formal, jelas\", \"preview\": {\"type\": \"palette\", \"colors\": [\"#1D4ED8\", \"#EFF6FF\", \"#F97316\"]}}]}, {\"id\": \"pages\", \"field\": \"pages\", \"kind\": \"multi\", \"question\": \"Halaman apa saja?\", \"options\": [{\"label\": \"Beranda\"}, {\"label\": \"Kamar\"}, {\"label\": \"Penyewa\"}, {\"label\": \"Tagihan\"}]}]}`.",
         "inputSchema": {"type": "object", "properties": {
             "lang": {"type": "string", "description": "the person's language: id, en, … (the form's own words are Indonesian or English)"},
             "questions": {"type": "array", "maxItems": MAX_QUESTIONS, "items": {"type": "object", "properties": {
@@ -102,6 +106,7 @@ pub(super) fn tools(caps: &Caps) -> Vec<Value> {
                 "ask": {"type": "string"},
                 "answers": {"type": "object", "description": "by question id: {choices: [labels], other: text}"},
                 "skipped": {"type": "boolean"},
+                "more": {"type": "boolean", "description": "the person wants another round of questions after this one"},
             }, "required": ["ask"], "additionalProperties": false},
             "annotations": super::annotations("Save form answers", false, false),
             "_meta": {"ui": {"resourceUri": FORM, "visibility": ["app"]}},
@@ -228,8 +233,9 @@ impl Round {
         let mut questions: Vec<Question> = Vec::new();
         for q in list {
             let id = text(q.get("id"), "a question's id", 40, true)?;
-            if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || questions.iter().any(|x| x.id == id) {
-                return Err(format!("question id `{id}`: letters, digits, - or _, unique in the round"));
+            // `__` joins an id to its option in the client's form, so an id can't hold it.
+            if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || id.contains("__") || questions.iter().any(|x| x.id == id) {
+                return Err(format!("question id `{id}`: letters, digits, - or _ (not __), unique in the round"));
             }
             let question = text(q.get("question"), &format!("question `{id}`"), MAX_QUESTION, true)?;
             let kind = match q.get("kind").and_then(Value::as_str) {
@@ -322,6 +328,7 @@ impl Round {
             }
         }
         out.push_str(&format!("\n{}", l.t("Reply with the number and letter of each answer, e.g. \"1A, 2C, 3: your own answer\".")));
+        out.push_str(&format!("\n{}", l.t("Add \"more\" if you'd like more questions after these, or reply \"skip\" to let the designer decide.")));
         out
     }
 
@@ -359,6 +366,8 @@ impl Round {
                 );
             }
         }
+        props.insert(MORE.into(), json!({"type": "boolean", "title": l.t("Ask me more questions after these"), "default": false}));
+        props.insert(SKIP.into(), json!({"type": "boolean", "title": l.t("Skip, decide for me"), "default": false}));
         json!({"type": "object", "properties": props})
     }
 
@@ -479,6 +488,8 @@ fn describe(c: &Choice) -> String {
 }
 
 const SKIPPED: &str = "The person skipped the questions, so the brief is now in autopilot: decide the rest yourself at the highest standard (bidtech://guide/design-brief), save it with source assumed, and list it in your summary.";
+/// The client's form was closed without answers: what the agent does instead.
+const CLOSED: &str = "The person closed the form without answering. That is not a skip: paste `text` into the chat as it is and wait for their reply (they can answer, ask for more, or say skip). Switch to autopilot only if they say so.";
 
 impl Worker {
     pub(super) fn ask_user(&mut self, args: &Value) -> Result<Value, String> {
@@ -488,24 +499,27 @@ impl Worker {
         }
         let round = Round::parse(args)?;
         let mut failed = None;
+        let mut closed = None;
         if self.caps.elicitation && self.outgoing.is_some() {
             let params = json!({"message": round.lang().t("A few questions so the design fits you"), "requestedSchema": round.schema()});
             match self.elicit(params) {
                 Ok(r) => {
                     let action = r.get("action").and_then(Value::as_str).unwrap_or("cancel");
-                    if action == "decline" {
-                        self.skip_questions(&file)?;
-                        return Ok(json!({"via": "elicitation", "action": action, "mode": "autopilot", "next": SKIPPED}));
+                    if action == "accept" {
+                        let content = r.get("content").and_then(Value::as_object).cloned().unwrap_or_default();
+                        let answers = round.answers_from(&content);
+                        let more = content.get(MORE).and_then(Value::as_bool) == Some(true);
+                        let (saved, said, next) = self.keep_answers(&file, &round, &answers, Via::Elicitation, more)?;
+                        if content.get(SKIP).and_then(Value::as_bool) == Some(true) {
+                            self.skip_questions(&file)?;
+                            return Ok(
+                                json!({"via": "elicitation", "action": "accept", "answers": said, "saved": saved, "mode": "autopilot", "next": SKIPPED}),
+                            );
+                        }
+                        return Ok(json!({"via": "elicitation", "action": "accept", "answers": said, "saved": saved, "more": more, "next": next}));
                     }
-                    if action != "accept" {
-                        return Ok(
-                            json!({"via": "elicitation", "action": action, "next": "The person closed the form without answering. Ask in the chat whether they want to answer or want you to decide; if they want you to decide, switch to autopilot."}),
-                        );
-                    }
-                    let content = r.get("content").and_then(Value::as_object).cloned().unwrap_or_default();
-                    let answers = round.answers_from(&content);
-                    let (saved, said, next) = self.keep_answers(&file, &round, &answers)?;
-                    return Ok(json!({"via": "elicitation", "action": "accept", "answers": said, "saved": saved, "next": next}));
+                    // Declined or closed: not a skip. Asked again in the chat, the next way below.
+                    closed = Some(action.to_string());
                 }
                 Err(e) => failed = Some(e),
             }
@@ -522,10 +536,14 @@ impl Worker {
             v
         } else {
             json!({"via": "text", "text": round.as_text(),
-                "say": "Paste `text` into the chat as it is and wait for the person's reply. Then save their answers with design_brief {set, source: \"chosen\" (an option) or \"user\" (their own words)} and {asked: true}. If they skip or say you decide, switch to autopilot."})
+                "say": "Paste `text` into the chat as it is and wait for the person's reply. Then save their answers with design_brief {set, source: \"chosen\" (an option) or \"user\" (their own words)} and {asked: true}. If they say skip or that you decide, switch to autopilot; if they want more questions, call design_brief {more: true}."})
         };
         if let Some(e) = failed {
             out["elicitationFailed"] = json!(e);
+        }
+        if let Some(action) = closed {
+            out["elicitation"] = json!({"action": action});
+            out["say"] = json!(CLOSED);
         }
         Ok(out)
     }
@@ -556,22 +574,34 @@ impl Worker {
             return Ok(json!({"skipped": true, "mode": "autopilot", "next": SKIPPED}));
         }
         let answers = args.get("answers").and_then(Value::as_object).cloned().unwrap_or_default();
+        let more = args.get("more").and_then(Value::as_bool) == Some(true);
         // Checked before the token is spent, so a mistake can be sent again.
         round.apply(&answers)?;
         if !db.use_brief_ask(token).map_err(|e| e.to_string())? {
             return Err("These questions were answered already".into());
         }
-        let (saved, said, next) = self.keep_answers(&file, &round, &answers)?;
-        Ok(json!({"answers": said, "saved": saved, "next": next}))
+        let (saved, said, next) = self.keep_answers(&file, &round, &answers, Via::Form, more)?;
+        Ok(json!({"answers": said, "saved": saved, "more": more, "next": next}))
     }
 
-    /// Save `answers` to `round` in the brief (one round of questions asked): the fields saved,
-    /// the answers as said, and the brief's next step.
-    fn keep_answers(&mut self, file: &str, round: &Round, answers: &Map<String, Value>) -> Result<(Vec<String>, Vec<Value>, Value), String> {
+    /// Save `answers` to `round` in the brief (one round of questions asked), as they came `via`,
+    /// and another round allowed when the person asked for `more`: the fields saved, the answers
+    /// as said, and the brief's next step.
+    fn keep_answers(
+        &mut self,
+        file: &str,
+        round: &Round,
+        answers: &Map<String, Value>,
+        via: Via,
+        more: bool,
+    ) -> Result<(Vec<String>, Vec<Value>, Value), String> {
         let (changes, said) = round.apply(answers)?;
         let mut brief: Brief = self.load_brief(file)?;
-        let saved = brief.set(&changes, Source::Chosen)?;
+        let saved = brief.set(&changes, Source::Chosen, via)?;
         brief.rounds += 1;
+        if more {
+            brief.ask_more();
+        }
         self.save_brief(file, &brief, &format!("answers: {}", saved.join(", ")))?;
         // The next step needs the file's design system, read from it when it is the open one.
         let next = if self.file.as_deref() == Some(file) {
@@ -632,6 +662,8 @@ fn words() -> String {
             "title": l.t("A few questions so the design fits you"),
             "send": l.t("Send answers"),
             "skip": l.t("Skip, decide for me"),
+            "more": l.t("Ask me more questions after these"),
+            "moreMessage": l.t("Please ask me more questions after these."),
             "sent": l.t("Answers sent. The agent carries on."),
             "skipped": l.t("Skipped: the agent decides the rest."),
             "other": l.t("Other answer"),
@@ -662,6 +694,10 @@ fn form_page() -> String {
                     h1 #title { (Lang::Id.t("Waiting for the questions…")) }
                     form #form {
                         div #questions {}
+                        p .option {
+                            input #more type="checkbox";
+                            label for="more" #moreLabel { (Lang::Id.t("Ask me more questions after these")) }
+                        }
                         div .actions {
                             button #send type="submit" disabled { (Lang::Id.t("Send answers")) }
                             button #skip .secondary type="button" disabled { (Lang::Id.t("Skip, decide for me")) }
@@ -703,7 +739,7 @@ const FORM_SCRIPT: &str = r#"(() => {
   const resize = () => notify('ui/notifications/size-changed', { width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight });
   const status = (s) => { $('status').textContent = s; resize(); };
   const el = (tag, props, ...kids) => { const e = document.createElement(tag); Object.assign(e, props || {}); kids.forEach((k) => k != null && e.append(k)); return e; };
-  const busy = (b) => { $('send').disabled = b; $('skip').disabled = b; };
+  const busy = (b) => { $('send').disabled = b; $('skip').disabled = b; $('more').disabled = b; };
   window.addEventListener('message', (ev) => {
     if (ev.source !== window.parent) return;
     const m = ev.data || {};
@@ -716,7 +752,7 @@ const FORM_SCRIPT: &str = r#"(() => {
     if (!d.ask || !Array.isArray(d.questions)) return;
     ask = d.ask; qs = d.questions; t = String(d.lang || '').startsWith('id') ? W.id : W.en;
     document.documentElement.lang = t === W.id ? 'id' : 'en';
-    $('title').textContent = t.title; $('send').textContent = t.send; $('skip').textContent = t.skip;
+    $('title').textContent = t.title; $('send').textContent = t.send; $('skip').textContent = t.skip; $('moreLabel').textContent = t.more;
     const box = $('questions'); box.replaceChildren();
     qs.forEach((q, i) => {
       const legend = el('legend', { id: 'q' + i + 'l', textContent: (i + 1) + '. ' + q.question + (q.kind === 'multi' ? ' (' + t.many + ')' : '') });
@@ -763,9 +799,11 @@ const FORM_SCRIPT: &str = r#"(() => {
     busy(true);
     try {
       const c = collect();
-      const r = await request('tools/call', { name: 'brief_answers', arguments: skipped ? { ask, skipped: true } : { ask, answers: c.answers } });
+      const more = !skipped && $('more').checked;
+      const r = await request('tools/call', { name: 'brief_answers', arguments: skipped ? { ask, skipped: true } : { ask, answers: c.answers, more } });
       if (r && r.isError) throw new Error(((r.content || [])[0] || {}).text || 'error');
-      await request('ui/message', { role: 'user', content: { type: 'text', text: skipped ? t.skipMessage : t.mine + '\n' + c.lines.join('\n') } });
+      const said = t.mine + '\n' + c.lines.join('\n') + (more ? '\n' + t.moreMessage : '');
+      await request('ui/message', { role: 'user', content: { type: 'text', text: skipped ? t.skipMessage : said } });
       status(skipped ? t.skipped : t.sent);
     } catch (e) { status(t.failed.replace('{}', (e && (e.message || JSON.stringify(e))) || '')); busy(false); }
   }
@@ -819,7 +857,8 @@ mod tests {
         assert_eq!(changes["pages"]["value"].as_array().map(Vec::len), Some(3), "a list field takes each choice and their own");
         assert_eq!(changes["appName"]["source"], "user");
         let mut b = Brief::default();
-        b.set(&changes, Source::Chosen).unwrap();
+        b.set(&changes, Source::Chosen, Via::Form).unwrap();
+        assert_eq!(b.fields["appName"]["via"], "form", "where the answer came from is kept");
         assert!(b.fields.contains_key("appName"));
         assert!(r.apply(json!({"palette": {"choices": ["Teal", "Biru"]}}).as_object().unwrap()).is_err(), "a single choice");
         assert!(r.apply(json!({"palette": {"choices": ["Ungu"]}}).as_object().unwrap()).is_err(), "not an option");
@@ -834,6 +873,11 @@ mod tests {
         let schema = r.schema();
         let props = schema["properties"].as_object().unwrap();
         assert!(props.contains_key("palette") && props.contains_key("palette__other") && props.contains_key("pages__1"));
+        assert!(props.contains_key(MORE) && props.contains_key(SKIP), "the person can ask for more or skip");
+        assert!(
+            Round::parse(&json!({"questions": [{"id": "a__more", "question": "?", "kind": "text"}]})).is_err(),
+            "an id can't take the form's names"
+        );
         let back = r.answers_from(json!({"palette": "Biru", "pages__0": true, "name": "KosKu"}).as_object().unwrap());
         let (changes, _) = r.apply(&back).unwrap();
         assert!(changes["pages"]["value"].as_array().is_some_and(|p| p.len() == 1));

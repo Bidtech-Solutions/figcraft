@@ -70,6 +70,28 @@ impl Source {
     }
 }
 
+/// How an answer reached the brief: the person's own form (elicitation or the portal's form),
+/// so it is theirs for certain, or the agent's report of what was said in the chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    /// The client drew the questions and returned the person's answers.
+    Elicitation,
+    /// The portal's form in the chat.
+    Form,
+    /// The agent saved it with `design_brief`.
+    Agent,
+}
+
+impl Via {
+    pub fn id(self) -> &'static str {
+        match self {
+            Via::Elicitation => "elicitation",
+            Via::Form => "form",
+            Via::Agent => "agent",
+        }
+    }
+}
+
 /// How much a field matters before building.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
@@ -184,8 +206,10 @@ pub const MAX_ITEMS: usize = 30;
 pub const MAX_NOTE: usize = 500;
 /// The largest a brief is stored.
 pub const MAX_BYTES: usize = 64 * 1024;
-/// Rounds of questions in guided mode before the rest is assumed.
+/// Rounds of questions in guided mode before the rest is assumed, unless the person asks for more.
 pub const MAX_ROUNDS: i64 = 2;
+/// The most rounds a person can ask for past [`MAX_ROUNDS`].
+pub const MAX_EXTRA: i64 = 3;
 /// Questions in one round.
 pub const ROUND_QUESTIONS: usize = 5;
 
@@ -220,13 +244,15 @@ impl DesignSystem {
 pub struct Brief {
     pub mode: Mode,
     pub rounds: i64,
+    /// Rounds the person asked for past [`MAX_ROUNDS`] ("ask me more").
+    pub extra: i64,
     /// By key: `{value, source, note?}`.
     pub fields: BTreeMap<String, Value>,
 }
 
 impl Default for Brief {
     fn default() -> Self {
-        Brief { mode: Mode::Guided, rounds: 0, fields: BTreeMap::new() }
+        Brief { mode: Mode::Guided, rounds: 0, extra: 0, fields: BTreeMap::new() }
     }
 }
 
@@ -235,7 +261,22 @@ impl Brief {
     pub fn from_row(row: Option<&BriefRow>) -> Brief {
         let Some(row) = row else { return Brief::default() };
         let fields = serde_json::from_str::<BTreeMap<String, Value>>(&row.data).unwrap_or_default();
-        Brief { mode: Mode::parse(&row.mode).unwrap_or(Mode::Guided), rounds: row.rounds.max(0), fields }
+        Brief { mode: Mode::parse(&row.mode).unwrap_or(Mode::Guided), rounds: row.rounds.max(0), extra: row.extra.clamp(0, MAX_EXTRA), fields }
+    }
+
+    /// The person asked for another round of questions: allowed past [`MAX_ROUNDS`], up to
+    /// [`MAX_EXTRA`] times. False when they already had all of those.
+    pub fn ask_more(&mut self) -> bool {
+        if self.extra >= MAX_EXTRA {
+            return false;
+        }
+        self.extra += 1;
+        true
+    }
+
+    /// Whether guided questions are used up (the rest is then assumed).
+    pub fn rounds_done(&self) -> bool {
+        self.rounds >= MAX_ROUNDS + self.extra
     }
 
     /// The fields as stored.
@@ -243,10 +284,11 @@ impl Brief {
         serde_json::to_string(&self.fields).unwrap_or_else(|_| "{}".into())
     }
 
-    /// Set the fields `changes` names, from `source` unless a change says its own. A change is a
-    /// value, `{value, source?, note?}`, or null (clears the field). All are checked before any
-    /// is set: one that fails changes nothing. Returns the keys set or cleared.
-    pub fn set(&mut self, changes: &Map<String, Value>, source: Source) -> Result<Vec<String>, String> {
+    /// Set the fields `changes` names, from `source` unless a change says its own, each marked as
+    /// reaching the brief `via`. A change is a value, `{value, source?, note?}`, or null (clears
+    /// the field). All are checked before any is set: one that fails changes nothing. Returns the
+    /// keys set or cleared.
+    pub fn set(&mut self, changes: &Map<String, Value>, source: Source, via: Via) -> Result<Vec<String>, String> {
         let mut next = self.fields.clone();
         let mut done = Vec::new();
         for (key, change) in changes {
@@ -273,7 +315,7 @@ impl Brief {
                     next.remove(key);
                 }
                 Some(v) => {
-                    let mut entry = json!({"value": v, "source": source.id()});
+                    let mut entry = json!({"value": v, "source": source.id(), "via": via.id()});
                     if let Some(n) = note {
                         entry["note"] = json!(n);
                     }
@@ -320,6 +362,7 @@ impl Brief {
         json!({
             "mode": self.mode.id(),
             "rounds": self.rounds,
+            "roundsAllowed": MAX_ROUNDS + self.extra,
             "brief": tiers,
             "readiness": {
                 "ready": self.ready(),
@@ -345,16 +388,16 @@ impl Brief {
         if !self.ready() {
             let open: Vec<&'static str> = core.iter().chain(identity.iter()).copied().collect();
             return match self.mode {
-                Mode::Guided if self.rounds >= MAX_ROUNDS => json!({
+                Mode::Guided if self.rounds_done() => json!({
                     "step": "assume",
-                    "say": "Two rounds of questions are enough: decide the rest yourself at the highest standard, save it with source \"assumed\", and start. List what you assumed in your summary.",
+                    "say": "The rounds of questions are used up: decide the rest yourself at the highest standard, save it with source \"assumed\", and start. List what you assumed in your summary. Only if the person asks for more questions, call design_brief {more: true} and ask another round.",
                     "fields": open,
                 }),
                 Mode::Guided => {
                     let first: Vec<&'static str> = if core.is_empty() { identity.clone() } else { core.clone() };
                     json!({
                         "step": "ask",
-                        "say": "Ask the person these, in their language: at most 5 at once, each with 3-4 concrete, clearly different options and room for their own answer. Use your own question form if you have one, else ask_user. Save the answers with design_brief {set, source} and {asked: true}. If they refuse or say skip, switch to autopilot.",
+                        "say": "Ask the person these, in their language: at most 5 at once, each with 3-4 concrete, clearly different options and room for their own answer. Use your own question form if you have one, else ask_user. Save the answers with design_brief {set, source} and {asked: true}. Switch to autopilot only when the person says so (skip, you decide); a form they closed is not that: ask in the chat instead. If they want more questions than the rounds allow, call design_brief {more: true}.",
                         "ask": ask(&first),
                     })
                 }
@@ -459,7 +502,7 @@ mod tests {
     use super::*;
 
     fn set(b: &mut Brief, v: Value, s: Source) -> Result<Vec<String>, String> {
-        b.set(v.as_object().unwrap(), s)
+        b.set(v.as_object().unwrap(), s, Via::Agent)
     }
 
     #[test]
@@ -489,7 +532,7 @@ mod tests {
         assert!(b.ready(), "systematic builds from the core it was given");
         b.mode = Mode::Guided;
         let identity: Map<String, Value> = FIELDS.iter().filter(|f| f.tier == Tier::Identity).map(|f| (f.key.to_string(), json!("none"))).collect();
-        b.set(&identity, Source::Assumed).unwrap();
+        b.set(&identity, Source::Assumed, Via::Agent).unwrap();
         assert!(b.ready());
         assert_eq!(b.next(&ds)["step"], "design-system");
         let with_ds = DesignSystem { variables: 3, ..DesignSystem::default() };
@@ -505,9 +548,15 @@ mod tests {
     }
 
     #[test]
-    fn after_two_rounds_a_guided_agent_assumes_the_rest() {
+    fn after_two_rounds_a_guided_agent_assumes_the_rest_unless_more_were_asked_for() {
         let mut b = Brief { rounds: MAX_ROUNDS, ..Brief::default() };
         assert_eq!(b.next(&DesignSystem::default())["step"], "assume");
+        assert!(b.ask_more());
+        assert_eq!(b.next(&DesignSystem::default())["step"], "ask", "the person asked for another round");
+        b.rounds += 1;
+        assert_eq!(b.next(&DesignSystem::default())["step"], "assume");
+        while b.ask_more() {}
+        assert!(b.extra <= MAX_EXTRA, "more rounds are bounded");
         b.mode = Mode::Systematic;
         assert_eq!(b.next(&DesignSystem::default())["step"], "ask-missing", "systematic never assumes");
     }
