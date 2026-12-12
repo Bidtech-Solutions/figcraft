@@ -94,6 +94,8 @@ mod saved_files;
 mod sound;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(target_arch = "wasm32")]
+mod web_video;
 #[cfg(any(target_arch = "wasm32", test))]
 mod workspace;
 

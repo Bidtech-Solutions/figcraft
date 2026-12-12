@@ -36,6 +36,8 @@ pub fn start() {
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
     // Before the runner's own hook, which logs the panic and then calls this one.
     keep_unsaved_on_panic();
+    // Video fills decode in a Web Worker (WebCodecs) where the browser can.
+    crate::web_video::install();
     wasm_bindgen_futures::spawn_local(async {
         let Some(document) = web_sys::window().and_then(|w| w.document()) else {
             log::error!("no document");
