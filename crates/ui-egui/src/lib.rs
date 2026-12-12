@@ -794,6 +794,9 @@ pub struct UiState {
     pub(crate) video_preview: Option<widgets::video_fill::VideoPreview>,
     /// The canvas's copy showing the frames of videos played or moved with `video.*`.
     pub(crate) video_shown: Option<canvas::video_bar::Shown>,
+    /// The playing videos drawn over the canvas, and their textures (see `video_bar::tick`).
+    pub(crate) video_overlaid: canvas::video_bar::Overlaid,
+    pub(crate) video_textures: canvas::video_bar::OverlayTextures,
     /// The colour picker's popover while it is open (its place survives a drag).
     pub picker_popover: Option<popover::Popover>,
     /// The control that opened the picker, refreshed every frame it is drawn (the panel scrolls):
@@ -1053,6 +1056,8 @@ impl Default for UiState {
             crop_ratio: None,
             video_preview: None,
             video_shown: None,
+            video_overlaid: Vec::new(),
+            video_textures: Default::default(),
             picker_popover: None,
             picker_button: None,
             picker_button_id: None,

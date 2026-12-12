@@ -536,6 +536,12 @@ No alpha blockers: the alpha gate in [`roadmap.md`](roadmap.md#alpha-gate) passe
   `web-video` feature, on in `figcraft-web`); play, pause and scrub a video on the canvas with its
   time from a bar over the selected video layer, and from automation (`video.play`, `video.pause`,
   `video.toggle`, `video.seek`, `video.state`: the tab's playback, not saved, no undo step).
+- **Landed (2026-12-12, Bidtech build):** the browser version decodes a playing video in a Web Worker
+  with the browser's own decoder (WebCodecs; the pure-Rust decoder where the browser has none), and
+  draws a playing video on a plain layer (unturned, its only fill, nothing over it) as a texture over
+  the canvas instead of redrawing the page for each frame; elsewhere the canvas steps the video at
+  30 frames a second at most. `video.state` reports `framesShown`. A 1080p 60 fps H.264 recording
+  plays at about 40 frames a second with the app at over 100 FPS, from 5–16 before.
 - **Missing:** HEVC and VP8 video (VP8 is refused with the decoder's reason); sound; the playback options a `.fig` file stores.
 - **Estimate:** 2–4 h.
 

@@ -190,9 +190,12 @@ pub fn prepare_at(paint: &Paint, w: f64, h: f64, scale: f64, doc: &Document, tim
                 None => still(img, data, w, h, scale, doc, preview)?,
             };
             let (pw, ph) = (f64::from(pm.width()), f64::from(pm.height()));
+            // A video playing on the canvas draws each frame once or twice: bilinear keeps up with
+            // it where bicubic costs several times as much (exports stay bicubic).
+            let quality = if preview && moving.is_some() { FilterQuality::Bilinear } else { FilterQuality::Bicubic };
             if img.scale_mode == ImageScaleMode::Tile {
                 let transform = image_transform(img, pw, ph, w, h);
-                return Some(Prepared::Pattern { pixmap: pm, mode: SpreadMode::Repeat, quality: FilterQuality::Bicubic, opacity: op, transform });
+                return Some(Prepared::Pattern { pixmap: pm, mode: SpreadMode::Repeat, quality, opacity: op, transform });
             }
             // A smaller copy goes where the image itself would.
             let (iw, ih) = crate::images::source_size(data, &pm);
@@ -200,7 +203,7 @@ pub fn prepare_at(paint: &Paint, w: f64, h: f64, scale: f64, doc: &Document, tim
             // An image covering the whole box fills it to its edges (a transparent border would
             // fade them where the image is scaled up).
             if covers_box(img, iw, ih, w, h) {
-                return Some(Prepared::Pattern { pixmap: pm, mode: SpreadMode::Pad, quality: FilterQuality::Bicubic, opacity: op, transform });
+                return Some(Prepared::Pattern { pixmap: pm, mode: SpreadMode::Pad, quality, opacity: op, transform });
             }
             // Fit/Crop: a transparent 1-px border so Pad spreads transparency, not edge pixels.
             // A GIF's later frames each show once per loop: not worth caching padded.
@@ -209,7 +212,7 @@ pub fn prepare_at(paint: &Paint, w: f64, h: f64, scale: f64, doc: &Document, tim
                 None => crate::images::padded(hash, filters, doc.color_profile, &pm, preview)?,
             };
             let transform = Transform::from_translate(-1.0, -1.0).post_concat(transform);
-            Some(Prepared::Pattern { pixmap: padded, mode: SpreadMode::Pad, quality: FilterQuality::Bicubic, opacity: op, transform })
+            Some(Prepared::Pattern { pixmap: padded, mode: SpreadMode::Pad, quality, opacity: op, transform })
         }
         PaintKind::Pattern(pt) => crate::pattern::prepare(doc, pt, w, h, scale, time, shader_time, op),
     }

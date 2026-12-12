@@ -60,6 +60,16 @@ impl VideoPreview {
     }
 }
 
+/// The shortest step a video takes on the editing canvas, in seconds: a 60 fps video moves on there
+/// 30 times a second, so playing it redraws the canvas half as often (the presenter plays every
+/// frame).
+pub(crate) const CANVAS_STEP: f64 = 1.0 / 30.0;
+
+/// The seconds each step of a video whose frames show `frame` seconds takes on the canvas.
+pub(crate) fn canvas_step(frame: f64) -> f64 {
+    frame.max(CANVAS_STEP)
+}
+
 /// The middle of the frame showing `at` seconds into a video `total` seconds long whose frames
 /// show `frame` seconds each: one time per frame, so a copy is made only when the frame changes.
 pub(crate) fn frame_secs(at: f64, total: f64, frame: f64) -> f64 {
@@ -133,6 +143,7 @@ pub(crate) fn controls(app: &mut FigApp, ui: &mut Ui, target: &PickerTarget, img
     let Ok(ds) = app.session.ds() else { return };
     let base = ds.doc.clone();
     let Some((total, frame)) = figcraft_render::images::video_timing(&img.image, base.images.get(&img.image)) else { return };
+    let frame = canvas_step(frame);
     let now = app.clock.now();
     let mut p = match app.ui.video_preview.take() {
         Some(p) if p.previews(ids, *fills, *index, &img.image) => p,

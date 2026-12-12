@@ -712,6 +712,7 @@ pub fn show(app: &mut FigApp, ui: &mut Ui, worker: &mut Worker) {
             painter.image(sharp.id(), presented_image_rect(app.to_screen(v.origin.0, v.origin.1), v, zoom, ppp, false), uv, Color32::WHITE);
         }
     }
+    crate::video_bar::draw_overlays(app, &painter, &ctx);
     drag_sprite::draw(app, &painter, ppp);
     crate::dev_mode::refresh_measurements(app);
     app.session.tool.labels = overlays(app, &painter, &t);
@@ -892,6 +893,9 @@ mod surround_tests;
 
 #[cfg(test)]
 mod sharp_preview_tests;
+
+#[cfg(test)]
+mod video_overlay_tests;
 
 #[cfg(test)]
 mod region_multi_tests;
