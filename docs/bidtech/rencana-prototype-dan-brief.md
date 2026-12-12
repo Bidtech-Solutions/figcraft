@@ -1,0 +1,152 @@
+# Rencana: link prototipe HTML dan brief desain gabungan
+
+Disetujui operator 2026-12-13. Dokumen ini adalah daftar kerja jangka panjang. Setiap langkah yang selesai dicentang di sini dan di `progres.md` (bagian "Sedang dikerjakan"), dengan catatan apa yang dijalankan dan diukur.
+
+Kebijakan fork (keputusan operator 2026-12-13):
+- Fork ini milik Bidtech. Pekerjaan tidak dikirim sebagai PR ke storytold/figcraft.
+- Aturan `AGENTS.md` yang bertentangan dengan kebutuhan Bidtech gugur. Setiap pengecualian dicatat di `packaging/bidtech/README.md` › "Pengecualian aturan khusus fork Bidtech".
+- Fitur prototipe baru dari upstream dikurasi, lalu dimodifikasi bila perlu.
+
+## Jalur A: link prototipe
+
+### Masalah (diukur di production 2026-12-13)
+Link `/e14e0abb/masterkos-dashboard-kos-melati/mastersewa`, Chrome 1400×900:
+- Saat diam 127 FPS; saat scroll **2,5 FPS**, satu frame bisa sampai 715 ms.
+- Unduhan: wasm editor 30,8 MB (15 MB gzip). Saat memuat muncul dialog editor "Opening as a new file".
+- Pindah layar terasa berat. Ini dari membaca kode, belum diukur.
+
+### Penyebab
+- `pin_sidebars` (`apps/bidtech-portal/src/prototype.rs`) menandai sidebar sebagai `Fixed`. Akibatnya presenter memakai jalur scroll di dalam frame (`crates/ui-egui/src/present/layout.rs`).
+- Di jalur itu setiap langkah scroll membuat dokumen tampilan baru, sehingga seluruh frame dirender ulang di CPU, di thread utama (`present/actions.rs`).
+- Layar baru juga dirender sinkron saat pertama dibuka.
+- Halaman prototipe menjalankan editor utuh.
+
+### Keputusan operator
+- Link publik disajikan dari ekspor HTML prototipe FigCraft (`file.exportPrototypeHtml`), yang disempurnakan dengan:
+  - teks bisa diseleksi
+  - lapisan tertahan dan menempel
+  - overlay
+  - video
+  - *change to*
+  - **smart animate (dikerjakan sekarang)**
+  - mode device **dengan bingkai perangkat digambar**
+- HTML dibangun di latar belakang selama orang mendesain, bertahap: hanya bagian yang berubah yang dirender ulang. Saat link dibagikan, hasilnya sudah jadi.
+- Presenter wasm **juga diperbaiki**. Presenter ini tetap menjadi cadangan untuk prototipe yang memakai sesuatu yang belum bisa diputar HTML.
+
+### Arsitektur
+- **Satu generator, dua keluaran:**
+  - `SingleFile`: file offline seperti sekarang, gambar sebagai data URI.
+  - `Site`: aset ditulis sebagai file bernama hash isi.
+- **Layar berlapis:**
+  - gambar latar, yang dirender dari salinan dokumen dengan layer terpisah disembunyikan;
+  - di atasnya: lapisan tertahan dan menempel, komponen interaktif (satu gambar per varian), `<video>`, baris teks transparan, dan sprite smart animate.
+- **Cache per layer:** `same_picture` dipindah dari ui-egui ke `figcraft-render`. Layer yang tidak berubah memakai gambar lamanya. HTML-nya sendiri murah, jadi selalu dibuat ulang utuh.
+- **Skrip runtime menjadi file `.js` sungguhan** (`export_html/runtime/*.js`). Isinya dipindah apa adanya dulu, lalu diperluas.
+- **Builder di portal:**
+  - Pemicu: hook `PortalBackend::changed` di hub (dokumen live, tanpa ikut masuk sebagai pengunjung).
+  - Satu thread. Build dijalankan setelah 2 detik tanpa edit, paling lama tiap 10 detik selama orang mengedit.
+  - Aset disimpan di blob `protos/<code>/...`. Tabel `proto_builds` lewat migrasi 11. Dua build terakhir disimpan, aset yang tidak terpakai dibersihkan.
+  - HTML disajikan bila hasil build tidak memuat fitur yang masih diblokir; selain itu memakai presenter wasm.
+
+### Langkah
+- [ ] **A0 — Presenter wasm diperbaiki:**
+  - isi yang ter-scroll dan lapisan tertahan/menempel dirender sekali, lalu digabung dengan geseran tiap frame;
+  - layar tujuan link disiapkan saat diam;
+  - pemuat khusus prototipe (tanpa dialog editor);
+  - `pin_sidebars` tetap dipakai.
+  - Target: scroll MasterSewa ≥ 50 FPS.
+- [ ] **A1 — Restrukturisasi ekspor:** skrip menjadi file, sink keluaran, cache layer, `same_picture` dipindah. Tanpa perubahan perilaku; 36 tes tetap lulus.
+- [ ] **A2 — Builder dan penyajian di portal:**
+  - hook hub, thread builder, migrasi 11, blob, rute aset, cadangan wasm;
+  - poster layar pertama saat wasm dimuat.
+- [ ] **A3 — Tampilan dan teks:**
+  - mode penuhi lebar, muat layar, dan device dengan bingkai;
+  - lapisan tertahan dan menempel;
+  - teks bisa diseleksi (span transparan per baris dari `figcraft_text::layout_node`).
+- [ ] **A4 — Overlay:**
+  - tumpukan overlay, posisi (termasuk Manual dan relatif ke pemicu), latar gelap, tutup saat klik di luar;
+  - transisi terbalik saat ditutup;
+  - Back menutup overlay teratas; navigate membersihkan semua overlay.
+- [ ] **A5 — Video:**
+  - elemen `<video>` dengan autoplay, loop dan muted sesuai desain;
+  - aksi play/pause/mute/skip;
+  - pemicu "after video ends" dan "video time".
+- [ ] **A6 — Change to:**
+  - varian yang bisa dicapai dirender per keadaan, termasuk reflow auto layout lewat `normalize`;
+  - hotspot dan teks per keadaan;
+  - klik, hover (kembali saat kursor pergi), mouse enter/leave, after delay.
+- [ ] **A7 — Smart animate:**
+  - layer dicocokkan dengan `match_layers`;
+  - sprite dianimasikan bergaya FLIP (posisi, ukuran, putaran, transparansi, crossfade isi), layer tanpa pasangan memudar;
+  - berlaku untuk layar ke layar dan varian ke varian.
+
+Target: layar pertama HTML < 2 detik, scroll ≥ 55 FPS, scroll cadangan wasm ≥ 50 FPS. Tampilan HTML dibandingkan dengan presenter wasm (tangkapan layar Playwright) memakai file uji dengan satu contoh tiap fitur.
+
+## Jalur B: brief desain digabung dengan design system dan review upstream
+
+### Dasar
+Kritik brief desain MCP diterima operator (2026-12-13):
+- **Upstream lebih matang** dalam membuat token design system (`crates/agent/src/brief.rs`), memeriksa hasil (`design.audit`/`design.fix`, 26 aturan) dan template komponen starter.
+- **Brief portal lebih matang** dalam menggali kebutuhan (3 mode, asal jawaban, bertanya bertingkat), tersimpan antarsesi, dan bisa dipakai di portal.
+
+Keduanya digabung: kematangan upstream dipakai, kekurangannya ditambah sesuai kebutuhan Bidtech.
+
+### Langkah
+- [ ] **B4 — Perbaikan cara bertanya:**
+  - elicitation yang ditolak atau dibatalkan turun ke cara bertanya berikutnya (form `ui://`, lalu teks), bukan ke autopilot;
+  - autopilot hanya bila orangnya sendiri memilih "Lewati, putuskan sendiri";
+  - pilihan "Tanya lagi" mengizinkan ronde tambahan;
+  - asal jawaban dicatat (`via: elicitation|form|agent`).
+- [ ] **B1 — Satu perintah design system di engine:**
+  - generator upstream dipindah ke `figcraft-engine` sebagai `design.system {spec}`;
+  - `design.components` membuat Button, Input dan Card dari kit starter, **terikat ke variabel Theme dan Sizes dari spek**, sehingga warnanya mengikuti spek;
+  - tool `design_system` agen di dalam app memakai perintah yang sama;
+  - namespace `design.` dibuka untuk MCP portal.
+- [ ] **B2 — Deteksi design system disamakan:**
+  - design system = page `00 · Design System`;
+  - frame "Design System" lama tetap dihitung, tapi agen diminta memindahkannya;
+  - contoh di guide diganti dengan `design.system` + `design.components`.
+- [ ] **B3 — Cakupan brief diperluas:**
+  - tujuan, target dan audiens, fitur unggulan, halaman;
+  - isi setiap halaman, komponen per halaman;
+  - UX dan alur penggunaan, aturan dan pantangan, kenyamanan penggunaan, tata letak;
+  - spek design system;
+  - catatan siklus: peta halaman ke frame, temuan review, dan keputusan yang diasumsikan.
+- [ ] **B5 — "Siap" memeriksa isi:**
+  - nilai pengisi (`none`, `-`, `terserah`, dan sejenisnya) tidak dihitung;
+  - kalimat mode systematic: "default netral minimal, ditandai asumsi";
+  - versi brief untuk mencegah dua agen saling menimpa.
+- [ ] **B6 — Siklus gather → design system → build → cek → review → selesai:**
+  - **Cek UI:** `design.audit` ditambah aturan baru:
+    - isi instance masih bawaan;
+    - layer saling menimpa atau keluar dari induknya;
+    - spasi di luar variabel Sizes;
+    - ukuran (radius, huruf, ikon) di luar sistem.
+    - Lalu `design.fix` untuk yang aman diperbaiki.
+  - **Review UX:** agen menelusuri setiap alur dan setiap kasus halaman (kosong, error, loading, teks panjang, pertama kali, izin) terhadap alur, aturan dan pantangan di brief, mengkurasi, mengkritik dan memperbaiki.
+  - Perintah baru `proto.check` mencari link mati, layar tak terjangkau, layar tanpa jalan kembali, overlay tanpa tombol tutup, dan komponen interaktif tanpa keadaan.
+  - Konten dan tata letak yang diasumsikan dicatat ke field detail.
+- [ ] **B7 — Brief terlihat di editor:**
+  - layer dokumen Markdown "Design brief" di page `00 · Design System` (field dengan sumbernya, daftar asumsi, temuan review);
+  - suntingan orang di layer itu dibaca kembali dan dicatat sebagai jawaban orangnya.
+
+Belum bisa diuji agen: form `ui://` di claude.ai sungguhan (perlu operator).
+
+## Urutan gabungan
+Setiap langkah melalui fmt, clippy dan tes, lalu commit, push ke main, satu `gh run watch`, dan cek di production.
+
+- [x] 0. Rencana dicatat di dokumen ini dan di `progres.md`.
+- [ ] 1. A0: presenter wasm diperbaiki (bug production).
+- [ ] 2. B4: perbaikan cara bertanya.
+- [ ] 3. A1–A2: restrukturisasi ekspor, builder dan penyajian di portal.
+- [ ] 4. B1–B2: `design.system` dan `design.components`, allowlist, deteksi lewat page, guide.
+- [ ] 5. B3, B5, B6: brief diperluas, cek isi, siklus cek/review, aturan audit baru, `proto.check`.
+- [ ] 6. B7: brief di editor dengan suntingan dua arah.
+- [ ] 7. A3–A7: tampilan dan teks, overlay, video, change to, smart animate.
+
+Perkiraan kasar: 7–9 minggu.
+
+Pengecualian aturan yang akan dicatat di README:
+- skrip runtime `.js` di ekspor;
+- brief agen dipindah ke engine;
+- namespace `design.` dibuka untuk agen portal.

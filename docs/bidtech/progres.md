@@ -17,6 +17,16 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 
 ## Sedang dikerjakan
 
+**Link prototipe HTML dan brief desain gabungan** (disetujui operator 2026-12-13). Rincian, ukuran dan keputusan: [rencana-prototype-dan-brief.md](rencana-prototype-dan-brief.md).
+- [x] 0. Rencana dicatat.
+- [ ] 1. A0: presenter wasm diperbaiki (scroll 2,5 FPS di link MasterSewa, dialog editor saat memuat).
+- [ ] 2. B4: elicitation yang ditolak turun ke cara bertanya berikutnya, ronde tambahan, asal jawaban.
+- [ ] 3. A1–A2: restrukturisasi ekspor HTML, builder di latar belakang dan penyajian di portal dengan cadangan wasm.
+- [ ] 4. B1–B2: `design.system` dan `design.components` di engine, namespace `design.` untuk portal, deteksi page `00 · Design System`.
+- [ ] 5. B3, B5, B6: cakupan brief diperluas, cek isi, siklus cek/review, aturan audit baru, `proto.check`.
+- [ ] 6. B7: brief terlihat dan bisa dikoreksi di editor.
+- [ ] 7. A3–A7: tampilan dan teks bisa diseleksi, overlay, video, change to, smart animate.
+
 **Brief desain lewat agen** (permintaan operator 2026-12-12): agen menanyakan dulu apa yang dibutuhkan desain, atau memutuskan sendiri kalau orangnya tidak mau menjawab, lalu membuat design system sebelum layar.
 - [x] Brief per file di portal (migrasi 10: `briefs`, `brief_asks`), tool `design_brief`: field per tingkat (inti: tujuan, pengguna, platform, halaman; identitas: nama, logo, palet, font, gaya, referensi; detail), sumber tiap field (`user`, `chosen`, `assumed`), mode `guided` (bawaan), `autopilot` (dilewati/ditolak), `systematic` (spek rinci, tidak mengarang), `readiness` dan `next` (ask, assume setelah 2 ronde, decide, ask-missing, design-system sampai ada variabel atau frame "Design System", build). Perubahan atomik dan dibatasi ukurannya; pelihat hanya membaca.
 - [x] Pengingat sekali per sesi per file pada tool membangun pertama (`batch`, `create_node`, `place_*`, `import_dom`) bila inti brief kosong dan mode bukan systematic; tidak pernah menggagalkan panggilan.
