@@ -376,10 +376,15 @@ impl Brief {
                 "say": "Make the design system first: colour variables, text styles, a spacing scale and base components, drawn in a frame named \"Design System\" beside the screens (bidtech://guide/design-brief, \"Design system\"). Then set designSystem {status: \"made\", frame: <id>}.",
             });
         }
-        json!({
-            "step": "build",
-            "say": "Build the screens with the design system's variables, text styles and components, realistic content and every state (empty, error, loading); check them with screenshots and the checklist, then summarise what the person said, chose and what you assumed.",
-        })
+        let say = match self.mode {
+            Mode::Systematic => {
+                "Build exactly the screens and contents the spec lists, with the design system's variables, text styles and components; add nothing it doesn't ask for (offer extra states or screens in your summary instead). Check them with screenshots and the checklist, then summarise what the person specified and what stayed empty."
+            }
+            _ => {
+                "Build the screens with the design system's variables, text styles and components, realistic content and every state (empty, error, loading); check them with screenshots and the checklist, then summarise what the person said, chose and what you assumed."
+            }
+        };
+        json!({"step": "build", "say": say})
     }
 }
 
@@ -487,7 +492,15 @@ mod tests {
         b.set(&identity, Source::Assumed).unwrap();
         assert!(b.ready());
         assert_eq!(b.next(&ds)["step"], "design-system");
-        assert_eq!(b.next(&DesignSystem { variables: 3, ..DesignSystem::default() })["step"], "build");
+        let with_ds = DesignSystem { variables: 3, ..DesignSystem::default() };
+        assert_eq!(b.next(&with_ds)["step"], "build");
+        b.mode = Mode::Systematic;
+        assert_ne!(
+            b.next(&with_ds)["say"],
+            Brief { mode: Mode::Guided, ..b.clone() }.next(&with_ds)["say"],
+            "a spec is built as given, without extra states"
+        );
+        b.mode = Mode::Guided;
         assert!(b.assumed().contains(&"palette") && !b.assumed().contains(&"purpose"));
     }
 
