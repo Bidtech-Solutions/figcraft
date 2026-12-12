@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use craft_image_codecs::{ChannelLayout, SampleType};
 use figcraft_color::{ColorProfile, ImageFilters, ImagePaint, PaintKind};
 use figcraft_doc::{Document, ImageData, NodeId};
-use figcraft_format::video::{Clip, Player};
+use figcraft_format::video::{Clip, LivePlayer, Player};
 use tiny_skia::Pixmap;
 
 use crate::image_stats::{self, Step};
@@ -567,6 +567,12 @@ fn premultiplied_rgba(w: u32, h: u32, rgba: &[u8]) -> Option<Pixmap> {
         return None;
     }
     let mut p = Pixmap::new(w, h)?;
+    // An opaque picture (every video frame) is premultiplied as it is: one copy.
+    let len = p.data().len();
+    if rgba.len() == len && rgba.chunks_exact(4).all(|c| c[3] == 255) {
+        p.data_mut().copy_from_slice(rgba);
+        return Some(p);
+    }
     for (dst, src) in p.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(rgba.chunks_exact(4)) {
         let a = u32::from(src.get(3).copied().unwrap_or(255));
         let pm = |c: u8| ((u32::from(c) * a + 127) / 255) as u8;
@@ -947,6 +953,66 @@ fn player(hash: &str, data: Option<&ImageData>) -> Option<Arc<Mutex<Player>>> {
     p
 }
 
+type LivePlayers = HashMap<String, Option<Arc<Mutex<LivePlayer>>>>;
+
+fn live_players() -> &'static Mutex<LivePlayers> {
+    static C: OnceLock<Mutex<LivePlayers>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The live player of video `hash` ([`LivePlayer`]: decoding apart from this thread, through the
+/// backend the app registered), made on first use; `None` without a backend, for anything that
+/// isn't a video, or once the backend failed on it (the video then plays through [`player`]).
+fn live_player(hash: &str, data: Option<&ImageData>) -> Option<Arc<Mutex<LivePlayer>>> {
+    figcraft_format::video_backend::live_backend()?;
+    let mut c = live_players().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(p) = c.get(hash) {
+        let failed = p.as_ref().is_some_and(|p| p.lock().unwrap_or_else(std::sync::PoisonError::into_inner).failed());
+        if failed {
+            c.insert(hash.to_string(), None);
+            return None;
+        }
+        return p.clone();
+    }
+    let p = data?.bytes().and_then(Clip::open).and_then(LivePlayer::new).map(|p| Arc::new(Mutex::new(p)));
+    if c.values().flatten().count() >= MAX_PLAYERS || c.len() > 256 {
+        c.clear();
+    }
+    c.insert(hash.to_string(), p.clone());
+    p
+}
+
+/// The pixmap made last from each live video's picture: the canvas draws a frame in bands, each
+/// asking for it, and the picture only changes when a new one arrives.
+type LivePixmaps = HashMap<String, (Arc<Vec<u8>>, [u32; 8], ColorProfile, Arc<Pixmap>)>;
+
+fn live_pixmaps() -> &'static Mutex<LivePixmaps> {
+    static C: OnceLock<Mutex<LivePixmaps>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// How many new pictures video `hash`'s live player has shown (a second apart, two readings give
+/// the frames a second it shows); `None` when it plays through [`player`].
+pub fn live_frames_shown(hash: &str) -> Option<u64> {
+    let c = live_players().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let p = c.get(hash)?.as_ref()?;
+    Some(p.lock().unwrap_or_else(std::sync::PoisonError::into_inner).shown_count())
+}
+
+/// Whether videos play from a decoder apart from the canvas (installed by the web app), so a
+/// playing video's pictures can be shown without redrawing the page ([`live_picture`]).
+pub fn plays_live() -> bool {
+    figcraft_format::video_backend::live_backend().is_some()
+}
+
+/// The straight-RGBA picture (width, height, pixels) video `hash` shows `t` seconds in from its
+/// live decoder: the newest that has arrived, `None` before one has or without a live decoder.
+pub fn live_picture(hash: &str, data: Option<&ImageData>, t: f64) -> Option<(u32, u32, Arc<Vec<u8>>)> {
+    let p = live_player(hash, data)?;
+    let picture = p.lock().unwrap_or_else(std::sync::PoisonError::into_inner).frame_at(t)?;
+    Some((picture.width, picture.height, picture.rgba))
+}
+
 /// Video `hash`'s length and the seconds each frame shows; `None` for anything that isn't a video.
 pub fn video_timing(hash: &str, data: Option<&ImageData>) -> Option<(f64, f64)> {
     let p = player(hash, data)?;
@@ -982,7 +1048,31 @@ fn video_frame(hash: &str, data: Option<&ImageData>, filters: &ImageFilters, pro
     if video_clock(hash, data, t)?.0 == 0 {
         return None;
     }
-    let picture = player(hash, data)?.lock().unwrap_or_else(std::sync::PoisonError::into_inner).frame_at(t)?;
+    // Live, the picture that has arrived from a decoder apart from this thread (none yet: the
+    // still frame shows, rather than decoding here); without one, decoded here.
+    let picture = match live_player(hash, data) {
+        Some(p) => {
+            let picture = p.lock().unwrap_or_else(std::sync::PoisonError::into_inner).frame_at(t)?;
+            // The same picture as last time: the pixmap made then.
+            let f = fkey(filters);
+            let mut c = live_pixmaps().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((rgba, cf, cp, pm)) = c.get(hash)
+                && Arc::ptr_eq(rgba, &picture.rgba)
+                && (*cf, *cp) == (f, profile)
+            {
+                return Some(pm.clone());
+            }
+            let mut pm = premultiplied_rgba(picture.width, picture.height, &picture.rgba)?;
+            finish(&mut pm, filters, profile);
+            let pm = Arc::new(pm);
+            if c.len() > MAX_PLAYERS {
+                c.clear();
+            }
+            c.insert(hash.to_string(), (picture.rgba.clone(), f, profile, pm.clone()));
+            return Some(pm);
+        }
+        None => player(hash, data)?.lock().unwrap_or_else(std::sync::PoisonError::into_inner).frame_at(t)?,
+    };
     let mut p = premultiplied_rgba(picture.width, picture.height, &picture.rgba)?;
     finish(&mut p, filters, profile);
     Some(Arc::new(p))

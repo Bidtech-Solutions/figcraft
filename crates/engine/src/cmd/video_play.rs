@@ -53,6 +53,15 @@ fn timing(doc: &Document, id: NodeId) -> Option<(f64, f64, bool)> {
     Some((total, frame, img.video.looping))
 }
 
+/// The image hash of layer `id`'s first video fill.
+fn video_hash(doc: &Document, id: NodeId) -> Option<String> {
+    let k = *video_fills(doc, id).first()?;
+    match &doc.node(id)?.fills.get(k)?.kind {
+        PaintKind::Image(img) => Some(img.image.clone()),
+        _ => None,
+    }
+}
+
 /// Where layer `id`'s video is at clock `now` on tab `ds` (at its start, paused, before anything
 /// played it). `None` when the layer has no video fill that plays here.
 pub fn view(ds: &DocState, id: NodeId, now: f64) -> Option<VideoView> {
@@ -119,7 +128,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "video.state",
             "Video playback state",
-            "{ids?}  reads where each layer's video fill is on the canvas: seconds in, its length and whether it plays → {videos: [{id, secs, duration, playing, loop}], sound: false}",
+            "{ids?}  reads where each layer's video fill is on the canvas: seconds in, its length and whether it plays, and (where the browser decodes it apart from the page) how many new pictures it has shown so far → {videos: [{id, secs, duration, playing, loop, framesShown}], sound: false}",
             false,
             state
         ),
@@ -146,7 +155,9 @@ fn answer(ds: &DocState, ids: &[NodeId], now: f64) -> Value {
         .iter()
         .filter_map(|&id| {
             let v = view(ds, id, now)?;
-            Some(json!({"id": id, "secs": v.secs, "duration": v.total, "playing": v.playing, "loop": v.looping}))
+            // Pictures the live decoder has shown so far (none: decoded on this thread).
+            let shown = video_hash(&ds.doc, id).and_then(|h| figcraft_render::images::live_frames_shown(&h));
+            Some(json!({"id": id, "secs": v.secs, "duration": v.total, "playing": v.playing, "loop": v.looping, "framesShown": shown}))
         })
         .collect();
     json!({"videos": videos, "sound": false})

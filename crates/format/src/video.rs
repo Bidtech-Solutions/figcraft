@@ -13,13 +13,14 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use craft_color::{Matrix, Range, Ycbcr8};
-use craft_media::CodecParams;
 use craft_media::isobmff::{self, CodecConfig, Mp4File, Track, TrackKind};
 use craft_media::matroska::{self, MkvFile};
+use craft_media::{CodecId, CodecParams};
 use craft_video::frame::{ColorFamily, Plane, VideoFrame};
 use craft_video::{TrackDecoder, TrackDecoderOptions, VideoError};
 
 use crate::movie::looks_like_webm;
+use crate::video_backend::{CodecInfo, DecodedFrame, FrameSource, avc_codec_string, live_backend};
 
 /// The largest side of a video that plays.
 pub const MAX_SIDE: u32 = 8192;
@@ -155,6 +156,22 @@ impl Clip {
             clip.timing = (secs, secs / durations.len() as f64);
         }
         clip
+    }
+
+    /// What a live backend needs to decode the track ([`crate::video_backend::CodecInfo`]): H.264,
+    /// VP9 and AV1 (`None` for another codec).
+    pub fn codec_info(&self) -> Option<CodecInfo> {
+        let p = self.params()?;
+        let (width, height) = (p.width.unwrap_or(0), p.height.unwrap_or(0));
+        let (codec, description) = match p.codec {
+            CodecId::H264 => (avc_codec_string(&p.extradata)?, Some(p.extradata.clone())),
+            // Profile 0, level 1, 8 bits; and AV1 main profile, level 4.0, 8 bits: the decoder
+            // reads the rest from the stream.
+            CodecId::Vp9 => ("vp09.00.10.08".to_string(), None),
+            CodecId::Av1 => ("av01.0.08M.08".to_string(), (!p.extradata.is_empty()).then(|| p.extradata.clone())),
+            _ => return None,
+        };
+        Some(CodecInfo { codec, description, width, height })
     }
 
     /// Whether each sample, in decode order, is a key frame: decoding can start there.
@@ -342,6 +359,187 @@ impl Player {
         self.next = at;
         self.queue.clear();
         self.shown = None;
+    }
+}
+
+/// Samples sent ahead of the clock, in seconds: enough for the decoder to keep up, few enough that
+/// a seek or the loop's end drops little.
+const AHEAD_SECS: f64 = 0.5;
+/// The most samples in the decoder at once.
+const MAX_IN_FLIGHT: usize = 12;
+/// The most decoded pictures kept waiting for their time.
+const MAX_READY: usize = 24;
+
+/// A clip played through a [`FrameSource`] that decodes apart from the caller (the browser's
+/// WebCodecs in a Web Worker): [`LivePlayer::frame_at`] sends the samples about to show and takes
+/// the newest picture that has arrived, never waiting for one. A picture that comes too late is
+/// passed over; until the first arrives after a seek, the last one shown stays.
+pub struct LivePlayer {
+    clip: Clip,
+    source: Box<dyn FrameSource>,
+    pts: Vec<i64>,
+    sync: Vec<bool>,
+    keys: Vec<(usize, i64)>,
+    /// The next sample to send (decode order).
+    next: usize,
+    /// The decoder was told the track ended.
+    flushed: bool,
+    /// Pictures arrived and not shown yet, by presentation time.
+    ready: Vec<DecodedFrame>,
+    /// The picture showing, and its time (`None` after a restart: the picture stays, its time
+    /// no longer says where decoding is).
+    shown: Option<(Option<i64>, Picture)>,
+    /// Pictures shown so far (each a new one).
+    shown_count: u64,
+}
+
+impl LivePlayer {
+    /// A live player for `clip` through the registered backend; `None` without one, or when it
+    /// can't take the clip's codec.
+    pub fn new(clip: Clip) -> Option<LivePlayer> {
+        let backend = live_backend()?;
+        let source = backend(&clip.codec_info()?)?;
+        Some(LivePlayer::with_source(clip, source))
+    }
+
+    /// A live player for `clip` through `source`.
+    pub fn with_source(clip: Clip, source: Box<dyn FrameSource>) -> LivePlayer {
+        let pts = clip.pts();
+        let sync = clip.sync();
+        let keys = key_frames(&sync, &pts);
+        LivePlayer { clip, source, pts, sync, keys, next: 0, flushed: false, ready: Vec::new(), shown: None, shown_count: 0 }
+    }
+
+    pub fn clip(&self) -> &Clip {
+        &self.clip
+    }
+
+    /// The backend can't play this clip: play it through [`Player`] instead.
+    pub fn failed(&self) -> bool {
+        self.source.failed()
+    }
+
+    /// Pictures shown so far: two readings a second apart give the frames a second it shows.
+    pub fn shown_count(&self) -> u64 {
+        self.shown_count
+    }
+
+    /// The picture for `secs` into the clip (it loops) that has arrived: the newest not later than
+    /// `secs`, else the last one shown; `None` before any has come.
+    pub fn frame_at(&mut self, secs: f64) -> Option<Picture> {
+        let (total, _) = self.clip.timing();
+        let secs = if secs.is_finite() && secs > 0.0 && total > 0.0 { secs.rem_euclid(total) } else { 0.0 };
+        let target = self.clip.first.saturating_add((secs * self.clip.rate) as i64);
+        let key = self.keys.iter().rev().find(|(_, shows)| *shows <= target).map_or(0, |(i, _)| *i);
+        let back = self.shown.as_ref().and_then(|(pts, _)| *pts).is_some_and(|pts| pts > target);
+        if back || key > self.next {
+            self.restart(key);
+        }
+        // The samples about to show, as many as the decoder takes.
+        let ahead = target.saturating_add((AHEAD_SECS * self.clip.rate) as i64);
+        while self.source.in_flight() < MAX_IN_FLIGHT
+            && let Some(&pts) = self.pts.get(self.next)
+            && pts <= ahead
+        {
+            let index = self.next;
+            self.next += 1;
+            if let Some(data) = self.clip.read(index) {
+                self.source.decode(data, pts, self.sync.get(index).copied().unwrap_or(false));
+            }
+        }
+        if self.next >= self.pts.len() && !self.flushed {
+            self.source.flush();
+            self.flushed = true;
+        }
+        self.ready.extend(self.source.poll());
+        self.ready.sort_by_key(|f| f.pts);
+        // The newest due picture shows; the ones before it are late and go.
+        if let Some(i) = self.ready.iter().rposition(|f| f.pts <= target) {
+            let f = self.ready.remove(i);
+            self.ready.drain(..i);
+            let picture = Picture { width: f.width, height: f.height, rgba: Arc::new(f.rgba) };
+            self.shown = Some((Some(f.pts), picture));
+            self.shown_count += 1;
+        }
+        if self.ready.len() > MAX_READY {
+            let extra = self.ready.len() - MAX_READY;
+            self.ready.drain(..extra);
+        }
+        self.shown.as_ref().map(|(_, p)| p.clone())
+    }
+
+    /// Send again from sample `at` (a key frame, or the top), keeping the picture showing.
+    fn restart(&mut self, at: usize) {
+        self.source.reset();
+        self.next = at;
+        self.flushed = false;
+        self.ready.clear();
+        if let Some((pts, _)) = &mut self.shown {
+            *pts = None;
+        }
+    }
+}
+
+/// The decoder in this crate behind [`FrameSource`]: each sample is decoded as it is sent. Tests
+/// play [`LivePlayer`] through it; it decodes on the caller's thread, so an app plays through
+/// [`Player`] when it has no backend of its own.
+pub struct SoftwareSource {
+    decoder: TrackDecoder,
+    params: CodecParams,
+    out: Vec<DecodedFrame>,
+    in_flight: usize,
+}
+
+impl SoftwareSource {
+    pub fn new(clip: &Clip) -> Option<SoftwareSource> {
+        let params = clip.params()?;
+        let decoder = TrackDecoder::with_options(&params, DECODER).ok()?;
+        Some(SoftwareSource { decoder, params, out: Vec::new(), in_flight: 0 })
+    }
+
+    fn take(&mut self, frames: Vec<VideoFrame>) {
+        self.in_flight = self.in_flight.saturating_sub(frames.len());
+        for f in frames {
+            if let Some(rgba) = rgba(&f) {
+                self.out.push(DecodedFrame { pts: f.pts.unwrap_or(0), width: f.width(), height: f.height(), rgba });
+            }
+        }
+    }
+}
+
+impl FrameSource for SoftwareSource {
+    fn decode(&mut self, sample: Vec<u8>, pts: i64, _key: bool) {
+        self.in_flight += 1;
+        let frames = self.decoder.decode(&sample, pts).unwrap_or_default();
+        self.take(frames);
+    }
+
+    fn flush(&mut self) {
+        let frames = self.decoder.flush().unwrap_or_default();
+        self.take(frames);
+        self.in_flight = 0;
+    }
+
+    fn reset(&mut self) {
+        if self.decoder.reset().is_err()
+            && let Ok(d) = TrackDecoder::with_options(&self.params, DECODER)
+        {
+            self.decoder = d;
+        }
+        self.out.clear();
+        self.in_flight = 0;
+    }
+
+    fn poll(&mut self) -> Vec<DecodedFrame> {
+        std::mem::take(&mut self.out)
+    }
+
+    fn in_flight(&self) -> usize {
+        self.in_flight
+    }
+
+    fn failed(&self) -> bool {
+        false
     }
 }
 

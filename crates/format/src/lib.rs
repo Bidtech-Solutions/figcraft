@@ -44,6 +44,7 @@ pub mod thumbnail;
 mod version_store;
 #[cfg_attr(all(target_arch = "wasm32", not(feature = "web-video")), path = "video_web.rs")]
 pub mod video;
+pub mod video_backend;
 pub mod xd;
 
 pub use density::{pixel_density, placed_size};

@@ -66,6 +66,33 @@ impl Player {
     }
 }
 
+/// A clip played live; never made in the browser without the decoders.
+pub struct LivePlayer {
+    clip: Clip,
+}
+
+impl LivePlayer {
+    pub fn new(_clip: Clip) -> Option<LivePlayer> {
+        None
+    }
+
+    pub fn clip(&self) -> &Clip {
+        &self.clip
+    }
+
+    pub fn failed(&self) -> bool {
+        true
+    }
+
+    pub fn shown_count(&self) -> u64 {
+        0
+    }
+
+    pub fn frame_at(&mut self, _secs: f64) -> Option<Picture> {
+        None
+    }
+}
+
 /// No video has a first frame in the browser.
 pub fn poster(_bytes: &[u8]) -> Option<Picture> {
     None
@@ -87,7 +114,7 @@ impl Player {
 
 #[cfg(test)]
 mod tests {
-    use super::{Clip, EXTENSIONS, MAX_SIDE, Picture, Player, UNAVAILABLE, looks_like_movie, poster, size};
+    use super::{Clip, EXTENSIONS, LivePlayer, MAX_SIDE, Picture, Player, UNAVAILABLE, looks_like_movie, poster, size};
     use std::sync::Arc;
 
     const MP4: &[u8] = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2";
@@ -104,6 +131,10 @@ mod tests {
         assert!(size(MP4).is_none());
         assert!(poster(MP4).is_none());
         assert!(Player::new(Clip::for_tests()).is_none());
+        assert!(LivePlayer::new(Clip::for_tests()).is_none());
+        let mut live = LivePlayer { clip: Clip::for_tests() };
+        assert!(live.failed() && live.shown_count() == 0 && live.frame_at(1.0).is_none());
+        let _ = live.clip();
         let clip = Clip::for_tests();
         assert_eq!(clip.timing(), (0.0, f64::INFINITY));
         let mut player = Player::for_tests();

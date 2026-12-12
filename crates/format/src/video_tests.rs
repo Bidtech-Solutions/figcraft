@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use craft_video::frame::{ColorFamily, Plane, Samples, Subsampling, VideoFrame};
 
-use crate::video::{Clip, Player, poster, rgba, test_clip, test_clip_keyed, test_mkv, test_vp9_webm, test_webm};
+use crate::video::{Clip, LivePlayer, Player, SoftwareSource, poster, rgba, test_clip, test_clip_keyed, test_mkv, test_vp9_webm, test_webm};
+use crate::video_backend::{DecodedFrame, FrameSource};
 
 const SIDE: u32 = 32;
 
@@ -70,6 +71,89 @@ fn a_seek_decodes_from_the_last_key_frame_and_shows_the_same_frame() {
     let back = grey(&seek.frame_at(3.25).unwrap());
     assert!(seek.decoded - before < 30, "going back decodes one key frame's run: {}", seek.decoded - before);
     assert!(back < got, "an earlier frame is darker: {back} < {got}");
+}
+
+/// [`SoftwareSource`] counting the samples sent, and holding its pictures back until told.
+struct Counting {
+    inner: SoftwareSource,
+    sent: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    held: Vec<DecodedFrame>,
+    hold: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl FrameSource for Counting {
+    fn decode(&mut self, sample: Vec<u8>, pts: i64, key: bool) {
+        self.sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.decode(sample, pts, key);
+    }
+    fn flush(&mut self) {
+        self.inner.flush();
+    }
+    fn reset(&mut self) {
+        self.held.clear();
+        self.inner.reset();
+    }
+    fn poll(&mut self) -> Vec<DecodedFrame> {
+        self.held.extend(self.inner.poll());
+        if self.hold.load(std::sync::atomic::Ordering::Relaxed) { Vec::new() } else { std::mem::take(&mut self.held) }
+    }
+    fn in_flight(&self) -> usize {
+        self.inner.in_flight()
+    }
+    fn failed(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_live_player_shows_the_newest_picture_due_and_sends_only_a_little_ahead() {
+    use std::sync::Arc as A;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    // Six seconds at 10 frames a second, a key frame every 10, each frame its own grey.
+    let lumas: Vec<u8> = (0..60u8).map(|i| 20 + i * 3).collect();
+    let bytes = test_clip_keyed(&lumas, Some(10)).unwrap();
+    let clip = || Clip::open(Arc::new(bytes.clone())).unwrap();
+    let (sent, hold) = (A::new(AtomicUsize::new(0)), A::new(AtomicBool::new(false)));
+    let source = Counting { inner: SoftwareSource::new(&clip()).unwrap(), sent: sent.clone(), held: Vec::new(), hold: hold.clone() };
+    let mut live = LivePlayer::with_source(clip(), Box::new(source));
+    let mut exact = Player::new(clip()).unwrap();
+    let want = |p: &mut Player, t: f64| grey(&p.frame_at(t).unwrap());
+
+    // Played on, it shows the frame the synchronous player shows, sending about half a second ahead.
+    let mut last = 0;
+    for k in 0..20 {
+        let t = f64::from(k) * 0.1 + 0.05;
+        let got = grey(&live.frame_at(t).expect("a picture"));
+        assert!(got.abs_diff(want(&mut exact, t)) <= 3, "at {t}: {got}");
+        assert!(got >= last, "frames go on in order: {got} after {last}");
+        last = got;
+        assert!(
+            sent.load(Ordering::Relaxed) <= k as usize + 1 + 6,
+            "never far ahead of the clock: {} sent at frame {k}",
+            sent.load(Ordering::Relaxed)
+        );
+    }
+    assert_eq!(live.shown_count(), 20);
+
+    // A decoder falling behind: the newest picture that has arrived shows (an earlier one), and
+    // once the rest arrive only the one due shows, the late ones passed over.
+    hold.store(true, Ordering::Relaxed);
+    let lagging = grey(&live.frame_at(2.95).unwrap());
+    assert!(lagging + 3 < want(&mut exact, 2.95), "behind, an earlier picture shows: {lagging}");
+    hold.store(false, Ordering::Relaxed);
+    let shown = live.shown_count();
+    let caught_up = grey(&live.frame_at(3.05).unwrap());
+    assert!(caught_up.abs_diff(want(&mut exact, 3.05)) <= 3, "it catches up to the frame due: {caught_up}");
+    assert_eq!(live.shown_count(), shown + 1, "the late pictures are passed over, not shown one by one");
+
+    // A seek far ahead sends from the key frame before it, not every sample in between.
+    let at = sent.load(Ordering::Relaxed);
+    let far = grey(&live.frame_at(5.55).unwrap());
+    assert!(far.abs_diff(want(&mut exact, 5.55)) <= 3, "a seek shows the frame there: {far}");
+    assert!(sent.load(Ordering::Relaxed) - at < 20, "a seek sends one key frame's run: {}", sent.load(Ordering::Relaxed) - at);
+    // And back to the start, as the loop does.
+    let start = grey(&live.frame_at(0.05).unwrap());
+    assert!(start.abs_diff(want(&mut exact, 0.05)) <= 3, "back at the start: {start}");
 }
 
 #[test]
