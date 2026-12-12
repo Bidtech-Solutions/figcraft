@@ -4,7 +4,7 @@
 // back as straight RGBA in a transferred buffer, tagged with the generation it was sent in, so the
 // page drops pictures from before a seek.
 //
-// Messages in:  {type: "config", codec, description?}
+// Messages in:  {type: "config", codec, description?, turns?}
 //               {type: "chunk", gen, pts, key, data: ArrayBuffer}
 //               {type: "flush", gen}   {type: "reset", gen}
 // Messages out: {type: "frame", gen, pts, w, h, buf: ArrayBuffer}   {type: "error", reason}
@@ -16,11 +16,31 @@ let gen = 0;
 let waiting = [];
 let canvas = null;
 let failed = false;
+// Quarter turns clockwise each picture takes to show upright (a phone's portrait video: 1).
+let turns = 0;
 
 function fail(reason) {
   if (failed) return;
   failed = true;
   postMessage({ type: "error", reason: String(reason) });
+}
+
+// A picture's RGBA turned `turns` quarter turns clockwise, with its new size.
+function upright({ w, h, buf }) {
+  if (turns % 4 === 0) return { w, h, buf };
+  const src = new Uint32Array(buf);
+  const out = new Uint32Array(src.length);
+  const t = turns % 4;
+  const ow = t === 2 ? w : h;
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      const nx = t === 1 ? h - 1 - y : t === 2 ? w - 1 - x : y;
+      const ny = t === 1 ? x : t === 2 ? h - 1 - y : w - 1 - x;
+      out[ny * ow + nx] = src[row + x];
+    }
+  }
+  return t === 2 ? { w, h, buf: out.buffer } : { w: h, h: w, buf: out.buffer };
 }
 
 // One picture as RGBA: VideoFrame.copyTo converts it where the browser can, else it is drawn on
@@ -46,6 +66,7 @@ function output(frame) {
   const sentIn = gen;
   const pts = frame.timestamp;
   rgba(frame)
+    .then(upright)
     .then(({ w, h, buf }) => {
       frame.close();
       if (sentIn === gen) postMessage({ type: "frame", gen: sentIn, pts, w, h, buf }, [buf]);
@@ -74,6 +95,7 @@ onmessage = async (e) => {
   const m = e.data;
   if (m.type === "config") {
     config = { codec: m.codec, optimizeForLatency: true };
+    turns = m.turns | 0;
     if (m.description) config.description = m.description;
     try {
       const s = await VideoDecoder.isConfigSupported(config);

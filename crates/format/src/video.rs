@@ -53,9 +53,39 @@ pub struct Clip {
     timing: (f64, f64),
 }
 
-/// A track's picture size in pixels, as it describes it.
+/// A track's picture size in pixels as it shows, upright (see [`track_turns`]).
 fn track_size(t: &Track) -> (u32, u32) {
-    t.video().map_or((0, 0), |v| (u32::from(v.width), u32::from(v.height)))
+    let (w, h) = t.video().map_or((0, 0), |v| (u32::from(v.width), u32::from(v.height)));
+    if track_turns(t) % 2 == 1 { (h, w) } else { (w, h) }
+}
+
+/// Quarter turns clockwise an MP4 or MOV track's pictures take to show as its matrix says: a
+/// phone's portrait video is stored on its side with a turn of 1 (other matrices: none).
+fn track_turns(t: &Track) -> u8 {
+    t.display_rotation().unwrap_or(0)
+}
+
+/// Straight RGBA `rgba` of `w` × `h` turned `turns` quarter turns clockwise, with its new size.
+pub(crate) fn upright(w: u32, h: u32, rgba: Vec<u8>, turns: u8) -> (u32, u32, Vec<u8>) {
+    let turns = turns % 4;
+    let (wu, hu) = (w as usize, h as usize);
+    if turns == 0 || rgba.len() != wu * hu * 4 {
+        return (w, h, rgba);
+    }
+    let mut out = vec![0u8; rgba.len()];
+    let (ow, oh) = if turns == 2 { (wu, hu) } else { (hu, wu) };
+    for y in 0..hu {
+        for x in 0..wu {
+            let (nx, ny) = match turns {
+                1 => (hu - 1 - y, x),
+                2 => (wu - 1 - x, hu - 1 - y),
+                _ => (y, wu - 1 - x),
+            };
+            let (from, to) = ((y * wu + x) * 4, (ny * ow + nx) * 4);
+            out[to..to + 4].copy_from_slice(&rgba[from..from + 4]);
+        }
+    }
+    (ow as u32, oh as u32, out)
 }
 
 /// A WebM track's picture size in pixels, as it describes it.
@@ -170,7 +200,7 @@ impl Clip {
             CodecId::Av1 => ("av01.0.08M.08".to_string(), (!p.extradata.is_empty()).then(|| p.extradata.clone())),
             _ => return None,
         };
-        Some(CodecInfo { codec, description, width, height })
+        Some(CodecInfo { codec, description, width, height, turns: self.turns() })
     }
 
     /// Whether each sample, in decode order, is a key frame: decoding can start there.
@@ -200,6 +230,14 @@ impl Clip {
     }
 
     /// What the decoder needs to know of the track.
+    /// Quarter turns clockwise the clip's pictures take to show upright ([`track_turns`]).
+    fn turns(&self) -> u8 {
+        match &self.movie {
+            Movie::Mp4(f) => f.tracks.get(self.track).map_or(0, track_turns),
+            Movie::Mkv(_) => 0,
+        }
+    }
+
     fn params(&self) -> Option<CodecParams> {
         match &self.movie {
             Movie::Mp4(f) => f.tracks.get(self.track).map(Track::codec_params),
@@ -317,7 +355,8 @@ impl Player {
             }
         }
         if let Some(f) = due {
-            let picture = Picture { width: f.width(), height: f.height(), rgba: Arc::new(rgba(&f)?) };
+            let (width, height, rgba) = upright(f.width(), f.height(), rgba(&f)?, self.clip.turns());
+            let picture = Picture { width, height, rgba: Arc::new(rgba) };
             self.shown = Some((f.pts.unwrap_or(target), picture));
         }
         self.shown.as_ref().map(|(_, p)| p.clone())
@@ -485,6 +524,8 @@ impl LivePlayer {
 pub struct SoftwareSource {
     decoder: TrackDecoder,
     params: CodecParams,
+    /// Quarter turns clockwise each picture takes ([`Clip::turns`]).
+    turns: u8,
     out: Vec<DecodedFrame>,
     in_flight: usize,
 }
@@ -493,14 +534,15 @@ impl SoftwareSource {
     pub fn new(clip: &Clip) -> Option<SoftwareSource> {
         let params = clip.params()?;
         let decoder = TrackDecoder::with_options(&params, DECODER).ok()?;
-        Some(SoftwareSource { decoder, params, out: Vec::new(), in_flight: 0 })
+        Some(SoftwareSource { decoder, params, turns: clip.turns(), out: Vec::new(), in_flight: 0 })
     }
 
     fn take(&mut self, frames: Vec<VideoFrame>) {
         self.in_flight = self.in_flight.saturating_sub(frames.len());
         for f in frames {
             if let Some(rgba) = rgba(&f) {
-                self.out.push(DecodedFrame { pts: f.pts.unwrap_or(0), width: f.width(), height: f.height(), rgba });
+                let (width, height, rgba) = upright(f.width(), f.height(), rgba, self.turns);
+                self.out.push(DecodedFrame { pts: f.pts.unwrap_or(0), width, height, rgba });
             }
         }
     }

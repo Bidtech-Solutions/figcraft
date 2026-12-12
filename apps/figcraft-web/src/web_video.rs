@@ -89,6 +89,7 @@ fn make(info: &CodecInfo) -> Option<Box<dyn FrameSource>> {
     let msg = js_sys::Object::new();
     set(&msg, "type", &JsValue::from_str("config"));
     set(&msg, "codec", &JsValue::from_str(&info.codec));
+    set(&msg, "turns", &JsValue::from(info.turns));
     if let Some(d) = &info.description {
         set(&msg, "description", &js_sys::Uint8Array::from(d.as_slice()));
     }

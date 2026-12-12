@@ -403,3 +403,15 @@ fn an_encoded_video_shows_its_frames_in_order_and_ends_at_its_length() {
     let greys: Vec<u8> = [0.0, 0.1, 0.2, 0.3, 0.42].iter().map(|t| grey(&player.frame_at(*t).unwrap())).collect();
     assert!(greys.windows(2).all(|w| w[0] < w[1]), "{greys:?}");
 }
+
+#[test]
+fn a_portrait_phone_video_is_turned_upright() {
+    // 2 × 1: a red pixel left of a blue one; a quarter turn clockwise stands them top over bottom.
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    let wide = [red, blue].concat();
+    let (w, h, tall) = crate::video::upright(2, 1, wide.clone(), 1);
+    assert!(h > w, "turned on its side: {w} × {h}");
+    assert_eq!(&tall[..4], &red, "what was on the left is on top");
+    let (_, _, back) = crate::video::upright(w, h, tall, 3);
+    assert_eq!(back, wide, "three more quarter turns bring it back");
+}

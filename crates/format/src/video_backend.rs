@@ -20,6 +20,9 @@ pub struct CodecInfo {
     pub description: Option<Vec<u8>>,
     pub width: u32,
     pub height: u32,
+    /// Quarter turns clockwise each picture takes to show upright (a phone's portrait video: 1);
+    /// a backend hands its pictures over turned.
+    pub turns: u8,
 }
 
 /// A decoded picture: its presentation time (the track's ticks, as the sample was sent) and its
