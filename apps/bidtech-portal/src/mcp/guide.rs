@@ -138,6 +138,61 @@ Screens: Login, Login — error, Forgot password, Home. On Login: the "Sign in" 
 - SVG markup (logos): `place_svg {"items": [{"svg": "<svg …>", "parent": <frame>, "width": 120}]}`.
 - Screenshots you are shown draw transparent parts over a light checkerboard: they are transparent in the design.
 - Videos (MP4 or MOV with H.264 or HEVC, WebM with VP9 or AV1): `create_upload`, `curl -T clip.mp4 <url>`, then `place_asset {"asset": "<id>", "width": 640}` — a layer filled with the video. Change it with `edit_video {"id": <layer>, "x": 0, "y": 0, "scale": 1.5, "rotation": 15, "opacity": 0.9, "cornerRadius": 16, "mode": "fit", "autoplay": true, "loop": true}` (any of them, one undo step; `scale` and `rotation` keep its centre). Screenshots show its first frame; people play it on the canvas and in a presented prototype. No sound is played.
+
+## A video, step by step
+```json
+create_upload {"name": "promo.mp4"}
+// curl -T promo.mp4 "<upload url from the answer>"
+place_asset {"asset": "<asset id from the answer>", "parent": <frame>, "width": 640}
+edit_video {"id": <the layer place_asset made>, "mode": "fill", "cornerRadius": 24, "autoplay": true, "loop": true, "mute": true}
+edit_video {"id": <layer>, "scale": 0.5, "rotation": -8}
+```
+"##,
+    },
+    Guide {
+        name: "sharing",
+        title: "Sharing a file and its prototype",
+        description: "The file's one share link (access, off, guests without an account) and a page's public prototype link (fill, fit or on a device), with examples.",
+        text: r##"# Sharing a file and its prototype
+
+Both tools work on the open file and need editor or owner access. Give the person the links; don't open them yourself.
+
+## The file's share link
+Each file has **one** share link; its address never changes. It gives viewer, commenter or editor access, or it is off.
+
+```json
+share_link {}                          // read: {"link": "https://…/s/…", "access": "viewer", "on": false}
+share_link {"access": "commenter"}     // owners: on, anyone with it may comment
+share_link {"access": "editor"}        // owners: anyone with it may edit
+share_link {"access": "off"}           // owners: lets nobody in (same address when turned on again)
+```
+
+- People who are signed in get the access in their own name. People who aren't join as **guests**: a name from an Indonesian dish ("Rendang (Tamu)", "Soto (Tamu)", …) with a picture of that dish, shown to everyone in the file.
+- Editors read the link; only owners change it. Inviting people by email stays in the Share dialog.
+- Turning it off, or lowering its access, takes effect at once for people already in the file through it.
+
+## A page's public prototype link
+`<portal>/<8-character code>/<file name>/<page name>`: anyone may open it, no account, full-window, no header. One link per page (the same code each time); the names follow renames.
+
+```json
+prototype_link {}                                                  // the page you are on, filling the window
+prototype_link {"page": 12, "view": "fit"}                         // the whole screen fits the window
+prototype_link {"page": 12, "view": "device", "device": "iPhone 17"} // in a device frame
+```
+
+- `fill` (default): the screen's width fills the window and a tall screen scrolls. Best for web dashboards and landing pages.
+- `fit`: the whole screen is visible, scaled down. Good for showing a layout at a glance.
+- `device`: inside a device frame; leave `device` out for the page's own (Prototype settings) or one that suits the screen's width.
+- It starts at the page's flow start (`proto.flow.add`), else its first screen. Clicks, overlays and scrolling work as in Present; comments and layer details are not shown.
+
+## Making a dashboard scroll with its sidebar in place
+A screen taller than the window scrolls. A side column the full height of the screen (a sidebar, touching the left or right edge, at most about a third of its width) stays in place by itself. For anything else that must stay put — a top bar, a floating button — or a sidebar that isn't full height, set it yourself:
+
+```json
+set_properties {"ids": [<top bar>, <sidebar>], "props": {"scrollPosition": "fixed"}}
+```
+
+Check with `prototype_link` and give the person the link.
 "##,
     },
 ];
@@ -196,6 +251,20 @@ const PROMPTS: &[Prompt] = &[
         args: &[("frame", "The page frame's name or id (default: the largest top-level frame)", false)],
         defaults: &[("frame", "the largest top-level frame")],
         text: "Tidy the page frame {frame} in the open portal file. snapshot_save first. Run tidy_structure {\"dryRun\": true} on it and read the plan: repeated frames that become a component, frames that get auto layout or a grid. If it is right, run it with spacingScale 8. Then screenshot it and check nothing moved more than a few pixels; snapshot_restore if it did. Report the components made and anything left as it was.",
+    },
+    Prompt {
+        name: "share_prototype",
+        title: "Share a page as a public prototype",
+        description: "Check a page scrolls and keeps its sidebar in place, then give the person its public prototype link (and the file's share link if asked).",
+        args: &[
+            ("page", "The page's name or id (default the page you are on)", false),
+            ("view", "fill, fit or device (default fill)", false),
+            ("access", "Also set the file's share link: viewer, commenter, editor or off (owners only; default leave it)", false),
+        ],
+        defaults: &[("page", "the page you are on"), ("view", "fill"), ("access", "leave it as it is")],
+        text: "Share the page {page} of the open portal file as a public prototype, shown as {view}.
+
+Follow the guide bidtech://guide/sharing (read it with resources/read). Check the page's screens with inspect_document and get_node: a tall dashboard screen should keep its sidebar and top bar in place while the rest scrolls; a sidebar the full height of the screen stays put by itself, anything else needs scrollPosition fixed (set_properties). Then prototype_link with the page and view, and share_link with access {access} if it is to change. Give the person the links and say what you set.",
     },
 ];
 

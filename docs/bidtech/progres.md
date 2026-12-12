@@ -17,6 +17,12 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 
 ## Sedang dikerjakan
 
+**Sistem share baru** (permintaan operator 2026-12-12):
+- [x] Satu link share per file (migrasi 9: `share_links.token` disimpan terbaca agar tampil lagi, `disabled`): pemilik memilih Pelihat/Pemberi komentar/Editor atau mematikannya kapan saja; perubahan langsung memutus atau menyambung ulang yang sedang di file. Link lama tetap berlaku sampai dicabut (bagian "Link share lama").
+- [x] Tamu tanpa akun (`guests`, `guest_visits`, `guest_tickets`, cookie `bt_guest` 90 hari, maks 60 tamu baru per alamat per jam): nama makanan Indonesia "Rendang (Tamu)" dan seterusnya (`figcraft_collab::guest`), avatar makanan digambar di kode (`ui-egui/src/guest_avatars.rs`), tiket `g-<id>` di hub, ikut `reconcile`.
+- [x] Link prototipe per page `/<8 hex>/<nama-file>/<nama-page>` (`proto_links`), tanpa login: halaman editor dengan `bidtech-present` (presenter FigCraft, bukan HTML hasil generate), mode `fill` (lebar layar, scroll ke bawah), `fit`, `device` (+ `device=<nama>`). Salinan file hanya page itu (`prototype.rs`), kolom samping setinggi frame dibuat fixed saat scroll. Editor dan pemilik melihatnya di dialog Share editor untuk page yang sedang dibuka. Font organisasi dimuat lewat `/fonts/<id>?p=<kode>`.
+- [x] Tombol Salin link (satu skrip inline, dicatat sebagai pengecualian di `packaging/bidtech/README.md`).
+
 **Video di desain** (permintaan operator 2026-12-11 sampai 2026-12-12):
 - [x] Video fill di browser (`web-video`), play/pause/scrub di kanvas, seek dari key frame terakhir.
 - [x] Decode di Web Worker (WebCodecs) dan overlay tekstur di kanvas: video 1080p 60 fps OBS sekitar 40 fps, app di atas 100 FPS (dulu 5 sampai 16).

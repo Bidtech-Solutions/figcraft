@@ -237,8 +237,9 @@ pub trait Services {
     fn shares_people(&self) -> bool {
         false
     }
-    /// Open the host's Share dialog ([`shares_people`](Self::shares_people)).
-    fn share_people(&mut self) {}
+    /// Open the host's Share dialog ([`shares_people`](Self::shares_people)) for the page shown:
+    /// its id and name (the dialog offers that page's prototype link).
+    fn share_people(&mut self, _page: Option<(u64, &str)>) {}
     /// The platform can play sound (the board timer's music). False: the timer stays silent and
     /// its music settings say so.
     fn sound(&self) -> bool {

@@ -10,6 +10,9 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::roles::{Grant, Object, Principal, Role, Subject, effective};
 use crate::secret::{self, now};
 
+mod sharing;
+pub use sharing::{FileLink, Guest, GuestTicket, ProtoLink};
+
 /// The schema, one entry per version: a database at version n runs the entries after n.
 /// The blob a page snapshot uploaded through a link is kept as.
 pub fn dom_upload_key(id: &str) -> String {
@@ -238,6 +241,47 @@ CREATE TABLE dom_uploads (
     expires INTEGER NOT NULL
 );
 ",
+    // 9: one share link per file, kept readable so it can be shown and copied again, which its
+    // owners turn off and on; guests who open it without an account; and a prototype link per
+    // page. Links made before stay as they were until they are revoked.
+    r"
+ALTER TABLE share_links ADD COLUMN token TEXT;
+ALTER TABLE share_links ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX share_links_one ON share_links (file_id) WHERE token IS NOT NULL;
+CREATE TABLE guests (
+    id INTEGER PRIMARY KEY,
+    hash TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    avatar INTEGER NOT NULL,
+    created INTEGER NOT NULL,
+    seen INTEGER NOT NULL
+);
+CREATE TABLE guest_visits (
+    guest_id INTEGER NOT NULL REFERENCES guests(id) ON DELETE CASCADE,
+    share_link_id INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (guest_id, share_link_id)
+);
+CREATE TABLE guest_tickets (
+    id INTEGER PRIMARY KEY,
+    hash TEXT NOT NULL UNIQUE,
+    file_id TEXT NOT NULL,
+    guest_id INTEGER NOT NULL REFERENCES guests(id) ON DELETE CASCADE,
+    share_link_id INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
+    created INTEGER NOT NULL,
+    expires INTEGER NOT NULL,
+    admitted TEXT
+);
+CREATE TABLE proto_links (
+    code TEXT PRIMARY KEY,
+    file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    page_id INTEGER NOT NULL,
+    page_name TEXT NOT NULL,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created INTEGER NOT NULL,
+    UNIQUE (file_id, page_id)
+);
+",
 ];
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -294,6 +338,31 @@ pub struct ShareLink {
     pub role: Role,
     pub created: i64,
     pub revoked: Option<i64>,
+    /// The file's own link ([`Db::file_link`]) keeps its token to show again; older links don't.
+    pub token: Option<String>,
+    /// Turned off by the file's owners: it lets nobody in until it is turned on again.
+    pub disabled: bool,
+}
+
+impl ShareLink {
+    /// Whether it lets people in now.
+    pub fn works(&self) -> bool {
+        self.revoked.is_none() && !self.disabled
+    }
+}
+
+const LINK_COLS: &str = "id, file_id, role, created, revoked, token, disabled";
+
+fn link_row(r: &Row<'_>) -> rusqlite::Result<ShareLink> {
+    Ok(ShareLink {
+        id: r.get(0)?,
+        file: r.get(1)?,
+        role: role_col(r.get(2)?)?,
+        created: r.get(3)?,
+        revoked: r.get(4)?,
+        token: r.get(5)?,
+        disabled: r.get(6)?,
+    })
 }
 
 /// What a ticket was made for.
@@ -1262,36 +1331,29 @@ impl Db {
         Ok(token)
     }
 
-    /// The share link a token stands for, if it isn't revoked.
+    /// The share link a token stands for, if it works (not revoked or turned off).
     pub fn share_link(&self, token: &str) -> Result<Option<ShareLink>> {
         self.c()
             .query_row(
-                "SELECT id, file_id, role, created, revoked FROM share_links WHERE hash = ?1 AND revoked IS NULL",
+                &format!("SELECT {LINK_COLS} FROM share_links WHERE hash = ?1 AND revoked IS NULL AND disabled = 0"),
                 [secret::hash(token)],
-                |r| Ok(ShareLink { id: r.get(0)?, file: r.get(1)?, role: role_col(r.get(2)?)?, created: r.get(3)?, revoked: r.get(4)? }),
+                link_row,
             )
             .optional()
             .map_err(sql)
     }
 
     pub fn share_link_by_id(&self, id: i64) -> Result<Option<ShareLink>> {
-        self.c()
-            .query_row("SELECT id, file_id, role, created, revoked FROM share_links WHERE id = ?1", [id], |r| {
-                Ok(ShareLink { id: r.get(0)?, file: r.get(1)?, role: role_col(r.get(2)?)?, created: r.get(3)?, revoked: r.get(4)? })
-            })
-            .optional()
-            .map_err(sql)
+        self.c().query_row(&format!("SELECT {LINK_COLS} FROM share_links WHERE id = ?1"), [id], link_row).optional().map_err(sql)
     }
 
+    /// A file's links made before it had one of its own, that aren't revoked.
     pub fn share_links_of(&self, file: &str) -> Result<Vec<ShareLink>> {
         let c = self.c();
         let mut st = c
-            .prepare("SELECT id, file_id, role, created, revoked FROM share_links WHERE file_id = ?1 AND revoked IS NULL ORDER BY id")
+            .prepare(&format!("SELECT {LINK_COLS} FROM share_links WHERE file_id = ?1 AND revoked IS NULL AND token IS NULL ORDER BY id"))
             .map_err(sql)?;
-        st.query_map([file], |r| Ok(ShareLink { id: r.get(0)?, file: r.get(1)?, role: role_col(r.get(2)?)?, created: r.get(3)?, revoked: r.get(4)? }))
-            .map_err(sql)?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(sql)
+        st.query_map([file], link_row).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
     }
 
     pub fn revoke_share_link(&self, id: i64) -> Result<()> {
@@ -1316,7 +1378,7 @@ impl Db {
         let mut st = c
             .prepare(
                 "SELECT l.id, l.role FROM share_visits v JOIN share_links l ON l.id = v.share_link_id
-                 WHERE v.user_id = ?1 AND l.file_id = ?2 AND l.revoked IS NULL",
+                 WHERE v.user_id = ?1 AND l.file_id = ?2 AND l.revoked IS NULL AND l.disabled = 0",
             )
             .map_err(sql)?;
         let links: Vec<(i64, Role)> = st
@@ -1333,7 +1395,7 @@ impl Db {
         let mut st = c
             .prepare(
                 "SELECT DISTINCT l.file_id FROM share_visits v JOIN share_links l ON l.id = v.share_link_id
-                 WHERE v.user_id = ?1 AND l.revoked IS NULL",
+                 WHERE v.user_id = ?1 AND l.revoked IS NULL AND l.disabled = 0",
             )
             .map_err(sql)?;
         st.query_map([user], |r| r.get(0)).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
@@ -1432,7 +1494,7 @@ impl Db {
         }
         let own = self.file_role(t.user, &t.file)?;
         let link = match t.share_link {
-            Some(id) => self.share_link_by_id(id)?.filter(|l| l.revoked.is_none() && l.file == t.file).map(|l| l.role),
+            Some(id) => self.share_link_by_id(id)?.filter(|l| l.works() && l.file == t.file).map(|l| l.role),
             None => None,
         };
         Ok(own.max(link))

@@ -2,7 +2,7 @@
 //! `/admin/fonts`; every signed-in person's editor loads them from `/fonts/{id}`.
 
 use axum::Form;
-use axum::extract::{Multipart, Path, State};
+use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use maud::{Markup, html};
@@ -202,17 +202,34 @@ pub async fn change(
 
 /// `GET /fonts/{id}`: a library font, for any signed-in person's editor. Its id names these bytes
 /// only, so browsers keep it.
-pub async fn file(State(app): State<Shared>, me: Signed, Path(id): Path<String>) -> Result<Response, Problem> {
+#[derive(Deserialize, Default)]
+pub struct FontQuery {
+    /// A prototype link's code: its page loads the fonts without anyone signed in.
+    p: Option<String>,
+}
+
+/// `GET /fonts/{id}`: a font of the library, for the signed-in, a file's guests and the pages of
+/// prototype links (the fonts their designs are set in).
+pub async fn file(
+    State(app): State<Shared>,
+    me: Result<Signed, Response>,
+    lang: Lang,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<FontQuery>,
+) -> Result<Response, Problem> {
+    let signed = me.is_ok();
     let a = app.clone();
     let found = blocking(move || -> Result<Option<Vec<u8>>, String> {
-        if a.db.font(&id)?.is_none() {
+        let allowed = signed || a.guest(&headers)?.is_some() || q.p.as_deref().map(|c| a.db.proto_link(c)).transpose()?.flatten().is_some();
+        if !allowed || a.db.font(&id)?.is_none() {
             return Ok(None);
         }
         a.blobs.get(&crate::fonts::blob_key(&id))
     })
     .await?
     .map_err(internal)?;
-    let Some(bytes) = found else { return Err(Problem::not_found(me.lang)) };
+    let Some(bytes) = found else { return Err(Problem::not_found(lang)) };
     let mut r = bytes.into_response();
     let h = r.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));

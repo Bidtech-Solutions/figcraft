@@ -30,6 +30,7 @@ mod guide;
 mod history;
 mod place;
 mod render;
+mod share;
 mod tidy;
 mod video;
 use crate::web::App;
@@ -75,6 +76,7 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "select",
     "list_assets",
     "export_link",
+    "prototype_link",
 ];
 /// Layers the cursor visits after one call.
 const CURSOR_STOPS: usize = 12;
@@ -96,7 +98,8 @@ fn glide(from: (f64, f64), to: (f64, f64), steps: usize) -> Vec<(f64, f64)> {
         .collect()
 }
 /// The portal's tools that act on the open file.
-const FILE_TOOLS: &[&str] = &["place_svg", "place_icon", "place_asset", "place_image_url", "export_link", "edit_video"];
+const FILE_TOOLS: &[&str] =
+    &["place_svg", "place_icon", "place_asset", "place_image_url", "export_link", "edit_video", "share_link", "prototype_link"];
 /// The largest SVG `place_svg` takes.
 const MAX_SVG: usize = 2 * 1024 * 1024;
 /// Tools that render, and so wait for a turn.
@@ -300,7 +303,7 @@ fn file_tools() -> Vec<Value> {
         }
         p
     };
-    vec![
+    let mut tools = vec![
         json!({
             "name": "export_link",
             "title": "Export as a download link",
@@ -365,7 +368,9 @@ fn file_tools() -> Vec<Value> {
         "annotations": annotations("Place icon", false, false),
         }),
         video::tool(),
-    ]
+    ];
+    tools.extend(share::tools());
+    tools
 }
 
 /// The layers a call worked on, in order: those in its result first (the layers it made, top level
@@ -463,8 +468,8 @@ action: {type: navigate, dest: <frame>}, transition: {type: smartAnimate}}), ove
 actions, then proto.flow.add and proto.link for a link to present it; all of a flow's wiring in one batch. Recipe: resource \
 bidtech://guide/prototyping, or the prompt prototype_login.
 - Guides and task templates: resources/list has the portal's guides (bidtech://guide/workflow, sub-agents, prototyping, \
-import-web-page, pictures-and-icons); prompts/list has ready tasks (build_page_from_url, parallel_agents, prototype_login, \
-tidy_imported_page, and FigCraft's own).
+import-web-page, pictures-and-icons, sharing); prompts/list has ready tasks (build_page_from_url, parallel_agents, prototype_login, \
+tidy_imported_page, share_prototype, and FigCraft's own).
 - Staying in the file: if the connection to it ends while you think, your next call joins it again first and its answer says `rejoined`; open_file again only when a call says joining failed.
 - Saving: changes save to the portal automatically. A call that changes the design ends with `{\"saved\": true}` when the \
 server has them within a second; `saved: \"pending\"` means they are on their way in order while you carry on (don't wait \
@@ -488,6 +493,8 @@ call: batch (SVG inside it with edit.pasteReplace, icons with icons.insert then 
 place_svg, place_icon and place_image_url (one undo step each; place_image_url fetches its pictures at the same \
 time). For work truly side by side, open more sessions, each with its own name (open_file {as}).
 - Handing over finished pictures or PDFs: export_link gives the person a download link (export sends the picture to you instead).
+- Videos: create_upload, `curl -T clip.mp4 <url>`, place_asset; then edit_video {id, x, y, scale, rotation, opacity, cornerRadius, mode, autoplay, loop} changes it in one undo step.
+- Sharing (editors and owners): share_link reads the file's one share link; owners set it with {\"access\": \"viewer\"|\"commenter\"|\"editor\"|\"off\"}; people without an account join through it as guests named after an Indonesian dish. prototype_link {page, view: fill|fit|device, device} gives a page's public prototype link, which anyone opens without signing in. Recipe: resource bidtech://guide/sharing, or the prompt share_prototype.
 - Before a large change, snapshot_save; snapshot_restore puts the design back (snapshot_list shows them). find_nodes finds layers by name, type or text; compare_reference checks a frame against a screenshot or mock-up.
 - Large frames or long pages: render_start, keep working, then render_result (the connection never waits on the render). measure_text tells how large text sets with the server's fonts before you size a box for it.
 - Build with structure, as the web lays out a page, not by placing each layer at x/y: from the outside in, every container a frame with auto layout (layout: vertical or horizontal, gap, padding, mainAlign, crossAlign) or a grid (layout: grid, columnTracks such as [\"1fr\",\"1fr\",\"1fr\"], columnGap, rowGap; an item's gridColumnSpan); its layers then take sizingH/sizingV fill (share the room, like flex: 1) or hug (as large as what is inside). x/y only for layers on top of a layout (absolute: true). Spacing from one scale (multiples of 4 or 8: 8, 16, 24, 32), the same in every copy; anything that repeats (cards, list rows, buttons) a component with instances. A layout grid of columns (grid.add) is a guide only: it doesn't place anything.
@@ -973,6 +980,8 @@ impl Worker {
             "place_image_url" => self.place_image_url(args),
             "export_link" => self.export_link(args),
             "edit_video" => self.edit_video(args),
+            "share_link" => self.share_link(args),
+            "prototype_link" => self.prototype_link(args),
             other => Err(format!("unknown tool `{other}`")),
         }
     }

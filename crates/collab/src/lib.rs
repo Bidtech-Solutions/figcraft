@@ -29,6 +29,7 @@ pub mod delta_snapshot;
 mod diff;
 mod docprops;
 pub mod frac;
+pub mod guest;
 mod heap;
 mod history;
 pub mod merge;

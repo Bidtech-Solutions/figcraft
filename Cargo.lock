@@ -3586,6 +3586,7 @@ dependencies = [
  "figcraft-layout",
  "figcraft-pathops",
  "figcraft-render",
+ "figcraft-svg",
  "figcraft-text",
  "image",
  "log",

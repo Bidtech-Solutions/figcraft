@@ -113,6 +113,8 @@ async fn housekeeping(app: Arc<App>) {
             if sweep {
                 a.db.sweep()?;
                 a.db.sweep_oauth()?;
+                // Guests not seen for 90 days are forgotten (their cookie then makes a new one).
+                a.db.sweep_guests(90 * 86_400)?;
                 bidtech_portal::exports::sweep(&a.db, a.blobs.as_ref())?;
             }
             Ok(())

@@ -3,7 +3,7 @@
 
 use axum::body::Body;
 use axum::extract::{Query, Request, State};
-use axum::http::{HeaderValue, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use figcraft_collab_net::Invite;
 use serde::Deserialize;
@@ -16,7 +16,7 @@ use crate::db::TicketKind;
 use crate::secret::now;
 
 /// `s` for an HTML attribute value in double quotes.
-fn attr(s: &str) -> String {
+pub(crate) fn attr(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -49,9 +49,22 @@ pub struct FileQuery {
     file: Option<String>,
 }
 
-pub async fn page(State(app): State<Shared>, me: Signed, Query(q): Query<FileQuery>) -> Result<Response, Problem> {
-    let lang = me.lang;
+/// How long a guest's page may stay in the file before it has to be opened again.
+const GUEST_SECS: i64 = 12 * 3600;
+
+pub async fn page(
+    State(app): State<Shared>,
+    me: Result<Signed, Response>,
+    headers: HeaderMap,
+    Query(q): Query<FileQuery>,
+) -> Result<Response, Problem> {
     let Some(file) = q.file.filter(|f| !f.is_empty() && f.len() <= 128) else { return Ok(see_other("/")) };
+    let me = match me {
+        Ok(me) => me,
+        // Not signed in: a guest who opened the file's share link, else the sign-in page.
+        Err(to_sign_in) => return guest_page(app, headers, file, to_sign_in).await,
+    };
+    let lang = me.lang;
     let (a, user, session, ttl) = (app.clone(), me.user.id, me.session_hash.clone(), (me.expires - now()).max(60));
     let f = file.clone();
     let opened = blocking(move || -> Result<_, String> {
@@ -75,12 +88,9 @@ pub async fn page(State(app): State<Shared>, me: Signed, Query(q): Query<FileQue
     let Some((role, name, ticket, folder, fonts)) = opened else { return Err(Problem::not_found(lang)) };
     let ws = app.cfg.ws_url();
     let link = join_link(&ws, &file, &ticket).map_err(internal)?;
-    let share = if role.can_manage() { format!("/file/{file}/share?embed=1") } else { String::new() };
-    let access = match role.access() {
-        figcraft_collab::message::Access::Edit => "edit",
-        figcraft_collab::message::Access::Comment => "comment",
-        figcraft_collab::message::Access::View => "view",
-    };
+    // Owners share from the editor; editors see the file's link and its pages' prototype links.
+    let share = if role.can_edit() { format!("/file/{file}/share?embed=1") } else { String::new() };
+    let access = access_id(role);
     let metas = [
         ("figcraft-server", ws.as_str()),
         ("bidtech-join", link.as_str()),
@@ -98,6 +108,51 @@ pub async fn page(State(app): State<Shared>, me: Signed, Query(q): Query<FileQue
     let Some(html) = with_metas(&app.index, &metas) else { return Err(internal("the editor's index.html has no </head>".into())) };
     let mut r = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();
     // The page holds a ticket: never kept by a cache, never sent on as a referrer.
+    no_store(r.headers_mut());
+    r.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    Ok(r)
+}
+
+fn access_id(role: crate::roles::Role) -> &'static str {
+    match role.access() {
+        figcraft_collab::message::Access::Edit => "edit",
+        figcraft_collab::message::Access::Comment => "comment",
+        figcraft_collab::message::Access::View => "view",
+    }
+}
+
+/// The editor's page for a guest of `file` (`to_sign_in` for anyone else): joined with the
+/// access of the share link they opened, under their dish's name. Nothing of the portal's own
+/// (keeping new documents, sharing) is offered.
+async fn guest_page(app: Shared, headers: HeaderMap, file: String, to_sign_in: Response) -> Result<Response, Problem> {
+    let (a, f) = (app.clone(), file.clone());
+    let opened = blocking(move || -> Result<_, String> {
+        let Some(guest) = a.guest(&headers)? else { return Ok(None) };
+        if a.db.file_trashed(&f)? {
+            return Ok(None);
+        }
+        let Some((link, role)) = a.db.guest_link(guest.id, &f)? else { return Ok(None) };
+        let Some(row) = a.db.file(&f)? else { return Ok(None) };
+        let ticket = a.db.create_guest_ticket(&f, guest.id, link, GUEST_SECS)?;
+        let fonts: Vec<String> = a.db.fonts()?.iter().map(|f| format!("/fonts/{}", f.id)).collect();
+        Ok(Some((role.min(crate::roles::Role::Editor), row.name, ticket, guest.name, fonts.join(" "))))
+    })
+    .await?
+    .map_err(internal)?;
+    let Some((role, name, ticket, guest, fonts)) = opened else { return Ok(to_sign_in) };
+    let ws = app.cfg.ws_url();
+    let link = join_link(&ws, &file, &ticket).map_err(internal)?;
+    let metas = [
+        ("figcraft-server", ws.as_str()),
+        ("bidtech-join", link.as_str()),
+        ("bidtech-file-name", name.as_str()),
+        ("bidtech-access", access_id(role)),
+        ("bidtech-user", guest.as_str()),
+        ("bidtech-home", "/"),
+        ("bidtech-fonts", fonts.as_str()),
+    ];
+    let Some(html) = with_metas(&app.index, &metas) else { return Err(internal("the editor's index.html has no </head>".into())) };
+    let mut r = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();
     no_store(r.headers_mut());
     r.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     Ok(r)

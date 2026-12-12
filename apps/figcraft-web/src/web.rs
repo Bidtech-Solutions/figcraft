@@ -107,6 +107,11 @@ pub fn start() {
                     // another page; without a link it only says so.
                     let embed = embed_page
                         .then(|| crate::query::embed(&hash).map(|(link, play)| (decoded(link), play.is_some(), play.flatten().map(decoded))));
+                    // Bidtech's portal serves a page's prototype link with the file in
+                    // `bidtech-present` (a path on this site) and how to show it in
+                    // `bidtech-present-view`: the page is only that prototype, full-window.
+                    let portal_prototype = page_meta("bidtech-present").filter(|_| app_bridge.is_none() && !embed_page);
+                    let present = present.or_else(|| portal_prototype.clone().map(|file| (file, None)));
                     let present = present.filter(|_| embed.is_none());
                     // A page that only presents or embeds keeps its file off the workspace.
                     let workspace = workspace.filter(|_| present.is_none() && embed.is_none());
@@ -188,6 +193,7 @@ pub fn start() {
                     // An embed joins its view link at once; `#present=`: open the file and present it;
                     // `#join=<link>`: join that session, as opening an invite link does on the desktop.
                     let mut prototype = None;
+                    let mut proto_fonts = None;
                     if let Some(embed) = embed {
                         let (link, play, start) = embed.map_or((None, false, None), |(link, play, start)| (Some(link), play, start));
                         if play {
@@ -197,6 +203,10 @@ pub fn start() {
                     } else if let Some((file, start)) = present {
                         let (name, read) = fetch_prototype(&file);
                         figcraft_ui_egui::view_only::open(&mut fig, &name, read, start);
+                        if portal_prototype.is_some() {
+                            crate::portal::prototype_view(&mut fig.ui.present_view, page_meta("bidtech-present-view").as_deref());
+                            proto_fonts = Some(crate::portal::PrototypeFonts::start(&page_meta("bidtech-fonts").unwrap_or_default(), &cc.egui_ctx));
+                        }
                     } else if let Some(p) = &portal {
                         // Straight in: the Join dialog would show the link and its ticket.
                         fig.run("collab.join", serde_json::json!({ "link": p.join }));
@@ -215,7 +225,7 @@ pub fn start() {
                     if let Some(bridge) = &app_bridge {
                         bridge.listen(cc.egui_ctx.clone());
                     }
-                    Ok(Box::new(WebShell { fig, host: app_bridge, prototype, workspace, portal: portal_shell }))
+                    Ok(Box::new(WebShell { fig, host: app_bridge, prototype, workspace, portal: portal_shell, proto_fonts }))
                 }),
             )
             .await;
@@ -350,6 +360,8 @@ struct WebShell {
     workspace: Option<crate::workspace::Workspace>,
     /// Portal mode: the page keeps to its one portal file (`crate::portal_shell`).
     portal: Option<crate::portal_shell::PortalShell>,
+    /// A page's prototype link: the organisation's fonts as they arrive (`crate::portal`).
+    proto_fonts: Option<crate::portal::PrototypeFonts>,
 }
 
 impl eframe::App for WebShell {
@@ -383,6 +395,9 @@ impl eframe::App for WebShell {
         }
         if let Some(portal) = &mut self.portal {
             portal.frame(&mut self.fig, now_ms());
+        }
+        if let Some(fonts) = &self.proto_fonts {
+            fonts.frame(&mut self.fig);
         }
         // The host hears when unsaved changes appear or go away (crate::host).
         if let Some(bridge) = &self.host {
@@ -521,9 +536,17 @@ impl Services for WebServices {
     fn shares_people(&self) -> bool {
         self.portal_share.is_some()
     }
-    fn share_people(&mut self) {
+    fn share_people(&mut self, page: Option<(u64, &str)>) {
         if let Some(url) = &self.portal_share {
-            crate::portal_shell::open_share(url, figcraft_ui_egui::i18n::tr("Share"), figcraft_ui_egui::i18n::tr("Close"));
+            // The page shown: the dialog offers its prototype link.
+            let url = match page {
+                Some((id, name)) => {
+                    let name = js_sys::encode_uri_component(name).as_string().unwrap_or_default();
+                    format!("{url}{}page={id}&pageName={name}", if url.contains('?') { '&' } else { '?' })
+                }
+                None => url.clone(),
+            };
+            crate::portal_shell::open_share(&url, figcraft_ui_egui::i18n::tr("Share"), figcraft_ui_egui::i18n::tr("Close"));
         }
     }
     fn host_file(&self, doc: u64) -> Option<String> {

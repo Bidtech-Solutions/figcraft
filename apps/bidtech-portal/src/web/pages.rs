@@ -76,6 +76,11 @@ th { color: var(--muted); font-weight: 600; }
 .note { border-left: 3px solid var(--brand); padding: 6px 12px; background: var(--canvas); border-radius: 0 6px 6px 0; }
 .crumbs { margin: 0 0 6px; color: var(--muted); }
 code.link { word-break: break-all; user-select: all; }
+.row.copy { flex-wrap: nowrap; }
+.row.copy .grow { flex: 1; min-width: 0; }
+.row.copy input { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
+ul.plain { list-style: none; padding: 0; margin: 0; }
+ul.plain li { margin: 4px 0; word-break: break-all; }
 
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; margin: 0 0 32px; align-items: stretch; }
 .cards form, .cards details { margin: 0; height: 100%; position: relative; }

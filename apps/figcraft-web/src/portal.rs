@@ -17,8 +17,17 @@
 //! document made or opened here (a new design or board, a file from the computer, the tab bar's
 //! +) is sent to the portal as a new file and opened from there, and Home goes back to the
 //! portal's home page.
+//!
+//! A page's prototype link (`/<code>/<file>/<page>`) is served differently: `bidtech-present`
+//! names the prototype's file (a path on this site) and `bidtech-present-view` how it shows
+//! ([`prototype_view`]); the page then only presents it, full-window with no bars, like the
+//! website it stands for. `bidtech-fonts` names the fonts it loads ([`PrototypeFonts`]).
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use figcraft_ui_egui::present::{PresentScale, PresentView};
 
 use figcraft_collab_net::{Endpoint, Invite};
 
@@ -34,8 +43,8 @@ pub struct Portal {
     pub csrf: String,
     /// The folder a new document goes to (empty: the person's top level).
     pub folder: String,
-    /// The file's share page for its Share dialog, a path on this site; empty when this person
-    /// doesn't own the file.
+    /// The file's share page for its Share dialog, a path on this site (the dialog adds the page
+    /// shown, for its prototype link); empty when this person may not edit the file.
     pub share: String,
     /// The organisation's font files to load, paths on this site.
     pub fonts: Vec<String>,
@@ -305,5 +314,55 @@ mod tests {
         assert!(Portal::read(page(&link("wss://elsewhere.example/ws/"), "Ada"), SERVER).is_none());
         assert!(Portal::read(page("not a link", "Ada"), SERVER).is_none());
         assert!(Portal::read(|_| None, SERVER).is_none(), "an ordinary page");
+    }
+}
+
+/// How a page's prototype link shows its prototype (`view`: `bidtech-present-view`): `fit` the
+/// whole frame in the window; `device` on its device; anything else (`fill`, the default) fills
+/// the window's width and scrolls down, as a web page does. Never with the presenter's bars.
+pub fn prototype_view(v: &mut PresentView, view: Option<&str>) {
+    let (scale, device_frame) = match view.map(str::trim) {
+        Some("fit") => (PresentScale::Fit, false),
+        Some("device") => (PresentScale::Fit, true),
+        _ => (PresentScale::FitWidth, false),
+    };
+    *v = PresentView { scale, device_frame, hide_ui: true, comments: false, inspect: false, ..PresentView::default() };
+}
+
+/// The organisation's fonts a prototype page loads, as they arrive.
+pub struct PrototypeFonts {
+    arrived: Rc<RefCell<Vec<Vec<u8>>>>,
+}
+
+impl PrototypeFonts {
+    /// Fetch the fonts `meta` (`bidtech-fonts`: paths on this site separated by spaces) names.
+    pub fn start(meta: &str, ctx: &egui::Context) -> Self {
+        let arrived: Rc<RefCell<Vec<Vec<u8>>>> = Rc::default();
+        for path in meta.split_whitespace().filter(|p| on_this_site(p)).take(200) {
+            let (path, into, ctx) = (path.to_string(), arrived.clone(), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                match crate::web::fetch_bytes(path.clone(), path.clone()).await {
+                    Ok(bytes) => {
+                        into.borrow_mut().push(bytes);
+                        ctx.request_repaint();
+                    }
+                    Err(e) => log::warn!("font {path} not loaded: {e}"),
+                }
+            });
+        }
+        Self { arrived }
+    }
+
+    /// Load the fonts that arrived since the last frame.
+    pub fn frame(&self, fig: &mut figcraft_ui_egui::FigApp) {
+        let fonts: Vec<Vec<u8>> = std::mem::take(&mut *self.arrived.borrow_mut());
+        for bytes in fonts {
+            use base64::Engine as _;
+            if let Err(e) =
+                fig.session.execute("text.loadFont", &serde_json::json!({"data": base64::engine::general_purpose::STANDARD.encode(&bytes)}))
+            {
+                log::warn!("a font of the organisation's library didn't load: {e}");
+            }
+        }
     }
 }

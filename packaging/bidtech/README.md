@@ -263,14 +263,16 @@ Fork ini mengikuti `AGENTS.md` (salinan aturan Craft dari storytold; jangan died
 - **Aturan #11 (aplikasi hanya Rust):** JavaScript boleh dipakai untuk decode video di `apps/figcraft-web`, yaitu Web Worker dengan WebCodecs (`VideoDecoder`). JS lain tetap mengikuti aturan #11.
 - **Aturan #9 (codec di storytold/craft-libs):** backend decoder video dan lapisan pemutarnya boleh ada di repo ini sebagai lapisan di atas craft-libs (misalnya `crates/format/src/video.rs` dan `apps/figcraft-web`). Fork ini tidak mem-fork craft-libs; rev craft-libs tetap sama dengan upstream.
 - **Ukuran wasm:** fitur `web-video` (decoder video di versi browser) aktif di `figcraft-web`. Portal menyajikan wasm sendiri, sehingga batas 25 MiB Cloudflare milik upstream tidak berlaku; penjaganya `WASM_MAX_BYTES` (40 MiB) di `deploy-bidtech.yml`.
-- **Ditunda:** decode HEVC (H.265) dan audio (AAC/Opus). Video diputar tanpa suara.
+- **Aturan #11 dan "halaman portal tanpa skrip":** halaman Bagikan file punya satu skrip kecil inline untuk tombol **Salin link** (link share file dan link prototipe). Tanpa skrip itu kolom link tetap bisa dipilih dan disalin manual.
+- **Ditunda:** audio video (AAC/Opus). Video diputar tanpa suara.
 
 ## Batasan saat ini
 
 - Akses diatur di portal: tautan **Bagikan** di daftar file membuka halaman akses file atau folder (orang, tim, link share, ganti nama, pindah, buang). Tim dan log audit ada di menu administrator. Pembuat file atau folder menjadi pemiliknya; administrator bisa membuka semuanya.
 - Editor hanya memegang file portalnya. Tombol Home (atau menutup file) kembali ke home portal. File baru, board baru, file yang dibuka dari komputer, atau tab + di editor langsung disimpan sebagai file portal (di folder yang sama bila boleh, kalau tidak di tingkat teratas Anda) lalu dibuka dari sana. Save (Ctrl+S) dan Save As tidak men-download: perubahan sudah tersimpan di server, dan keduanya hanya menunggu konfirmasi server. Export (PNG, PDF, SVG, dan lainnya) tetap men-download; unduhan `.figcraft` dari portal belum ada (Fase 4).
 - File baru dari home bernama "Tanpa judul"; ganti nama lewat **Bagikan** (pemilik).
-- Tombol Share di dalam editor masih tombol bawaan FigCraft: tidak membagikan apa pun dan tidak menampilkan link berisi tiket. Berbagi dilakukan dari portal.
+- Setiap file punya satu link share. Pemilik memilih aksesnya (Pelihat, Pemberi komentar, Editor) atau menonaktifkannya; link yang sama selalu tampil lagi untuk disalin. Orang tanpa akun yang membukanya masuk sebagai tamu bernama makanan Indonesia (misalnya "Rendang (Tamu)") dengan gambar profil makanan itu. Link share lama (dibuat sebelum perubahan ini) tetap berlaku sampai dicabut.
+- Setiap page punya link prototipe `/<8 hex>/<nama-file>/<nama-page>` yang bisa dibuka siapa pun tanpa login, layar penuh tanpa bar. Mode: penuhi lebar (web, default), muat seluruh frame, atau di dalam perangkat. Link ini terlihat oleh editor dan pemilik di dialog Share editor (untuk page yang sedang dibuka). Salinan file untuk link prototipe hanya berisi page itu (plus komponen yang dibutuhkan), tanpa komentar; kolom setinggi frame di tepi kiri/kanan (sidebar) dibuat tetap di tempat saat frame di-scroll, kecuali desain sudah mengatur scroll layer-nya sendiri. Salinan dibuat ulang paling cepat tiap 15 detik.
 - Akses yang naik (misalnya dari Pelihat ke Editor) memutus editor yang sedang terbuka; muat ulang halaman untuk mendapat akses baru.
 - Isi tempat sampah tidak terhapus otomatis.
 - MCP hanya mendukung registrasi client dinamis (cara yang dipakai claude.ai dan Claude Code), bukan Client ID Metadata Document. Agen belum bisa mengunggah gambar atau memakai library aset (Fase 4).

@@ -211,12 +211,45 @@ fn indonesian(en: &str) -> Option<&'static str> {
         "Add a team" => "Tambah tim",
         "No account has that email. An administrator can add it." => "Tidak ada akun dengan email itu. Administrator bisa menambahkannya.",
         "You can't change your own access here." => "Anda tidak bisa mengubah akses Anda sendiri di sini.",
-        "Share links" => "Link share",
-        "Anyone signed in to this portal who opens a share link gets its access to this file, until the link is revoked." => {
-            "Siapa pun yang sudah masuk ke portal ini dan membuka link share mendapat akses link itu ke file ini, sampai link dicabut."
+        "Share link" => "Link share",
+        "Anyone with the link can open this file as {}, without an account: people who aren't signed in join as guests." => {
+            "Siapa pun yang punya link bisa membuka file ini sebagai {}, tanpa akun: yang belum masuk bergabung sebagai tamu."
         }
-        "The new share link (copy it now: it is shown only once):" => "Link share baru (salin sekarang: hanya ditampilkan sekali):",
-        "Create a share link" => "Buat link share",
+        "The link is turned off: only people added above can open this file." => {
+            "Link dinonaktifkan: hanya orang yang ditambahkan di atas yang bisa membuka file ini."
+        }
+        "Link to this file" => "Link ke file ini",
+        "Anyone with the link" => "Siapa pun yang punya link",
+        "Can't open it (link off)" => "Tidak bisa membuka (link nonaktif)",
+        "The file's owners haven't shared a link to it yet." => "Pemilik file belum membagikan link-nya.",
+        "Older share links" => "Link share lama",
+        "Links made before the file had its own still work until you revoke them." => {
+            "Link yang dibuat sebelum file punya link sendiri tetap berlaku sampai Anda mencabutnya."
+        }
+        "Copy link" => "Salin link",
+        "Copied" => "Tersalin",
+        "Prototype link" => "Link prototipe",
+        "Anyone with a page's prototype link sees its prototype full-screen, as the finished product, without signing in. Each page has its own link." => {
+            "Siapa pun yang punya link prototipe sebuah page melihat prototipenya layar penuh, seperti produk jadi, tanpa perlu masuk. Setiap page punya link sendiri."
+        }
+        "Page {}" => "Page {}",
+        "Show it" => "Tampilkan",
+        "Fill the screen's width (web)" => "Penuhi lebar layar (web)",
+        "Fit the whole frame" => "Muat seluruh frame",
+        "On a device" => "Di dalam perangkat",
+        "Device" => "Perangkat",
+        "The page's own, or one that suits it" => "Milik page, atau yang sesuai",
+        "Update the link" => "Perbarui link",
+        "Prototype link to this page" => "Link prototipe page ini",
+        "Open the prototype" => "Buka prototipe",
+        "Open the file and use Share on a page to get its prototype link." => {
+            "Buka file lalu tekan Share di sebuah page untuk mendapatkan link prototipenya."
+        }
+        "Other pages" => "Page lain",
+        "This prototype link doesn't work any more." => "Link prototipe ini sudah tidak berlaku.",
+        "Too many guests came from your network in the last hour. Sign in, or try again later." => {
+            "Terlalu banyak tamu dari jaringan Anda dalam satu jam terakhir. Masuk, atau coba lagi nanti."
+        }
         "Revoke" => "Cabut",
         "This share link doesn't work any more. Ask for a new one." => "Link share ini sudah tidak berlaku. Minta link baru.",
         "Rename" => "Ganti nama",

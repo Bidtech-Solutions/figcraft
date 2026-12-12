@@ -1,0 +1,147 @@
+//! A page's prototype link: `/<code>/<file>/<page>` is the editor's page made to present only
+//! that prototype, full-window ([`crate::prototype`]), and `/p/<code>/file` the copy of the file
+//! it presents. Neither asks anyone to sign in: the link is for showing the product to anyone.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use figcraft_engine::doc::NodeId;
+use serde::Deserialize;
+
+use super::{Problem, Shared, blocking, internal};
+use crate::db::ProtoLink;
+use crate::i18n::Lang;
+use crate::prototype::{self, View};
+use crate::roles::Role;
+
+/// How long making the file waits for its turn to join it.
+const WAIT: Duration = Duration::from_secs(60);
+
+#[derive(Deserialize, Default)]
+pub struct ViewQuery {
+    view: Option<String>,
+    device: Option<String>,
+}
+
+impl ViewQuery {
+    fn view(&self) -> View {
+        View::parse(self.view.as_deref(), self.device.as_deref())
+    }
+}
+
+/// The link's address for `link` of the file named `file_name`, shown as `view`.
+pub fn address(public_url: &str, link: &ProtoLink, file_name: &str, view: &View) -> String {
+    let base = format!("{public_url}/{}/{}/{}", link.code, prototype::slug(file_name), prototype::slug(&link.page_name));
+    match view {
+        View::Fill => base,
+        View::Fit => format!("{base}?view=fit"),
+        View::Device(None) => format!("{base}?view=device"),
+        View::Device(Some(d)) => format!("{base}?view=device&device={}", super::encode(d)),
+    }
+}
+
+fn gone(lang: Lang) -> Problem {
+    Problem::new(StatusCode::NOT_FOUND, lang.t("This prototype link doesn't work any more."))
+}
+
+/// The link `code` names, when its file is still there; with the file's name.
+fn find(app: &Shared, code: &str) -> Result<Option<(ProtoLink, String)>, String> {
+    let Some(link) = app.db.proto_link(code)? else { return Ok(None) };
+    if app.db.file_trashed(&link.file)? {
+        return Ok(None);
+    }
+    let Some(file) = app.db.file(&link.file)? else { return Ok(None) };
+    Ok(Some((link, file.name)))
+}
+
+/// `GET /{code}/{file}/{page}`: the prototype, full-window. The names in the address are only for
+/// people to read: the code alone finds the page.
+pub async fn page(
+    State(app): State<Shared>,
+    lang: Lang,
+    Path((code, _, _)): Path<(String, String, String)>,
+    Query(q): Query<ViewQuery>,
+) -> Result<Response, Problem> {
+    let a = app.clone();
+    let c = code.clone();
+    let found = blocking(move || -> Result<_, String> {
+        let Some((link, name)) = find(&a, &c)? else { return Ok(None) };
+        let fonts: Vec<String> = a.db.fonts()?.iter().map(|f| format!("/fonts/{}?p={}", f.id, link.code)).collect();
+        Ok(Some((link, name, fonts.join(" "))))
+    })
+    .await?
+    .map_err(internal)?;
+    let Some((link, name, fonts)) = found else { return Err(gone(lang)) };
+    let view = q.view();
+    let file = match &view {
+        View::Device(Some(d)) => format!("/p/{code}/file?view=device&device={}", super::encode(d)),
+        v => format!("/p/{code}/file?view={}", v.id()),
+    };
+    let title = format!("{} – {}", link.page_name, name);
+    let metas = [("bidtech-present", file.as_str()), ("bidtech-present-view", view.id()), ("bidtech-fonts", fonts.as_str())];
+    let Some(html) = super::editor::with_metas(&app.index, &metas) else { return Err(internal("the editor's index.html has no </head>".into())) };
+    // Its scripts and wasm are the editor's, beside `/app/`.
+    let html = html.replacen("<head>", "<head>\n<base href=\"/app/\">", 1);
+    let html = match (html.find("<title>"), html.find("</title>")) {
+        (Some(a), Some(b)) if a < b => format!("{}<title>{}{}", &html[..a], super::editor::attr(&title), &html[b..]),
+        _ => html,
+    };
+    let mut r = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    r.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    Ok(r)
+}
+
+/// Who the portal joins the file as to make the prototype: whoever made the link while they may
+/// still edit it, else the file's maker while they may.
+fn maker(app: &Shared, link: &ProtoLink) -> Result<Option<i64>, String> {
+    let file = app.db.file(&link.file)?;
+    for who in [link.created_by, file.and_then(|f| f.created_by)].into_iter().flatten() {
+        if app.db.file_role(who, &link.file)?.is_some_and(Role::can_edit) {
+            return Ok(Some(who));
+        }
+    }
+    Ok(None)
+}
+
+enum Made {
+    Ready(Arc<Vec<u8>>),
+    Gone,
+    Busy,
+}
+
+/// `GET /p/{code}/file`: the copy of the file the prototype link presents.
+pub async fn file(State(app): State<Shared>, lang: Lang, Path(code): Path<String>, Query(q): Query<ViewQuery>) -> Result<Response, Problem> {
+    let view = q.view();
+    let a = app.clone();
+    let made = blocking(move || -> Result<Made, String> {
+        let Some((link, _)) = find(&a, &code)? else { return Ok(Made::Gone) };
+        if let Some(bytes) = a.protos.get(&code, &view) {
+            return Ok(Made::Ready(bytes));
+        }
+        let Some(user) = maker(&a, &link)? else { return Ok(Made::Gone) };
+        let Some(_turn) = a.joins.turn(WAIT) else { return Ok(Made::Busy) };
+        let doc = crate::snapshot::document(&a, user, &link.file, "Prototype link")?;
+        let Some(doc) = prototype::prepare(&doc, NodeId(link.page), &view) else { return Ok(Made::Gone) };
+        let bytes = Arc::new(figcraft_format::save_bytes(&doc, None).map_err(|e| format!("couldn't save the prototype of {}: {e}", link.file))?);
+        a.protos.put(&code, &view, bytes.clone());
+        Ok(Made::Ready(bytes))
+    })
+    .await?
+    .map_err(internal)?;
+    match made {
+        Made::Ready(bytes) => {
+            let mut r = bytes.as_ref().clone().into_response();
+            let h = r.headers_mut();
+            h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+            h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            Ok(r)
+        }
+        Made::Gone => Err(gone(lang)),
+        Made::Busy => Err(Problem::new(StatusCode::SERVICE_UNAVAILABLE, lang.t("The server is busy: try again in a minute."))),
+    }
+}

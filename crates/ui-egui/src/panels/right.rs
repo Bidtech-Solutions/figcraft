@@ -157,7 +157,11 @@ pub(crate) fn share_button(app: &mut FigApp, ui: &mut Ui, at: Rect) {
     // A page that shares the file with people itself (the portal) opens its own Share dialog.
     if app.services.shares_people() {
         if resp.clicked() {
-            app.services.share_people();
+            let page = app.session.ds().ok().and_then(|ds| {
+                let id = ds.page;
+                ds.doc.node(id).map(|n| (id.0, n.name.clone()))
+            });
+            app.services.share_people(page.as_ref().map(|(id, name)| (*id, name.as_str())));
         }
     } else {
         crate::live::share_popover(app, &resp);

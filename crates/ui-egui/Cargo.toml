@@ -23,6 +23,7 @@ figcraft-doc = { workspace = true }
 figcraft-text = { workspace = true }
 figcraft-layout = { workspace = true }
 figcraft-render = { workspace = true }
+figcraft-svg = { workspace = true }
 figcraft-pathops = { workspace = true }
 figcraft-engine = { workspace = true }
 figcraft-format = { workspace = true }

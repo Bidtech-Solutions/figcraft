@@ -7,7 +7,7 @@ use figcraft_collab::message::Access;
 use figcraft_engine::Session;
 
 use crate::util::{join, live, pump};
-use crate::web::{SITE, Web, link_here, location, meta, text, web};
+use crate::web::{SITE, Web, cookie_of, link_here, location, meta, text, web};
 
 /// Open `file`'s editor page as `cookie` and join it: the session, live. None: no page for them.
 async fn open(w: &Web, cookie: &str, file: &str, name: &str) -> Option<Session> {
@@ -66,37 +66,135 @@ async fn an_owner_shares_from_the_file_s_page_and_taking_it_back_disconnects() {
     assert!(open(&w, &cy, &file, "Cy").await.is_none());
 }
 
+/// The file's own share link on its page (the address in the field to copy).
+fn shown_link(page: &str) -> Option<String> {
+    let at = page.find(&format!("value=\"{SITE}/s/"))? + "value=\"".len();
+    Some(page[at..].split('"').next()?.trim_start_matches(SITE).to_string())
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_share_link_gives_its_access_until_it_is_revoked() {
+async fn a_file_s_one_share_link_shows_again_and_its_owner_sets_its_access_or_turns_it_off() {
     let w = web();
     let file = w.f.file.clone();
     let share = format!("/file/{file}/share");
     let (ada, csrf) = w.sign_in("ada@example.com").await;
     let (cy, _) = w.sign_in("cy@example.com").await;
 
-    // A link never makes anyone an owner.
-    let r = w.post(&share, Some(&ada), &[("csrf", &csrf), ("action", "link"), ("role", "owner")]).await;
-    assert_eq!(r.status(), StatusCode::NOT_FOUND);
-    let page = text(w.post(&share, Some(&ada), &[("csrf", &csrf), ("action", "link"), ("role", "editor")]).await).await;
-    let at = page.find(&format!("{SITE}/s/")).expect("the new link on the page");
-    let path = page[at..].split('<').next().unwrap().trim_start_matches(SITE).to_string();
-    // Shown once: the page doesn't show it again.
-    assert!(!text(w.get(&share, Some(&ada)).await).await.contains(&path));
+    // One link, shown again every time, off until the owner gives it access.
+    let path = shown_link(&text(w.get(&share, Some(&ada)).await).await).expect("the link on the page");
+    assert_eq!(shown_link(&text(w.get(&share, Some(&ada)).await).await).as_deref(), Some(path.as_str()));
+    assert_eq!(w.get(&path, Some(&cy)).await.status(), StatusCode::NOT_FOUND, "off: it opens nothing");
 
-    let r = w.get(&path, None).await;
-    assert_eq!(location(&r), format!("/login?next={path}"), "signing in comes first");
+    // A link never makes anyone an owner.
+    let r = w.post(&share, Some(&ada), &[("csrf", &csrf), ("action", "linkrole"), ("role", "owner")]).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = w.post(&share, Some(&ada), &[("csrf", &csrf), ("action", "linkrole"), ("role", "editor")]).await;
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
     let r = w.get(&path, Some(&cy)).await;
     assert_eq!((r.status(), location(&r)), (StatusCode::SEE_OTHER, format!("/app/?file={file}")));
     assert!(text(w.get("/", Some(&cy)).await).await.contains("Poster"), "the file is in Cy's list");
     let mut c = open(&w, &cy, &file, "Cy").await.expect("the link opens the file");
     assert_eq!(access(&c), Access::Edit);
 
-    let link = w.f.db.share_links_of(&file).unwrap()[0].id.to_string();
-    let r = w.post(&share, Some(&ada), &[("csrf", &csrf), ("action", "unlink"), ("link", &link)]).await;
+    // Less access: those in it join again with it. The same link still.
+    let r = w.post(&share, Some(&ada), &[("csrf", &csrf), ("action", "linkrole"), ("role", "viewer")]).await;
     assert_eq!(r.status(), StatusCode::SEE_OTHER);
     gone(&mut c, "Cy disconnected");
-    assert_eq!(w.get(&path, Some(&cy)).await.status(), StatusCode::NOT_FOUND);
+    let c = open(&w, &cy, &file, "Cy").await.expect("still through the link");
+    assert_eq!(access(&c), Access::View);
+    assert_eq!(shown_link(&text(w.get(&share, Some(&ada)).await).await).as_deref(), Some(path.as_str()));
+
+    // Off: nobody gets in through it, until it is on again.
+    let mut c = c;
+    w.post(&share, Some(&ada), &[("csrf", &csrf), ("action", "linkrole"), ("role", "off")]).await;
+    gone(&mut c, "Cy disconnected");
     assert!(open(&w, &cy, &file, "Cy").await.is_none());
+    assert_eq!(w.get(&path, Some(&cy)).await.status(), StatusCode::NOT_FOUND);
+    w.post(&share, Some(&ada), &[("csrf", &csrf), ("action", "linkrole"), ("role", "commenter")]).await;
+    assert_eq!(access(&open(&w, &cy, &file, "Cy").await.expect("on again")), Access::Comment);
+
+    // A link made before the file had its own still works until it is revoked.
+    let old = w.f.db.create_share_link(&file, Role::Editor, w.f.owner).unwrap();
+    assert_eq!(w.get(&format!("/s/{old}"), Some(&cy)).await.status(), StatusCode::SEE_OTHER);
+    let id = w.f.db.share_links_of(&file).unwrap()[0].id.to_string();
+    let r = w.post(&share, Some(&ada), &[("csrf", &csrf), ("action", "unlink"), ("link", &id)]).await;
+    assert_eq!(r.status(), StatusCode::SEE_OTHER);
+    assert_eq!(w.get(&format!("/s/{old}"), Some(&cy)).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_without_an_account_opens_the_link_as_a_guest_named_after_a_dish() {
+    let w = web();
+    let file = w.f.file.clone();
+    let share = format!("/file/{file}/share");
+    let (ada, csrf) = w.sign_in("ada@example.com").await;
+    let path = shown_link(&text(w.get(&share, Some(&ada)).await).await).unwrap();
+    // Off: a stranger isn't let in, nor given a guest's cookie.
+    let r = w.get(&path, None).await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert!(cookie_of(&r).is_none());
+    w.post(&share, Some(&ada), &[("csrf", &csrf), ("action", "linkrole"), ("role", "editor")]).await;
+
+    let r = w.get(&path, None).await;
+    assert_eq!((r.status(), location(&r)), (StatusCode::SEE_OTHER, format!("/app/?file={file}")));
+    let guest = cookie_of(&r).expect("a guest's cookie");
+    let page = text(w.get(&format!("/app/?file={file}"), Some(&guest)).await).await;
+    let name = meta(&page, "bidtech-user").expect("a name for the guest");
+    assert!(figcraft_engine::figcraft_collab::guest::dish(&name).is_some(), "{name}");
+    assert!(meta(&page, "bidtech-csrf").is_none() && meta(&page, "bidtech-share").is_none(), "nothing of the portal's own");
+    let mut g = join(&link_here(&w, &meta(&page, "bidtech-join").unwrap()), &name);
+    pump(&mut [&mut g], "the guest in", |s| live(s[0]));
+    assert_eq!(access(&g), Access::Edit);
+    // The same guest the next time, with the same name.
+    let again = text(w.get(&format!("/app/?file={file}"), Some(&guest)).await).await;
+    assert_eq!(meta(&again, "bidtech-user"), Some(name));
+    // Another file isn't theirs to open, and the portal's pages ask them to sign in.
+    assert!(location(&w.get("/app/?file=elsewhere", Some(&guest)).await).starts_with("/login"));
+    assert!(location(&w.get("/", Some(&guest)).await).starts_with("/login"));
+
+    // Turned off: the guest is out.
+    w.post(&share, Some(&ada), &[("csrf", &csrf), ("action", "linkrole"), ("role", "off")]).await;
+    gone(&mut g, "the guest disconnected");
+    assert!(location(&w.get(&format!("/app/?file={file}"), Some(&guest)).await).starts_with("/login"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_s_prototype_link_shows_it_to_anyone_and_only_editors_see_it() {
+    let w = web();
+    let file = w.f.file.clone();
+    let page = figcraft_engine::doc::Document::new("Poster").pages[0].0;
+    let dialog = format!("/file/{file}/share?embed=1&page={page}&pageName=Landing%20page");
+    let (ada, _) = w.sign_in("ada@example.com").await;
+    let (bo, _) = w.sign_in("bo@example.com").await;
+    assert_eq!(w.get(&dialog, Some(&bo)).await.status(), StatusCode::NOT_FOUND, "a viewer doesn't share");
+
+    let shown = text(w.get(&dialog, Some(&ada)).await).await;
+    let at = shown.find(&format!("value=\"{SITE}/")).map(|i| i + "value=\"".len()).expect("links on the page");
+    let links: Vec<String> = shown[at..].split("value=\"").filter_map(|v| v.split('"').next()).map(str::to_string).collect();
+    let proto = links.iter().find(|l| l.ends_with("/poster/landing-page")).expect("the page's prototype link").trim_start_matches(SITE).to_string();
+    let code = proto.split('/').nth(1).unwrap().to_string();
+    assert!(code.len() == 8 && code.chars().all(|c| c.is_ascii_hexdigit()), "{code}");
+    // One link per page: the same again.
+    assert!(text(w.get(&dialog, Some(&ada)).await).await.contains(&proto));
+    // An editor sees it too.
+    w.f.db.set_grant(Subject::User(w.f.viewer), &Object::File(file.clone()), Some(Role::Editor)).unwrap();
+    assert!(text(w.get(&dialog, Some(&bo)).await).await.contains(&proto));
+
+    // Nobody signs in to watch it: the page presents its file, which is that page.
+    let r = w.get(&proto, None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let html = text(r).await;
+    let present = meta(&html, "bidtech-present").expect("the file to present");
+    assert!(html.contains("<base href=\"/app/\">") && html.contains("Landing page"));
+    let r = w.get(&present, None).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+    let (doc, _) = figcraft_format::load_bytes(&bytes).expect("a FigCraft file");
+    assert_eq!(doc.current_page.map(|p| p.0), Some(page));
+    // A code that names nothing, or a file in the trash, shows nothing.
+    assert_eq!(w.get("/0000000a/x/y", None).await.status(), StatusCode::NOT_FOUND);
+    w.f.db.set_file_trashed(&file, true).unwrap();
+    assert_eq!(w.get(&proto, None).await.status(), StatusCode::NOT_FOUND);
 }
 
 /// Make folder `name` at the top as `cookie`: its id.

@@ -37,7 +37,16 @@ impl PortalBackend {
 
     fn admission(&self, file: &str, token: &str) -> Result<Admission, String> {
         const INVALID: &str = "this link to the file isn't valid any more: open the file again from the portal";
-        let ticket = self.db.ticket(token)?.ok_or(INVALID)?;
+        let Some(ticket) = self.db.ticket(token)? else {
+            // A guest's, who opened the file's share link without signing in.
+            let t = self.db.guest_ticket(token)?.ok_or(INVALID)?;
+            if t.file != file {
+                return Err(INVALID.into());
+            }
+            let role = self.db.guest_ticket_role(&t)?.ok_or("the share link you opened this file with doesn't work any more")?;
+            self.db.set_guest_admitted(t.id, Some(role))?;
+            return Ok(Admission { access: role.access(), link: Some(t.link()) });
+        };
         if ticket.file != file {
             return Err(INVALID.into());
         }
@@ -105,7 +114,7 @@ impl Backend for PortalBackend {
                 self.store.rename(&file, &name).map_or_else(|reason| AdminReply::Failed { reason }.into(), |()| AdminReply::Done.into())
             }
             // A ticket's sessions (`t-<id>`): disconnected; the store has nothing to forget.
-            Admin::Revoke { file, link } if link.starts_with("t-") => {
+            Admin::Revoke { file, link } if link.starts_with("t-") || link.starts_with("g-") => {
                 Handled { reply: AdminReply::Done, revoked: vec![(file, link)], removed: None, blocked: None }
             }
             Admin::Remove { file } => {
@@ -229,7 +238,7 @@ impl HubClient {
         self.one(Admin::Remove { file: file.to_string() }).map(|_| ())
     }
 
-    /// Disconnect whoever joined `file` with ticket link `link` (`t-<id>`).
+    /// Disconnect whoever joined `file` with ticket link `link` (`t-<id>`, a guest's `g-<id>`).
     pub fn revoke(&self, file: &str, link: &str) -> Result<(), String> {
         self.one(Admin::Revoke { file: file.to_string(), link: link.to_string() }).map(|_| ())
     }
@@ -248,7 +257,7 @@ impl HubClient {
 
 /// Disconnect every session whose ticket no longer lets it in with the role it joined with (a
 /// grant changed, a share link was revoked, an account was disabled, a file trashed, a sign-in
-/// ended). Run after every change to who may do what. Returns how many were disconnected.
+/// ended, a guest's share link turned off). Run after every change to who may do what. Returns how many were disconnected.
 pub fn reconcile(db: &Db, hub: &HubClient) -> Result<usize, String> {
     let mut n = 0;
     for t in db.admitted_tickets()? {
@@ -261,6 +270,18 @@ pub fn reconcile(db: &Db, hub: &HubClient) -> Result<usize, String> {
             // Still allowed, with other rights: the next join gets them.
             Some(_) => db.set_admitted(t.id, None)?,
             None => db.delete_ticket(t.id)?,
+        }
+        n += 1;
+    }
+    for t in db.admitted_guest_tickets()? {
+        let now = db.guest_ticket_role(&t)?;
+        if now.map(|r| r.access()) == t.admitted.map(|r| r.access()) {
+            continue;
+        }
+        hub.revoke(&t.file, &t.link())?;
+        match now {
+            Some(_) => db.set_guest_admitted(t.id, None)?,
+            None => db.delete_guest_ticket(t.id)?,
         }
         n += 1;
     }

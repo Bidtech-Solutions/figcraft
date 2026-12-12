@@ -30,6 +30,7 @@ mod control_async;
 mod design_paste;
 pub mod dialogs;
 pub mod framework;
+mod guest_avatars;
 pub mod home;
 pub mod i18n;
 pub mod icons;

@@ -31,6 +31,7 @@ mod manage;
 mod mcp;
 mod oauth;
 pub mod pages;
+pub(crate) mod prototype;
 mod trash;
 
 /// Everything a request may need.
@@ -58,6 +59,10 @@ pub struct App {
     pub invites: Limiter,
     /// Password codes asked for and wrong codes typed, per email and per address, an hour.
     pub resets: Limiter,
+    /// Prototype links' files made lately ([`crate::prototype::Cache`]).
+    pub protos: crate::prototype::Cache,
+    /// Guests made, per address, an hour.
+    pub guests: Limiter,
 }
 
 pub type Shared = Arc<App>;
@@ -98,12 +103,34 @@ impl App {
             // Twenty invitations a person an hour: enough for a team, too few for spam.
             invites: Limiter::new(3600, 20, u32::MAX),
             resets: Limiter::new(3600, 10, 60),
+            protos: crate::prototype::Cache::default(),
+            // Sixty guests per address an hour: a classroom opening one link, not a flood.
+            guests: Limiter::new(3600, 60, 60),
         })
     }
 
     /// The session cookie's name: `__Host-` makes browsers keep it to this exact site over HTTPS.
     pub fn cookie_name(&self) -> &'static str {
         if self.cfg.secure() { "__Host-bt_session" } else { "bt_session" }
+    }
+
+    /// The cookie a guest ([`crate::db::Guest`]) is known by.
+    pub fn guest_cookie_name(&self) -> &'static str {
+        if self.cfg.secure() { "__Host-bt_guest" } else { "bt_guest" }
+    }
+
+    /// The `Set-Cookie` value that keeps guest `token` for 90 days.
+    pub fn guest_cookie(&self, token: &str) -> String {
+        let secure = if self.cfg.secure() { "; Secure" } else { "" };
+        format!("{}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{secure}", self.guest_cookie_name(), 90 * 86_400)
+    }
+
+    /// The guest the request's cookie names (and they were seen now).
+    pub fn guest(&self, headers: &HeaderMap) -> Result<Option<crate::db::Guest>, String> {
+        match cookie(headers, self.guest_cookie_name()) {
+            Some(t) => self.db.guest_by_token(&t),
+            None => Ok(None),
+        }
     }
 
     fn cookie(&self, token: &str, max_age: i64) -> String {
@@ -165,6 +192,8 @@ pub fn router(app: Shared) -> Router {
         .route("/oauth/token", post(oauth::token))
         .route("/account/apps", get(oauth::apps_page))
         .route("/account/apps/{id}", post(oauth::disconnect))
+        .route("/p/{code}/file", get(prototype::file))
+        .route("/{code}/{file}/{page}", get(prototype::page))
         .route("/mcp", post(mcp::post).get(mcp::get).delete(mcp::delete).layer(DefaultBodyLimit::max(max_upload)))
         .fallback(|lang: Lang| async move { Problem::new(StatusCode::NOT_FOUND, lang.t("Page not found.")) })
         .with_state(app)
@@ -275,7 +304,11 @@ pub fn same_origin(headers: &HeaderMap, app: &App) -> bool {
 
 /// The session cookie's token.
 pub fn session_token(headers: &HeaderMap, app: &App) -> Option<String> {
-    let name = app.cookie_name();
+    cookie(headers, app.cookie_name())
+}
+
+/// The value of cookie `name`.
+fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|c| {
         let (k, v) = c.trim().split_once('=')?;
         (k == name && !v.is_empty()).then(|| v.to_string())

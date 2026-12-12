@@ -1154,7 +1154,7 @@ async fn agents_find_the_portals_guides_and_task_templates() {
     // Guides, beside FigCraft's own resources, read as Markdown.
     let listed = rpc("resources/list", json!({})).await;
     let uris: Vec<&str> = listed["result"]["resources"].as_array().unwrap().iter().filter_map(|r| r["uri"].as_str()).collect();
-    assert!(uris.contains(&"bidtech://guide/sub-agents") && uris.contains(&"bidtech://guide/prototyping"), "{listed}");
+    assert!(uris.contains(&"bidtech://guide/sub-agents") && uris.contains(&"bidtech://guide/sharing"), "{listed}");
     let read = rpc("resources/read", json!({"uri": "bidtech://guide/prototyping"})).await;
     assert_eq!(read["result"]["contents"][0]["mimeType"], "text/markdown");
     assert!(read["result"]["contents"][0]["text"].as_str().unwrap().contains("proto.interaction.add"), "{read}");
@@ -1489,4 +1489,36 @@ async fn a_transparent_webp_stays_transparent_and_a_new_picture_replaces_the_old
     assert!(!failed(&tool(&w, &ada, &s, "place_asset", json!({"asset": asset, "target": id, "append": true})).await));
     let got = payload(&tool(&w, &ada, &s, "get_node", json!({"id": id, "fields": ["fills"]})).await);
     assert_eq!(fills(&got), 2, "added: {got}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_shares_the_file_by_its_link_and_a_page_as_a_public_prototype() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let read = payload(&tool(&w, &ada, &s, "share_link", json!({})).await);
+    assert_eq!(read["on"], false, "a file's link starts off: {read}");
+    let on = payload(&tool(&w, &ada, &s, "share_link", json!({"access": "commenter"})).await);
+    assert_eq!((on["on"].as_bool(), on["access"].as_str()), (Some(true), Some("commenter")), "{on}");
+    assert_eq!(on["link"], read["link"], "the file keeps one address");
+    assert!(failed(&tool(&w, &ada, &s, "share_link", json!({"access": "owner"})).await), "a link never makes owners");
+    assert_eq!(payload(&tool(&w, &ada, &s, "share_link", json!({"access": "off"})).await)["on"], false);
+
+    let proto = payload(&tool(&w, &ada, &s, "prototype_link", json!({})).await);
+    let link = proto["link"].as_str().unwrap_or_else(|| panic!("{proto}"));
+    let path = link.strip_prefix(SITE).unwrap().to_string();
+    assert!(path.contains("/poster/"), "the file's name is in the address: {path}");
+    assert_eq!(w.get(&path, None).await.status(), StatusCode::OK, "anyone opens it without signing in");
+    let again = payload(&tool(&w, &ada, &s, "prototype_link", json!({"view": "device", "device": "iPhone 17"})).await);
+    let device = again["link"].as_str().unwrap();
+    assert!(device.starts_with(link) && device.contains("view=device"), "the same page keeps its code: {device}");
+    assert!(failed(&tool(&w, &ada, &s, "prototype_link", json!({"page": 999_999})).await), "not a page");
+
+    // A viewer's agent sees neither link.
+    let bo = token_for(&w, "bo@example.com").await;
+    let bs = initialize(&w, &bo).await;
+    assert!(!failed(&tool(&w, &bo, &bs, "open_file", json!({"file": w.f.file})).await));
+    assert!(failed(&tool(&w, &bo, &bs, "share_link", json!({})).await));
+    assert!(failed(&tool(&w, &bo, &bs, "prototype_link", json!({})).await));
 }

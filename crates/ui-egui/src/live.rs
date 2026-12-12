@@ -203,8 +203,11 @@ pub fn text_on(fill: Color32) -> Color32 {
     if l > 170.0 { Color32::from_rgb(0x1E, 0x1E, 0x1E) } else { Color32::WHITE }
 }
 
-/// An avatar: the initials in a circle of the person's colour.
+/// An avatar: the initials in a circle of the person's colour (a guest's dish, for a guest).
 pub fn avatar(painter: &egui::Painter, center: Pos2, r: f32, name: &str, fill: Color32) {
+    if crate::guest_avatars::draw(painter, center, r, name, fill) {
+        return;
+    }
     painter.circle_filled(center, r, fill);
     painter.text(center, Align2::CENTER_CENTER, initials(name), semibold(r * 0.8), text_on(fill));
 }
