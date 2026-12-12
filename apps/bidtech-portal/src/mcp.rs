@@ -127,6 +127,7 @@ const ALLOWED_PREFIXES: &[&str] = &[
     "bool.",
     "comment.",
     "component.",
+    "design.",
     "distribute.",
     "edit.",
     "effect.",

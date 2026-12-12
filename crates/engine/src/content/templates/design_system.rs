@@ -7,7 +7,7 @@ use figcraft_doc::NodeId;
 use serde_json::{Value, json};
 
 use super::kit::{H, Kit, TYPE, V, merged};
-use crate::Result;
+use crate::{EngineError, Result, Session};
 
 const THEME: &str = "Theme";
 const MODES: [&str; 2] = ["Light", "Dark"];
@@ -28,6 +28,24 @@ const THEME_COLORS: [(&str, &str, &str); 9] = [
 /// Sizes: (name, value).
 const SIZES: [(&str, f64); 7] =
     [("Radius/S", 6.0), ("Radius/M", 12.0), ("Radius/L", 24.0), ("Space/S", 8.0), ("Space/M", 16.0), ("Space/L", 24.0), ("Space/XL", 40.0)];
+
+/// The text styles the components use, by name.
+pub(crate) struct Names {
+    label: &'static str,
+    label_small: &'static str,
+    body: &'static str,
+    body_small: &'static str,
+    heading: &'static str,
+}
+
+/// The starter template's own styles.
+const KIT: Names = Names { label: "Label/M", label_small: "Label/S", body: "Body/M", body_small: "Body/S", heading: "Heading/S" };
+
+/// The styles `design.system` makes.
+const SYSTEM: Names = Names { label: "Label", label_small: "Caption", body: "Body", body_small: "Body small", heading: "Heading 3" };
+
+/// The components `design.components` can make, in the order they are made (a card holds a button).
+pub(crate) const KINDS: [&str; 3] = ["button", "input", "card"];
 
 /// Text in a text style whose colour follows theme variable `var`.
 fn themed(k: &mut Kit, parent: NodeId, chars: &str, style: &str, var: &str, props: Value) -> Result<NodeId> {
@@ -55,9 +73,9 @@ pub(super) fn build(k: &mut Kit) -> Result<()> {
     type_scale(k, page, 1200.0)?;
     sizes_board(k, page, 1800.0)?;
     let page = k.add_page("Components")?;
-    let button = buttons(k, page)?;
-    let input = inputs(k, page)?;
-    card(k, page, button)?;
+    let button = buttons(k, page, &KIT)?;
+    let input = inputs(k, page, &KIT)?;
+    card(k, page, button, &KIT)?;
     for (i, mode) in MODES.into_iter().enumerate() {
         example(k, page, mode, 1120.0 + i as f64 * 480.0, button, input)?;
     }
@@ -122,7 +140,7 @@ fn sizes_board(k: &mut Kit, page: NodeId, x: f64) -> Result<()> {
 }
 
 /// The button component set: Type × State, with a Label text property.
-fn buttons(k: &mut Kit, page: NodeId) -> Result<NodeId> {
+fn buttons(k: &mut Kit, page: NodeId, st: &Names) -> Result<NodeId> {
     let mut variants = Vec::new();
     let mut labels = Vec::new();
     for (row, kind) in ["Primary", "Secondary", "Ghost"].into_iter().enumerate() {
@@ -152,7 +170,7 @@ fn buttons(k: &mut Kit, page: NodeId) -> Result<NodeId> {
             if outlined {
                 k.bound(c, &[("stroke", "Border")])?;
             }
-            labels.push(themed(k, c, "Button", "Label/M", ink, json!({}))?);
+            labels.push(themed(k, c, "Button", st.label, ink, json!({}))?);
             variants.push(c);
         }
     }
@@ -162,7 +180,7 @@ fn buttons(k: &mut Kit, page: NodeId) -> Result<NodeId> {
 }
 
 /// The input component set: State, with Label and Value text properties.
-fn inputs(k: &mut Kit, page: NodeId) -> Result<NodeId> {
+fn inputs(k: &mut Kit, page: NodeId, st: &Names) -> Result<NodeId> {
     let mut variants = Vec::new();
     let (mut labels, mut values) = (Vec::new(), Vec::new());
     for (i, state) in ["Default", "Focus", "Error"].into_iter().enumerate() {
@@ -173,12 +191,12 @@ fn inputs(k: &mut Kit, page: NodeId) -> Result<NodeId> {
         };
         let props = json!({"sizingH": "fixed", "width": 300, "x": i as f64 * 340.0, "y": 300});
         let c = k.stack_of("component", page, &format!("State={state}"), V, 6.0, json!(0), props)?;
-        let label = themed(k, c, "Label", "Label/S", "Text", json!({}))?;
+        let label = themed(k, c, "Label", st.label_small, "Text", json!({}))?;
         let field = json!({"fill": "#FFFFFF", "stroke": "#D8DFDC", "strokeWeight": weight, "sizingH": "fill", "crossAlign": "center"});
         let field = k.stack(c, "Field", H, 8.0, json!([11, 14, 11, 14]), field)?;
         k.bound(field, &[("fill", "Surface"), ("stroke", edge), ("cornerRadius", "Radius/M")])?;
-        let value = themed(k, field, "Value", "Body/M", "Text", json!({"sizingH": "fill"}))?;
-        themed(k, c, help, "Body/S", help_ink, json!({}))?;
+        let value = themed(k, field, "Value", st.body, "Text", json!({"sizingH": "fill"}))?;
+        themed(k, c, help, st.body_small, help_ink, json!({}))?;
         labels.push(label);
         values.push(value);
         variants.push(c);
@@ -190,12 +208,12 @@ fn inputs(k: &mut Kit, page: NodeId) -> Result<NodeId> {
 }
 
 /// A card component holding a button instance, with Title and Body text properties.
-fn card(k: &mut Kit, page: NodeId, button: NodeId) -> Result<NodeId> {
+fn card(k: &mut Kit, page: NodeId, button: NodeId, st: &Names) -> Result<NodeId> {
     let c = surface(k, "component", page, "Card", V, [16.0, 24.0], "Surface raised", json!({"sizingH": "fixed", "width": 320, "y": 480}))?;
     let words = k.stack(c, "Words", V, 6.0, json!(0), json!({"sizingH": "fill"}))?;
     let wrap = json!({"sizingH": "fill", "textAutoResize": "height"});
-    let title = themed(k, words, "Card title", "Heading/S", "Text", wrap.clone())?;
-    let body = themed(k, words, "A short line that says what this card is about.", "Body/M", "Text muted", wrap)?;
+    let title = themed(k, words, "Card title", st.heading, "Text", wrap.clone())?;
+    let body = themed(k, words, "A short line that says what this card is about.", st.body, "Text muted", wrap)?;
     k.instance(button, c, json!({"Label": "Open"}), json!({}))?;
     k.text_prop(c, "Title", "Card title", &[title])?;
     k.text_prop(c, "Body", "A short line that says what this card is about.", &[body])?;
@@ -216,4 +234,100 @@ fn example(k: &mut Kit, page: NodeId, mode: &str, x: f64, button: NodeId, input:
     let actions = k.stack(form, "Actions", V, 8.0, json!([8, 0, 0, 0]), fill.clone())?;
     k.instance(button, actions, json!({"Label": "Sign in"}), fill.clone())?;
     k.instance(button, actions, json!({"Type": "Ghost", "Label": "Create an account"}), fill).map(drop)
+}
+
+/// `design.components {kinds?}`: the base components (button, input, card) on the design system
+/// page, their colours, borders and corners bound to its Theme and Sizes variables and their text
+/// in its text styles, so they follow the system: one undo step. Components already there (by
+/// name) are kept.
+pub(crate) fn components_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "design.components";
+    let disabled = |why: &str| EngineError::Disabled(CMD.into(), why.into());
+    let kinds: Vec<String> = match p.get("kinds") {
+        None | Some(Value::Null) => KINDS.iter().map(ToString::to_string).collect(),
+        Some(Value::Array(a)) => {
+            let k: Vec<String> = a.iter().filter_map(Value::as_str).map(str::to_lowercase).collect();
+            if k.len() != a.len() || k.iter().any(|x| !KINDS.contains(&x.as_str())) {
+                return Err(crate::bad(CMD, format!("`kinds` lists some of {KINDS:?}")));
+            }
+            k
+        }
+        Some(_) => return Err(crate::bad(CMD, format!("`kinds` lists some of {KINDS:?}"))),
+    };
+    let doc = s.doc()?;
+    let page = doc
+        .pages
+        .iter()
+        .copied()
+        .find(|p| doc.node(*p).is_some_and(|n| crate::design::system::is_page(&n.name)))
+        .ok_or_else(|| disabled("the file has no design system page: run design.system with a spec first"))?;
+    let vars = s.execute("variable.list", &json!({}))?;
+    let has_theme = vars["collections"].as_array().into_iter().flatten().any(|c| c["name"] == crate::design::system::THEME);
+    if !has_theme {
+        return Err(disabled("the file has no Theme variables: run design.system with a spec first"));
+    }
+    let styles = s.execute("style.list", &json!({}))?;
+    let doc = s.doc()?;
+    // What the page already has, by name.
+    let there = |name: &str| {
+        doc.subtree(page).into_iter().find(|n| {
+            doc.node(*n).is_some_and(|x| {
+                x.name == name && matches!(x.kind, figcraft_doc::NodeKind::Component { .. } | figcraft_doc::NodeKind::ComponentSet { .. })
+            })
+        })
+    };
+    let (mut button, input, card_there) = (there("Button"), there("Input"), there("Card"));
+    let right = doc
+        .node(page)
+        .map(|n| n.children.clone())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|c| doc.world_bounds(*c))
+        .map(|b| b.x1)
+        .fold(0.0_f64, f64::max);
+    let shown = s.page()?;
+    let made = s.grouped("Components", |s| {
+        s.execute("page.select", &json!({"id": page.0}))?;
+        let mut k = Kit::on(s);
+        for st in styles.as_array().into_iter().flatten() {
+            if let (Some(name), Some(id)) = (st["name"].as_str(), st["id"].as_str()) {
+                k.know_style(name, id);
+            }
+        }
+        let board = k.frame(page, "Components", [right + 200.0, 0.0, 1100.0, 760.0], json!({"fill": "#FFFFFF"}))?;
+        k.bound(board, &[("fill", "Surface")])?;
+        let mut made = serde_json::Map::new();
+        for kind in &kinds {
+            let id = match kind.as_str() {
+                "button" if button.is_none() => {
+                    let b = buttons(&mut k, board, &SYSTEM)?;
+                    button = Some(b);
+                    b
+                }
+                "input" if input.is_none() => inputs(&mut k, board, &SYSTEM)?,
+                "card" if card_there.is_none() => {
+                    let b = match button {
+                        Some(b) => b,
+                        None => {
+                            let b = buttons(&mut k, board, &SYSTEM)?;
+                            button = Some(b);
+                            made.insert("button".into(), json!(b.0));
+                            b
+                        }
+                    };
+                    card(&mut k, board, b, &SYSTEM)?
+                }
+                _ => continue,
+            };
+            made.insert(kind.clone(), json!(id.0));
+        }
+        k.run("page.select", json!({"id": shown.0}))?;
+        Ok(made)
+    })?;
+    let kept: Vec<&str> = [("button", button.filter(|_| !made.contains_key("button"))), ("input", input), ("card", card_there)]
+        .iter()
+        .filter(|(k, v)| v.is_some() && kinds.iter().any(|x| x == k))
+        .map(|(k, _)| *k)
+        .collect();
+    Ok(json!({"page": page.0, "made": made, "kept": kept}))
 }

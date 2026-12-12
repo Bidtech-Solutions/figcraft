@@ -1592,7 +1592,7 @@ async fn a_design_brief_outlives_its_session_and_leads_from_questions_to_the_des
     let ready = payload(&tool(&w, &ada, &later, "design_brief", rest).await);
     assert_eq!(ready["readiness"]["ready"], true, "{ready}");
     assert!(ready["readiness"]["assumed"].as_array().unwrap().iter().any(|f| f == "fonts"));
-    assert_eq!(ready["next"]["step"], "design-system", "no variables or Design System frame yet: {ready}");
+    assert_eq!(ready["next"]["step"], "design-system", "no design system page yet: {ready}");
 
     // The guide's own example makes the design system, and building comes next.
     let example = design_system_example(&w, &ada, &later).await;
@@ -1600,7 +1600,14 @@ async fn a_design_brief_outlives_its_session_and_leads_from_questions_to_the_des
     assert!(!failed(&made), "the guide's example runs: {made}");
     let built = payload(&tool(&w, &ada, &later, "design_brief", json!({})).await);
     assert!(built["readiness"]["designSystem"]["variables"].as_u64().unwrap() > 0, "{built}");
-    assert!(!built["readiness"]["designSystem"]["frame"].is_null(), "{built}");
+    assert!(!built["readiness"]["designSystem"]["page"].is_null(), "{built}");
+    assert_eq!(built["readiness"]["designSystem"]["guidelines"], true, "{built}");
+    assert!(built["readiness"]["designSystem"]["components"].as_u64().unwrap() >= 3, "{built}");
+    // Run again, it keeps what is there.
+    let again = tool(&w, &ada, &later, "batch", design_system_example(&w, &ada, &later).await).await;
+    assert!(!failed(&again), "{again}");
+    let same = payload(&tool(&w, &ada, &later, "design_brief", json!({})).await);
+    assert_eq!(same["readiness"]["designSystem"], built["readiness"]["designSystem"], "nothing made twice");
     assert_eq!(built["next"]["step"], "build", "{built}");
 }
 

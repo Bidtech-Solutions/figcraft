@@ -12,6 +12,7 @@ mod audit;
 pub mod contrast;
 mod fix;
 mod rules;
+pub mod system;
 
 #[cfg(test)]
 mod contrast_tests;
@@ -64,6 +65,20 @@ pub fn specs() -> Vec<CommandSpec> {
             "{id, at?: character index (a text range's colour), category?: large|normal|graphics (default: the layer's own: its text by size, else graphics), fill?: index of the fill `nearest` is for (default: one fill replacing them all)} → {ratio, color, backdrop, text: normal|large|null (null: not a text layer), category, needed: {AA, AAA}, passes: {AA, AAA}, nearest: {AA, AAA} (hex or null)}  the WCAG 2 contrast of a layer's fill, composited by its alpha and opacity, against the nearest solid colour behind it (a layer or the page); normal text needs 4.5 (AA) / 7 (AAA), large text 3 / 4.5, graphics 3:1; nearest: the hex colour, of the same hue and alpha (the paint's opacity folded in), nearest on the saturation by brightness square, that fill `fill` (the others kept) or one fill in place of the layer's would need to pass, null when none does or that fill isn't a visible solid colour; fails when that can't be told without guessing (a gradient, image or blend mode in the fills or behind the layer); changes nothing",
             false,
             contrast_cmd
+        ),
+        spec!(
+            "design.system",
+            "Design system",
+            "{spec?: {product, description, audience, platform: mobile|web|both, language, primary, secondary, accent (hex), neutral: cool|neutral|warm, success, warning, danger, info (hex), modes: light|dark|both, headingFont, bodyFont, monoFont, scale: compact|default|large, spacing: 4|8, radius: sharp|soft|round|pill, elevation: flat|subtle|raised, border, iconSet, iconStyle: outline|filled|duotone, iconStroke, iconSize, tone, imagery, contrast: aa|aaa, notes} (all optional)} → without spec {page, guidelines, collections, made: 0}; with it {page, made, modes, guidelines, collections}  the file's design system on the page '00 · Design System': with a spec, makes or updates in one undo step the page (first in the file), colour ramps (Primitives), Theme roles with Light/Dark, Sizes (Space, Radius, Border, Icon), text and shadow styles, the review settings design.audit uses, and a 'Design guidelines' text on the page; running it again updates, never copies",
+            false,
+            system::system_cmd
+        ),
+        spec!(
+            "design.components",
+            "Design system components",
+            "{kinds?: [button|input|card] (default all)} → {page, made: {kind: id}, kept: [kind]}  base components on the page '00 · Design System' (run design.system with a spec first): Button (Type Primary|Secondary|Ghost × State Default|Hover|Disabled, a Label property), Input (State Default|Focus|Error, Label and Value properties) and Card (Title and Body properties, holding a button), in a 'Components' frame; their colours, borders and corners are bound to the Theme and Sizes variables and their text uses the system's text styles, so they follow it; one undo step; components already there by name are kept",
+            false,
+            crate::content::templates::design_system::components_cmd
         ),
         spec!(
             "design.rules",

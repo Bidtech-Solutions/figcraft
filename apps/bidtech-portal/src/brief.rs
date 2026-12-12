@@ -223,19 +223,25 @@ pub struct DesignSystem {
     pub variables: usize,
     pub text_styles: usize,
     pub paint_styles: usize,
-    /// A top-level frame named like "Design System".
+    /// The page `00 · Design System`.
+    pub page: Option<u64>,
+    /// Whether that page has its "Design guidelines" text.
+    pub guidelines: bool,
+    /// Components and component sets on that page.
+    pub components: usize,
+    /// An older top-level frame named like "Design System".
     pub frame: Option<u64>,
 }
 
 impl DesignSystem {
-    /// Whether the file has one to build with: variables or a Design System frame.
+    /// Whether the file has one to build with: the page, variables or an older frame.
     pub fn present(&self) -> bool {
-        self.variables > 0 || self.frame.is_some()
+        self.page.is_some() || self.variables > 0 || self.frame.is_some()
     }
 
     fn to_json(&self) -> Value {
-        json!({"present": self.present(), "variables": self.variables, "textStyles": self.text_styles,
-            "paintStyles": self.paint_styles, "frame": self.frame})
+        json!({"present": self.present(), "page": self.page, "guidelines": self.guidelines, "components": self.components,
+            "variables": self.variables, "textStyles": self.text_styles, "paintStyles": self.paint_styles, "frame": self.frame})
     }
 }
 
@@ -413,11 +419,15 @@ impl Brief {
                 }),
             };
         }
-        if !ds.present() {
-            return json!({
-                "step": "design-system",
-                "say": "Make the design system first: colour variables, text styles, a spacing scale and base components, drawn in a frame named \"Design System\" beside the screens (bidtech://guide/design-brief, \"Design system\"). Then set designSystem {status: \"made\", frame: <id>}.",
-            });
+        if ds.page.is_none() || ds.components == 0 {
+            let say = if ds.page.is_none() && ds.frame.is_some() {
+                "The file has an older \"Design System\" frame. Make the system page from it: run_command design.system {spec} with the colours, fonts and shape it uses (bidtech://guide/design-brief, \"Design system\"), then design.components; move anything the frame has beyond that onto the page \"00 · Design System\", and bind the screens to the variables."
+            } else if ds.page.is_none() {
+                "Make the design system first, from the brief: run_command design.system {spec: {product, primary, accent, neutral, headingFont, bodyFont, radius, modes, ...}} (one step: the page \"00 · Design System\", colour, size and text variables, styles and guidelines; it keeps what the file already has), then run_command design.components for the base button, input and card. Guide: bidtech://guide/design-brief, \"Design system\"."
+            } else {
+                "The design system page has no components yet: run_command design.components (button, input and card bound to the Theme and Sizes variables), then build."
+            };
+            return json!({"step": "design-system", "say": say});
         }
         let say = match self.mode {
             Mode::Systematic => {
@@ -535,7 +545,12 @@ mod tests {
         b.set(&identity, Source::Assumed, Via::Agent).unwrap();
         assert!(b.ready());
         assert_eq!(b.next(&ds)["step"], "design-system");
-        let with_ds = DesignSystem { variables: 3, ..DesignSystem::default() };
+        let legacy = DesignSystem { variables: 3, frame: Some(9), ..DesignSystem::default() };
+        assert_eq!(b.next(&legacy)["step"], "design-system", "an older frame is moved onto the system page");
+        assert_ne!(b.next(&legacy)["say"], b.next(&ds)["say"]);
+        let bare = DesignSystem { page: Some(2), ..DesignSystem::default() };
+        assert_eq!(b.next(&bare)["step"], "design-system", "the page still needs its components");
+        let with_ds = DesignSystem { page: Some(2), components: 3, variables: 3, ..DesignSystem::default() };
         assert_eq!(b.next(&with_ds)["step"], "build");
         b.mode = Mode::Systematic;
         assert_ne!(

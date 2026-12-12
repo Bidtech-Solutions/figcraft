@@ -22,7 +22,7 @@ pub(super) fn tools() -> Vec<Value> {
     vec![json!({
         "name": "design_brief",
         "title": "Design brief",
-        "description": format!("The open file's design brief: what the design is for and looks like, kept on the portal for later sessions and other agents. Call it first for any new design request, then follow `next`. Each field remembers its source: user (the person said it), chosen (the person picked one of your options) or assumed (you decided), and `via`: elicitation or form (the person's own answer in a form) or agent (you saved it). `readiness` lists what is missing by tier and whether the file has a design system (variables or a \"Design System\" frame). Modes: guided (default: ask first), autopilot (the person won't be asked: decide, mark it assumed), systematic (they gave a detailed spec: ask only for what is missing, invent nothing). Fields: {}. Guide: bidtech://guide/design-brief.\n\nExamples: `design_brief {{}}` reads it; `design_brief {{\"set\": {{\"purpose\": \"Kelola kos: kamar, penyewa, tagihan\", \"platform\": \"web\", \"pages\": [\"Beranda\", \"Kamar\", \"Tagihan\"]}}, \"source\": \"user\"}}`; `design_brief {{\"set\": {{\"palette\": {{\"value\": \"Teal tenang: #0F766E, #F0FDFA, aksen #F59E0B\", \"source\": \"chosen\"}}}}, \"asked\": true}}`; `design_brief {{\"mode\": \"autopilot\"}}` when the person says skip or \"terserah\".", fields.join(", ")),
+        "description": format!("The open file's design brief: what the design is for and looks like, kept on the portal for later sessions and other agents. Call it first for any new design request, then follow `next`. Each field remembers its source: user (the person said it), chosen (the person picked one of your options) or assumed (you decided), and `via`: elicitation or form (the person's own answer in a form) or agent (you saved it). `readiness` lists what is missing by tier and whether the file has a design system (the page \"00 · Design System\" that `design.system` makes, or variables, or an older \"Design System\" frame). Modes: guided (default: ask first), autopilot (the person won't be asked: decide, mark it assumed), systematic (they gave a detailed spec: ask only for what is missing, invent nothing). Fields: {}. Guide: bidtech://guide/design-brief.\n\nExamples: `design_brief {{}}` reads it; `design_brief {{\"set\": {{\"purpose\": \"Kelola kos: kamar, penyewa, tagihan\", \"platform\": \"web\", \"pages\": [\"Beranda\", \"Kamar\", \"Tagihan\"]}}, \"source\": \"user\"}}`; `design_brief {{\"set\": {{\"palette\": {{\"value\": \"Teal tenang: #0F766E, #F0FDFA, aksen #F59E0B\", \"source\": \"chosen\"}}}}, \"asked\": true}}`; `design_brief {{\"mode\": \"autopilot\"}}` when the person says skip or \"terserah\".", fields.join(", ")),
         "inputSchema": {"type": "object", "properties": {
             "set": {"type": "object", "description": "fields to set: a value, {value, source?, note?}, or null to clear (lists: pages, references, features; pageContents: text by page; platform: web|mobile|responsive; designSystem: {status: none|exists|made, frame?})"},
             "source": {"type": "string", "enum": ["user", "chosen", "assumed"], "description": "where the values in `set` came from (default user)"},
@@ -34,8 +34,21 @@ pub(super) fn tools() -> Vec<Value> {
     })]
 }
 
-/// What the document has of a design system.
+/// What the document has of a design system: the page `00 · Design System` (what `design.system`
+/// makes), its guidelines and components, and an older top-level "Design System" frame.
 fn design_system(doc: &figcraft_engine::doc::Document) -> DesignSystem {
+    use figcraft_engine::design::system::{GUIDELINES, is_page};
+    use figcraft_engine::doc::NodeKind;
+    let page = doc.pages.iter().copied().find(|p| doc.node(*p).is_some_and(|n| is_page(&n.name)));
+    let under = page.map(|p| doc.subtree(p)).unwrap_or_default();
+    let guidelines = under.iter().any(|id| doc.node(*id).is_some_and(|n| n.name == GUIDELINES && matches!(n.kind, NodeKind::Text { .. })));
+    let components = under
+        .iter()
+        .filter(|id| doc.node(**id).is_some_and(|n| matches!(n.kind, NodeKind::ComponentSet { .. } | NodeKind::Component { .. })))
+        .filter(|id| {
+            !doc.node(**id).and_then(|n| n.parent).and_then(|p| doc.node(p)).is_some_and(|p| matches!(p.kind, NodeKind::ComponentSet { .. }))
+        })
+        .count();
     let frame = doc.pages.iter().flat_map(|p| doc.top_frames(*p)).find(|f| {
         doc.node(*f).is_some_and(|n| {
             let name = n.name.to_lowercase();
@@ -46,6 +59,9 @@ fn design_system(doc: &figcraft_engine::doc::Document) -> DesignSystem {
         variables: doc.variables.variables.len(),
         text_styles: doc.styles.iter().filter(|s| matches!(s.kind, StyleKind::Text { .. })).count(),
         paint_styles: doc.styles.iter().filter(|s| matches!(s.kind, StyleKind::Paint { .. })).count(),
+        page: page.map(|p| p.0),
+        guidelines,
+        components,
         frame: frame.map(|f| f.0),
     }
 }

@@ -16,7 +16,7 @@ mod canvas;
 pub mod catalog;
 pub mod cmd;
 mod content;
-mod design;
+pub mod design;
 mod dev;
 pub mod events;
 mod extensions;

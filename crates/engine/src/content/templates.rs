@@ -8,7 +8,7 @@
 //! prototype links. Building one is deterministic: the same document every time.
 
 mod dashboard;
-mod design_system;
+pub(crate) mod design_system;
 mod glyphs;
 mod icon_set;
 mod kit;
@@ -152,9 +152,9 @@ pub fn find(id: &str) -> Option<&'static Template> {
 impl Template {
     /// A new document made from the template, its pages on `background`.
     pub fn build(&self, background: Color) -> Result<Document> {
-        let mut kit = kit::Kit::new(self.name);
-        (self.make)(&mut kit)?;
-        kit.finish(background)
+        let mut s = kit::session(self.name);
+        (self.make)(&mut kit::Kit::on(&mut s))?;
+        kit::finish(s, background)
     }
 
     fn json(&self) -> Value {

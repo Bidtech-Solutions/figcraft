@@ -1172,3 +1172,26 @@ fn a_bad_parent_error_names_the_node() {
     assert!(err.contains("TEXT \"Label\""), "{err}");
     assert!(err.contains("can't contain"), "{err}");
 }
+
+#[test]
+fn base_components_follow_the_design_system_and_are_made_once() {
+    let mut s = Session::new();
+    assert!(s.execute("design.components", &json!({})).is_err(), "no design system yet");
+    ex(&mut s, "design.system", json!({"spec": {"product": "Kos", "primary": "#0F766E"}}));
+    let undo_to = s.undo_depth().0;
+    let made = ex(&mut s, "design.components", json!({}));
+    assert_eq!(s.undo_depth().0, undo_to + 1, "one undo step");
+    for kind in ["button", "input", "card"] {
+        assert!(made["made"][kind].is_u64(), "{made}");
+    }
+    // The button's variants take their colours and corners from the variables.
+    let button = id_of(&made["made"]["button"]).unwrap();
+    let doc = s.doc().unwrap();
+    let variant = doc.node(button).unwrap().children[0];
+    let bound = ex(&mut s, "node.get", json!({"id": variant.0}))["boundVariables"].clone();
+    assert!(bound.as_object().is_some_and(|b| !b.is_empty()), "{bound}");
+    // Again: nothing new, the ones there are kept.
+    let again = ex(&mut s, "design.components", json!({}));
+    assert!(again["made"].as_object().is_some_and(serde_json::Map::is_empty), "{again}");
+    assert_eq!(again["kept"].as_array().map(Vec::len), Some(3));
+}

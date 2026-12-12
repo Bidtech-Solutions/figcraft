@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 figcraft-mcp = { workspace = true }
+figcraft-engine = { workspace = true }
 figcraft-color = { workspace = true }
 figcraft-doc = { workspace = true }
 serde = { workspace = true }

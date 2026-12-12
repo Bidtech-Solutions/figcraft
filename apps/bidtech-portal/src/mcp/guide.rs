@@ -8,25 +8,15 @@ use serde_json::{Value, json};
 /// Where the portal's guides are.
 pub(super) const GUIDE_PREFIX: &str = "bidtech://guide/";
 
-/// The guide's design-system example: one `batch` that makes colour variables, a "Design System"
-/// frame with a swatch bound to a variable, and a text style from a sample (a test runs it).
+/// The guide's design-system example: one `batch` that makes the page "00 · Design System" with
+/// its variables, styles and guidelines from a spec, then the base components (a test runs it).
 macro_rules! design_system_example {
     () => {
         r##"{"commands": [
-  {"command": "variable.createCollection", "params": {"name": "Colors"}},
-  {"command": "variable.create", "params": {"collection": "Colors", "name": "color/primary", "type": "color", "value": "#0F766E"}},
-  {"command": "variable.create", "params": {"collection": "Colors", "name": "color/accent", "type": "color", "value": "#F59E0B"}},
-  {"command": "variable.create", "params": {"collection": "Colors", "name": "color/text", "type": "color", "value": "#0F172A"}},
-  {"command": "node.create", "as": "ds", "params": {"type": "frame", "name": "Design System", "x": -1600, "y": 0, "width": 1440, "height": 600,
-    "props": {"layout": "vertical", "padding": 48, "gap": 32, "fill": "#FFFFFF"}}},
-  {"command": "node.create", "as": "swatches", "params": {"type": "frame", "name": "Colours", "parent": {"$ref": "ds"},
-    "props": {"layout": "horizontal", "gap": 16, "sizingH": "fill", "sizingV": "hug"}}},
-  {"command": "node.create", "as": "primary", "params": {"type": "rectangle", "name": "color/primary #0F766E", "parent": {"$ref": "swatches"},
-    "width": 120, "height": 80, "props": {"cornerRadius": 12}}},
-  {"command": "variable.bind", "params": {"ids": [{"$ref": "primary"}], "field": "fill", "variable": "color/primary"}},
-  {"command": "node.create", "as": "h1", "params": {"type": "text", "text": "Heading 1 · 32/40 Bold", "parent": {"$ref": "ds"},
-    "props": {"fontFamily": "Inter", "fontSize": 32, "fontWeight": 700, "lineHeight": 40}}},
-  {"command": "style.create", "params": {"type": "text", "name": "heading-1", "from": {"$ref": "h1"}}}
+  {"command": "design.system", "params": {"spec": {"product": "KosKu", "description": "Kelola kos: kamar, penyewa, tagihan",
+    "audience": "pemilik kos", "platform": "web", "language": "id", "primary": "#0F766E", "accent": "#F59E0B", "neutral": "cool",
+    "headingFont": "Plus Jakarta Sans", "bodyFont": "Inter", "radius": "soft", "modes": "light", "tone": "tenang, rapi"}}},
+  {"command": "design.components", "params": {}}
 ]}"##
     };
 }
@@ -272,12 +262,9 @@ Balas misalnya "1A, 2C, 3: …".
 Name, logo (a wordmark with `place_svg` or an icon with `place_icon`), palette, fonts, pages, features, audience, layout: decide them as a senior designer would for this context, realistic for the person's country and field. Save them with source `assumed`. Never fall back to something plain: a bold, coherent guess the person can curate beats a safe, empty design.
 
 ## 4. Design system first
-When `next.step` is `design-system`: check what the file has (`readiness.designSystem`); reuse it and fill gaps; never duplicate. Otherwise make it, then set `designSystem {"status": "made", "frame": <id>}`:
-- colour variables (`color/primary`, `color/accent`, `color/surface`, `color/text`, status colours);
-- text styles (`heading-1` … `caption`) from sample texts;
-- a spacing scale of 4/8;
-- base components (button, input, card, table row) with `component.create`;
-- all drawn in a frame named **"Design System"** beside the screens on the design page: swatches labelled with name and hex, each text style, the spacing scale, the components. It is the reference for the person, other agents and later sessions.
+When `next.step` is `design-system`: make the system from the brief in one step with `design.system`. It writes the page **"00 · Design System"** (first in the file): colour ramps and Theme roles (light and dark when asked), Sizes (spacing, radius), text styles, shadow styles, review settings and a "Design guidelines" text. It keeps what the file already has: run it again with a changed spec to update, never duplicate. `run_command design.system {}` (no spec) reports what is there. Then `design.components` adds the base button, input and card, bound to the Theme and Sizes variables, on the same page.
+
+Spec fields (all optional, the rest are good defaults): product, description, audience, platform (mobile|web|both), language, primary, secondary, accent, neutral (cool|neutral|warm), success, warning, danger, info, modes (light|dark|both), headingFont, bodyFont, monoFont, scale (compact|default|large), spacing (4|8), radius (sharp|soft|round|pill), elevation (flat|subtle|raised), border, iconSet, iconStyle, iconStroke, iconSize, tone, imagery, contrast, notes. Take them from the brief's palette, fonts, style and platform.
 
 Example, in one `batch`:
 ```json
@@ -285,7 +272,7 @@ Example, in one `batch`:
             design_system_example!(),
             r##"
 ```
-Then add the other colours, text styles and components the same way; bind layers to the variables (`variable.bind`) and apply the text styles (`style.apply`) on every screen.
+Then set `designSystem {"status": "made"}`. On every screen bind fills, text colours, gaps and radii to the variables (`variable.bind`), apply the text styles (`style.apply`) and use instances of the components. An older file with a frame named "Design System": run `design.system` with the colours and fonts it uses, and move the rest onto the page.
 
 ## 5. Screens that don't look generic
 - Realistic content for the person's context: for a boarding-house app, kos names, room numbers, prices in rupiah (Rp850.000), Indonesian tenant names, due dates. Never lorem ipsum.
@@ -385,7 +372,7 @@ Follow the guide bidtech://guide/sharing (read it with resources/read). Check th
         defaults: &[("mode", "guided")],
         text: "Design this in the open portal file: {idea}. Mode: {mode}.
 
-Follow the guide bidtech://guide/design-brief (read it with resources/read). Call design_brief first and follow its `next`: in guided mode ask the person at most 5 questions a round (your own question form if you have one, else ask_user), with 3-4 concrete options and room for their own answer, at most 2 rounds unless they ask for more (design_brief with more: true); if they choose to skip, switch to autopilot and decide yourself (a closed form is not a skip: ask in the chat); in systematic mode ask only for what is missing and invent nothing. Save everything with design_brief and its source. Make the design system first (colour variables, text styles, spacing, base components, a \"Design System\" frame beside the screens), then the screens with realistic content and every state. Check each with a screenshot, and end with a summary of what was said, chosen and assumed.",
+Follow the guide bidtech://guide/design-brief (read it with resources/read). Call design_brief first and follow its `next`: in guided mode ask the person at most 5 questions a round (your own question form if you have one, else ask_user), with 3-4 concrete options and room for their own answer, at most 2 rounds unless they ask for more (design_brief with more: true); if they choose to skip, switch to autopilot and decide yourself (a closed form is not a skip: ask in the chat); in systematic mode ask only for what is missing and invent nothing. Save everything with design_brief and its source. Make the design system first (run_command design.system with a spec from the brief, then design.components: the page \"00 · Design System\"), then the screens with realistic content and every state. Check each with a screenshot, and end with a summary of what was said, chosen and assumed.",
     },
 ];
 

@@ -98,12 +98,12 @@ Keduanya digabung: kematangan upstream dipakai, kekurangannya ditambah sesuai ke
   - autopilot hanya bila orangnya sendiri memilih "Lewati, putuskan sendiri";
   - pilihan "Tanya lagi" mengizinkan ronde tambahan;
   - asal jawaban dicatat (`via: elicitation|form|agent`).
-- [ ] **B1 — Satu perintah design system di engine:**
+- [x] **B1 — Satu perintah design system di engine:**
   - generator upstream dipindah ke `figcraft-engine` sebagai `design.system {spec}`;
   - `design.components` membuat Button, Input dan Card dari kit starter, **terikat ke variabel Theme dan Sizes dari spek**, sehingga warnanya mengikuti spek;
   - tool `design_system` agen di dalam app memakai perintah yang sama;
   - namespace `design.` dibuka untuk MCP portal.
-- [ ] **B2 — Deteksi design system disamakan:**
+- [x] **B2 — Deteksi design system disamakan:**
   - design system = page `00 · Design System`;
   - frame "Design System" lama tetap dihitung, tapi agen diminta memindahkannya;
   - contoh di guide diganti dengan `design.system` + `design.components`.
@@ -140,7 +140,7 @@ Setiap langkah melalui fmt, clippy dan tes, lalu commit, push ke main, satu `gh 
 - [x] 1. A0: presenter wasm diperbaiki (bug production).
 - [x] 2. B4: perbaikan cara bertanya.
 - [x] 3. A1–A2: restrukturisasi ekspor, builder dan penyajian di portal.
-- [ ] 4. B1–B2: `design.system` dan `design.components`, allowlist, deteksi lewat page, guide.
+- [x] 4. B1–B2: `design.system` dan `design.components`, allowlist, deteksi lewat page, guide.
 - [ ] 5. B3, B5, B6: brief diperluas, cek isi, siklus cek/review, aturan audit baru, `proto.check`.
 - [ ] 6. B7: brief di editor dengan suntingan dua arah.
 - [ ] 7. A3–A7: tampilan dan teks, overlay, video, change to, smart animate.

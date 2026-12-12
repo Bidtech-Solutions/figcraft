@@ -25,30 +25,41 @@ pub(super) fn merged(mut base: Value, over: Value) -> Value {
     base
 }
 
-pub(super) struct Kit {
-    s: Session,
+pub(super) struct Kit<'a> {
+    s: &'a mut Session,
     /// Style ids by name ("Brand/Primary").
     styles: BTreeMap<String, String>,
 }
 
-impl Kit {
-    pub fn new(name: &str) -> Self {
-        Self { s: Session::with_document(Document::new(name)), styles: BTreeMap::new() }
+/// A throwaway session for a new document named `name`, for [`Kit::on`].
+pub(super) fn session(name: &str) -> Session {
+    Session::with_document(Document::new(name))
+}
+
+/// `s`'s document, with every page on `background` and the first page shown.
+pub(super) fn finish(mut s: Session, background: Color) -> Result<Document> {
+    let ds = s.docs.pop().ok_or(EngineError::NoDocument)?;
+    let mut doc = Arc::try_unwrap(ds.doc).unwrap_or_else(|d| (*d).clone());
+    for page in doc.pages.clone() {
+        if let Some(NodeKind::Page { background: b, .. }) = doc.node_mut(page).map(|n| &mut n.kind) {
+            *b = background;
+        }
+    }
+    doc.current_page = doc.first_page();
+    // Nothing here is an edit waiting to be normalised.
+    doc.take_dirty();
+    Ok(doc)
+}
+
+impl<'a> Kit<'a> {
+    /// Build in `s`'s document, on its current page.
+    pub fn on(s: &'a mut Session) -> Self {
+        Self { s, styles: BTreeMap::new() }
     }
 
-    /// The document, with every page on `background` and the first page shown.
-    pub fn finish(mut self, background: Color) -> Result<Document> {
-        let ds = self.s.docs.pop().ok_or(EngineError::NoDocument)?;
-        let mut doc = Arc::try_unwrap(ds.doc).unwrap_or_else(|d| (*d).clone());
-        for page in doc.pages.clone() {
-            if let Some(NodeKind::Page { background: b, .. }) = doc.node_mut(page).map(|n| &mut n.kind) {
-                *b = background;
-            }
-        }
-        doc.current_page = doc.first_page();
-        // Nothing here is an edit waiting to be normalised.
-        doc.take_dirty();
-        Ok(doc)
+    /// Name the document's own style `name` (id `id`), so layers can use it by name.
+    pub fn know_style(&mut self, name: &str, id: &str) {
+        self.styles.insert(name.to_string(), id.to_string());
     }
 
     pub fn run(&mut self, cmd: &str, params: Value) -> Result<Value> {
@@ -334,7 +345,7 @@ pub(super) fn gradient(top: &str, bottom: &str) -> Value {
     json!([{"type": "gradient", "kind": "linear", "stops": [stop(0.0, top), stop(1.0, bottom)], "from": [0.5, 0.0], "to": [0.5, 1.0], "width": [-0.5, 0.0]}])
 }
 
-impl Kit {
+impl Kit<'_> {
     /// The shared colour and text styles.
     pub fn foundations(&mut self) -> Result<()> {
         self.colors(COLORS)?;
