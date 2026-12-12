@@ -60,7 +60,7 @@ fn signature(doc: &Document, id: NodeId, depth: usize) -> Option<String> {
     }
     let mut v = serde_json::to_value(n).ok()?;
     let o = v.as_object_mut()?;
-    for key in ["id", "name", "parent", "children", "transform", "characters", "runs", "bound", "interactions", "exports", "pluginData"] {
+    for key in ["id", "guid", "name", "parent", "children", "transform", "characters", "runs", "bound", "interactions", "exports", "pluginData"] {
         o.remove(key);
     }
     let text = matches!(n.kind, NodeKind::Text(_));
