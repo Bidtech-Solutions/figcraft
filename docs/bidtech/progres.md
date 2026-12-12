@@ -17,6 +17,14 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 
 ## Sedang dikerjakan
 
+**Video di desain** (permintaan operator 2026-12-11 sampai 2026-12-12):
+- [x] Video fill di browser (`web-video`), play/pause/scrub di kanvas, seek dari key frame terakhir.
+- [x] Decode di Web Worker (WebCodecs) dan overlay tekstur di kanvas: video 1080p 60 fps OBS sekitar 40 fps, app di atas 100 FPS (dulu 5 sampai 16).
+- [x] HEVC (`hevc-decode` craft-video, codec string `hvc1` dari `hvcC`): video iPhone 1080p 30 fps diputar penuh 30 fps, app sekitar 120 FPS.
+- [x] Aset video di portal: unggah lewat halaman aset atau link sekali pakai (`create_upload`, 10 menit), `place_asset` menaruhnya sebagai video fill, tool MCP `edit_video` (posisi, ukuran/skala, rotasi, opasitas, sudut, mode isi, autoplay/loop/mute dalam satu langkah undo).
+- [x] Dialog pilih file: filter "Supported files" (video di depan format RAW), lalu "Videos" dan "Images" terpisah (desktop lewat rfd, web lewat `showOpenFilePicker` dengan fallback `<input>`).
+- [ ] Suara video (AAC/Opus): ditunda.
+
 **Fase 3f dan 4: evaluasi MCP dan Fase 4** (permintaan operator 2026-12-10). Sumber: [evaluation.md](evaluation.md) (uji claude.ai dan Codex di server produksi). Rencana lengkap ada di catatan sesi; urutan commit:
 - [x] 1. Stabilitas MCP: font craft-fonts di build portal CI (`text.fonts` kosong di produksi) dan font brand dari `packaging/bidtech/fonts.lock` di image; panic dijawab error JSON-RPC (dulu 202 kosong); jawaban `tools/call` sebagai SSE dengan keep-alive 10 detik; permintaan yang ditinggal klien dilewati; `opId` untuk mengulang tanpa duplikat; `document` menerima id file portal dan `figcraft://file/<id>`; anotasi `readOnlyHint` di tool portal; `{"saved": …}` setelah tool tulis; `file.save` ditolak dengan penjelasan; screenshot maks 1400 px; maks 2 render sekaligus; log durasi per tool; `mem_limit` container
 - [x] 2. Kursor agen otomatis (ke tengah layer yang dibuat atau disebut, label "Membangun …", hilang setelah 10 detik), `collab.cursor`/`collab.cursorChat` di allowlist, `place_svg` (impor SVG engine lewat `edit.pasteReplace`)

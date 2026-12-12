@@ -302,7 +302,7 @@ fn indonesian(en: &str) -> Option<&'static str> {
             "Gambar milik Anda sendiri. Hanya Anda dan aplikasi AI yang Anda hubungkan yang bisa memakainya. Taruh gambar di folder untuk membagikannya."
         }
         "Upload pictures" => "Unggah gambar",
-        "PNG, JPEG, WebP, GIF or SVG" => "PNG, JPEG, WebP, GIF atau SVG",
+        "PNG, JPEG, WebP, GIF, SVG, MP4, MOV or WebM" => "PNG, JPEG, WebP, GIF, SVG, MP4, MOV atau WebM",
         "Choose pictures" => "Pilih gambar",
         "Pictures larger than {} pixels are made smaller." => "Gambar yang lebih besar dari {} piksel diperkecil.",
         "Upload" => "Unggah",
@@ -313,8 +313,11 @@ fn indonesian(en: &str) -> Option<&'static str> {
         "Designs that already use it keep their copy." => "Desain yang sudah memakainya tetap menyimpan salinannya.",
         "You can't change this asset." => "Anda tidak bisa mengubah aset ini.",
         "You can't add assets here." => "Anda tidak bisa menambah aset di sini.",
-        "That isn't a picture the portal keeps (PNG, JPEG, WebP, GIF or SVG)." => {
-            "Itu bukan gambar yang bisa disimpan portal (PNG, JPEG, WebP, GIF atau SVG)."
+        "That isn't a picture or video the portal keeps (PNG, JPEG, WebP, GIF, SVG, MP4, MOV or WebM)." => {
+            "Itu bukan gambar atau video yang bisa disimpan portal (PNG, JPEG, WebP, GIF, SVG, MP4, MOV atau WebM)."
+        }
+        "That video can't be played here: MP4 and MOV need H.264 or HEVC video, WebM VP9 or AV1, at most 8192 pixels a side." => {
+            "Video itu tidak bisa diputar di sini: MP4 dan MOV perlu video H.264 atau HEVC, WebM perlu VP9 atau AV1, paling besar 8192 piksel per sisi."
         }
         "The picture is too large." => "Gambarnya terlalu besar.",
         // Upload links agents make (create_upload)

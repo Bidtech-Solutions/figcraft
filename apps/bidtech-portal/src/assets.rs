@@ -1,11 +1,11 @@
-//! Assets: pictures kept on the portal for designs (logos, product photos), uploaded by people in
+//! Assets: pictures and videos kept on the portal for designs (logos, product photos, clips), uploaded by people in
 //! the browser, by an agent through a one-time upload link, or fetched from an address. Agents
 //! place them in a file by id, so the bytes never pass through a conversation.
 //!
 //! An asset lives in a folder and follows its access: anyone who may open the folder may see and
 //! use its assets, editors and owners may add, rename and delete them. An asset at the top level is
 //! its owner's own. Every picture coming in goes through [`ingest`]: only PNG, JPEG, WebP, GIF and
-//! SVG, and pictures larger than [`MAX_SIDE`] are scaled down, so one upload can't take the
+//! SVG, or a video FigCraft plays (MP4, MOV, WebM), and pictures larger than [`MAX_SIDE`] are scaled down, so one upload can't take the
 //! server's memory when it is decoded (by the agents' engine, the browsers, the thumbnails).
 
 use std::io::Cursor;
@@ -40,10 +40,17 @@ impl Picture {
     }
 }
 
+/// Whether an asset of type `mime` is a video.
+pub fn is_video(mime: &str) -> bool {
+    mime.starts_with("video/")
+}
+
 /// Why a picture was refused, as the person reads it (English: the key of its translation).
 pub type Refused = &'static str;
 
-pub const NOT_A_PICTURE: Refused = "That isn't a picture the portal keeps (PNG, JPEG, WebP, GIF or SVG).";
+pub const NOT_A_PICTURE: Refused = "That isn't a picture or video the portal keeps (PNG, JPEG, WebP, GIF, SVG, MP4, MOV or WebM).";
+pub const NOT_A_VIDEO: Refused =
+    "That video can't be played here: MP4 and MOV need H.264 or HEVC video, WebM VP9 or AV1, at most 8192 pixels a side.";
 pub const TOO_LARGE: Refused = "The picture is too large.";
 
 /// Whether `bytes` look like SVG markup.
@@ -53,8 +60,22 @@ fn looks_svg(bytes: &[u8]) -> bool {
     (head.starts_with("<?xml") || head.starts_with("<svg") || head.starts_with("<!--") || head.starts_with("<!DOCTYPE svg")) && text.contains("<svg")
 }
 
-/// Check a picture coming in, and scale it down past [`MAX_SIDE`].
+/// A video coming in, kept as it is when FigCraft plays it (its type from how the file starts).
+fn video(bytes: &[u8]) -> std::result::Result<Picture, Refused> {
+    let (width, height) = figcraft_format::video::size(bytes).ok_or(NOT_A_VIDEO)?;
+    let mime = match bytes.get(..12) {
+        Some([0x1a, 0x45, 0xdf, 0xa3, ..]) => "video/webm",
+        Some(head) if &head[4..8] == b"ftyp" && &head[8..12] == b"qt  " => "video/quicktime",
+        _ => "video/mp4",
+    };
+    Ok(Picture { bytes: bytes.to_vec(), mime, width, height })
+}
+
+/// Check a picture or video coming in, and scale a picture down past [`MAX_SIDE`].
 pub fn ingest(bytes: &[u8]) -> std::result::Result<Picture, Refused> {
+    if figcraft_format::video::looks_like_movie(bytes) {
+        return video(bytes);
+    }
     if looks_svg(bytes) {
         if bytes.len() > MAX_SVG {
             return Err(TOO_LARGE);

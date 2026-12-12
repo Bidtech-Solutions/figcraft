@@ -65,6 +65,8 @@ figcraft-text = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+# Tests upload a video they make (`video::test_clip`).
+figcraft-format = { workspace = true, features = ["test-support"] }
 # Real clients joining the hub in the integration tests, as the app joins (figcraft-engine is a
 # dependency already).
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

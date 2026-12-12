@@ -31,6 +31,7 @@ mod history;
 mod place;
 mod render;
 mod tidy;
+mod video;
 use crate::web::App;
 
 /// MCP sessions per person, and in all.
@@ -95,7 +96,7 @@ fn glide(from: (f64, f64), to: (f64, f64), steps: usize) -> Vec<(f64, f64)> {
         .collect()
 }
 /// The portal's tools that act on the open file.
-const FILE_TOOLS: &[&str] = &["place_svg", "place_icon", "place_asset", "place_image_url", "export_link"];
+const FILE_TOOLS: &[&str] = &["place_svg", "place_icon", "place_asset", "place_image_url", "export_link", "edit_video"];
 /// The largest SVG `place_svg` takes.
 const MAX_SVG: usize = 2 * 1024 * 1024;
 /// Tools that render, and so wait for a turn.
@@ -249,14 +250,14 @@ fn portal_tools() -> Vec<Value> {
         json!({
             "name": "list_assets",
             "title": "List assets",
-            "description": "List the pictures kept on the portal for designs (logos, photos): those of `folder`, or by default of the open file's folder (your own top-level ones when it has none). Place one with place_asset.",
+            "description": "List the pictures and videos kept on the portal for designs (logos, photos, clips; `mime` tells them apart): those of `folder`, or by default of the open file's folder (your own top-level ones when it has none). Place one with place_asset.",
             "inputSchema": {"type": "object", "properties": {"folder": {"type": "integer", "description": "a folder id from list_files"}}, "additionalProperties": false},
             "annotations": annotations("List assets", true, true),
         }),
         json!({
             "name": "create_upload",
             "title": "Create upload link",
-            "description": "Make a link to upload one picture to the portal as an asset, when the picture is on the user's computer or in your sandbox. It works once, for 10 minutes. From a shell: `curl -T picture.png <url>` answers with the asset's id; a person can open the link in a browser and pick the file. Then list_assets and place_asset. With kind: \"snapshot\" it takes a page snapshot instead (dom_snapshot_script's JSON, up to 30 MB, too big to pass as an argument): `curl -T snapshot.json <url>` answers {\"snapshot\": id}; then import_dom {upload: id} (kept a day).",
+            "description": "Make a link to upload one picture or video to the portal as an asset, when it is on the user's computer or in your sandbox. It works once, for 10 minutes. From a shell: `curl -T picture.png <url>` (or `curl -T clip.mp4 <url>`: MP4 or MOV with H.264 or HEVC video, WebM with VP9 or AV1; up to the portal's file size limit) answers with the asset's id; a person can open the link in a browser and pick the file. Then list_assets and place_asset; edit_video changes a placed video. With kind: \"snapshot\" it takes a page snapshot instead (dom_snapshot_script's JSON, up to 30 MB, too big to pass as an argument): `curl -T snapshot.json <url>` answers {\"snapshot\": id}; then import_dom {upload: id} (kept a day).",
             "inputSchema": {"type": "object", "properties": {
                 "kind": {"type": "string", "enum": ["picture", "snapshot"], "description": "what the link takes (default picture)"},
                 "folder": {"type": "integer", "description": "where the asset goes (default the open file's folder)"},
@@ -316,7 +317,7 @@ fn file_tools() -> Vec<Value> {
         json!({
             "name": "place_asset",
             "title": "Place asset",
-            "description": "Place a picture from list_assets in the open file: a layer with the picture as its fill (SVG becomes vector layers). Returns the layer's id and bounds.",
+            "description": "Place a picture or video from list_assets in the open file: a layer with it as its fill (SVG becomes vector layers; a video shows its first frame and plays in the presented prototype and on the canvas). Returns the layer's id and bounds; edit_video changes a video layer.",
             "inputSchema": {"type": "object", "properties": placing(json!({"asset": {"type": "string", "description": "an asset id from list_assets"}})), "required": ["asset"], "additionalProperties": false},
             "annotations": annotations("Place asset", false, false),
         }),
@@ -363,6 +364,7 @@ fn file_tools() -> Vec<Value> {
         }, "additionalProperties": false},
         "annotations": annotations("Place icon", false, false),
         }),
+        video::tool(),
     ]
 }
 
@@ -970,6 +972,7 @@ impl Worker {
             "place_asset" => self.place_asset(args),
             "place_image_url" => self.place_image_url(args),
             "export_link" => self.export_link(args),
+            "edit_video" => self.edit_video(args),
             other => Err(format!("unknown tool `{other}`")),
         }
     }
@@ -1029,6 +1032,7 @@ impl Worker {
             "url": url,
             "expiresInSeconds": crate::assets::UPLOAD_LINK_SECS,
             "upload": format!("curl -T picture.png {url}"),
+            "uploadVideo": format!("curl -T clip.mp4 {url}"),
             "folder": folder,
         }))
     }

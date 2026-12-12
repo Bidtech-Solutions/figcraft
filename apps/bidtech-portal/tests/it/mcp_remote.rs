@@ -444,6 +444,70 @@ async fn an_agent_uploads_a_picture_by_a_one_time_link_and_places_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_agent_uploads_a_video_by_a_one_time_link_places_it_and_edits_it() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let link = payload(&tool(&w, &ada, &s, "create_upload", json!({"name": "Clip"})).await);
+    let path = link["url"].as_str().unwrap().strip_prefix(SITE).unwrap().to_string();
+    let form = text(w.get(&path, None).await).await;
+    assert!(form.contains("video/mp4"), "the link's page offers videos too");
+    let clip = figcraft_format::video::test_clip(&[30, 120, 220]).unwrap();
+    let r = put(&w, &path, clip).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let asset = json_of(r).await["asset"].as_str().unwrap().to_string();
+    let listed = payload(&tool(&w, &ada, &s, "list_assets", json!({})).await);
+    assert!(listed["assets"][0]["mime"].as_str().unwrap().starts_with("video/"), "{listed}");
+    // Bytes that only start like a movie are refused saying why.
+    let link = payload(&tool(&w, &ada, &s, "create_upload", json!({})).await);
+    let junk = link["url"].as_str().unwrap().strip_prefix(SITE).unwrap().to_string();
+    let mut fake = b"   ftypisom".to_vec();
+    fake.resize(4096, 7);
+    assert_ne!(put(&w, &junk, fake).await.status(), StatusCode::OK);
+
+    let placed = tool(&w, &ada, &s, "place_asset", json!({"asset": asset, "x": 0, "y": 0, "width": 64})).await;
+    assert!(!failed(&placed), "{placed}");
+    let id = payload(&placed)["id"].as_u64().unwrap();
+    let before = payload(&tool(&w, &ada, &s, "edit_video", json!({"id": id, "x": 100, "y": 40})).await);
+    let b = &before["bounds"];
+    let centre = (b["x"].as_f64().unwrap() + b["width"].as_f64().unwrap() / 2.0, b["y"].as_f64().unwrap() + b["height"].as_f64().unwrap() / 2.0);
+
+    let done = tool(
+        &w,
+        &ada,
+        &s,
+        "edit_video",
+        json!({"id": id, "scale": 2, "rotation": 30, "opacity": 0.5, "mode": "fit", "autoplay": false, "loop": false}),
+    )
+    .await;
+    assert!(!failed(&done), "{done}");
+    let after = payload(&done);
+    let a = &after["bounds"];
+    assert!(a["width"].as_f64().unwrap() > b["width"].as_f64().unwrap() * 1.5, "larger: {before} → {after}");
+    let moved = (
+        a["x"].as_f64().unwrap() + a["width"].as_f64().unwrap() / 2.0 - centre.0,
+        a["y"].as_f64().unwrap() + a["height"].as_f64().unwrap() / 2.0 - centre.1,
+    );
+    assert!(moved.0.abs() < 0.5 && moved.1.abs() < 0.5, "scaled and turned about its centre: {before} → {after}");
+    assert_eq!(after["playback"]["autoplay"], json!(false), "{after}");
+    assert_eq!(after["playback"]["loop"], json!(false), "{after}");
+    let node = payload(&tool(&w, &ada, &s, "get_node", json!({"id": id, "fields": ["fills"]})).await).to_string();
+    assert!(node.contains("\"fit\""), "the video fits its layer now: {node}");
+
+    // One undo step takes the whole edit back.
+    assert!(!failed(&tool(&w, &ada, &s, "undo", json!({})).await));
+    let back = payload(&tool(&w, &ada, &s, "edit_video", json!({"id": id, "name": "Clip"})).await);
+    assert_eq!(back["bounds"], before["bounds"], "{back}");
+
+    // A layer without a video is refused.
+    let rect = json!({"command": "node.create", "params": {"type": "rectangle", "name": "Plain", "width": 10, "height": 10}});
+    assert!(!failed(&tool(&w, &ada, &s, "batch", json!({"commands": [rect]})).await));
+    let plain = payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "Plain"})).await)["layers"][0]["id"].as_u64().unwrap();
+    assert!(failed(&tool(&w, &ada, &s, "edit_video", json!({"id": plain, "x": 5})).await));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_export_link_downloads_for_its_person_only_while_they_may_open_the_file() {
     let w = web();
     let ada = token_for(&w, "ada@example.com").await;

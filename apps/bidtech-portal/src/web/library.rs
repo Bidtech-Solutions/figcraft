@@ -28,6 +28,9 @@ fn back(folder: Option<i64>) -> String {
     folder.map_or_else(|| "/assets".into(), |f| format!("/assets?folder={f}"))
 }
 
+/// What the asset upload fields offer to pick: the pictures and videos [`assets::ingest`] keeps.
+const ACCEPT: &str = "image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg,video/mp4,video/quicktime,video/webm,.mp4,.m4v,.mov,.webm";
+
 /// A size in bytes as people read it.
 pub fn size(bytes: i64) -> String {
     match bytes {
@@ -39,7 +42,10 @@ pub fn size(bytes: i64) -> String {
 
 /// What an asset is, in a few words: its kind, size in pixels and in bytes.
 fn about(a: &AssetRow) -> String {
-    let kind = a.mime.strip_prefix("image/").unwrap_or(&a.mime).trim_end_matches("+xml").to_uppercase();
+    let kind = match a.mime.as_str() {
+        "video/quicktime" => "MOV".to_string(),
+        m => m.strip_prefix("image/").or_else(|| m.strip_prefix("video/")).unwrap_or(m).trim_end_matches("+xml").to_uppercase(),
+    };
     if a.width > 0 { format!("{kind} · {}×{} · {}", a.width, a.height, size(a.bytes)) } else { format!("{kind} · {}", size(a.bytes)) }
 }
 
@@ -55,7 +61,11 @@ fn card(lang: Lang, token: &str, a: &AssetRow, role: Role) -> Markup {
     };
     html! {
         li.item {
-            div.thumb { (icon("image")) img src=(action) alt="" loading="lazy"; }
+            @if assets::is_video(&a.mime) {
+                div.thumb { (icon("image")) video src=(action) muted preload="metadata" aria-hidden="true" {} }
+            } @else {
+                div.thumb { (icon("image")) img src=(action) alt="" loading="lazy"; }
+            }
             div.meta {
                 div {
                     a.name href=(action) target="_blank" rel="noopener" { (a.name) }
@@ -122,13 +132,13 @@ pub async fn list(State(app): State<Shared>, me: Signed, Query(w): Query<Where>)
         @if role.can_edit() {
             div.cards {
                 details {
-                    summary { span.ico { (icon("import")) } span { strong { (lang.t("Upload pictures")) } span.sub { (lang.t("PNG, JPEG, WebP, GIF or SVG")) } } }
+                    summary { span.ico { (icon("import")) } span { strong { (lang.t("Upload pictures")) } span.sub { (lang.t("PNG, JPEG, WebP, GIF, SVG, MP4, MOV or WebM")) } } }
                     div.more {
                         form method="post" action="/assets" enctype="multipart/form-data" {
                             (csrf(token))
                             input type="hidden" name="folder" value=(folder.map(|f| f.to_string()).unwrap_or_default());
                             label for="pictures" { (lang.t("Choose pictures")) }
-                            input #pictures type="file" name="files" multiple required accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg";
+                            input #pictures type="file" name="files" multiple required accept=(ACCEPT);
                             p.muted { (lang.f("Pictures larger than {} pixels are made smaller.", &assets::MAX_SIDE.to_string())) }
                             p { button type="submit" { (lang.t("Upload")) } }
                         }
@@ -285,7 +295,7 @@ pub async fn link_page(State(app): State<Shared>, lang: Lang, Path(token): Path<
         p.muted { (lang.t("An AI app asked for this picture. It is kept as an asset on the portal; this link works once.")) }
         form method="post" enctype="multipart/form-data" {
             label for="picture" { (lang.t("Choose a picture")) }
-            input #picture type="file" name="file" required accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg";
+            input #picture type="file" name="file" required accept=(ACCEPT);
             p.muted { (lang.f("Pictures larger than {} pixels are made smaller.", &assets::MAX_SIDE.to_string())) }
             p { button type="submit" { (lang.t("Upload")) } }
         }

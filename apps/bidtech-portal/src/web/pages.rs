@@ -96,7 +96,7 @@ code.link { word-break: break-all; user-select: all; }
 .item:hover { border-color: var(--line-strong); }
 .item .thumb { position: relative; aspect-ratio: 16 / 10; background: var(--canvas); display: grid; place-items: center; color: var(--muted); border-bottom: 1px solid var(--line); }
 .item .thumb svg.i { width: 36px; height: 36px; stroke-width: 1.2; }
-.item .thumb > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; padding: 10px; }
+.item .thumb > img, .item .thumb > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; padding: 10px; }
 .item.folder .thumb { display: block; padding: 16px 14px 12px; background: color-mix(in srgb, var(--brand) 12%, var(--canvas)); }
 .item.folder .thumb::before { content: ""; position: absolute; top: 0; left: 14px; width: 64px; height: 7px; border-radius: 0 0 6px 6px; background: var(--brand); }
 .item.folder .thumb.empty { display: grid; place-items: center; }
