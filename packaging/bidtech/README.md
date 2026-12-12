@@ -256,6 +256,15 @@ packaging/bidtech/dev/sync-upstream.sh
 
 Skrip ini menambah remote `upstream` bila belum ada, lalu menggabungkan `upstream/main` dengan commit merge (tidak ada rebase, tidak ada push). Workflow yang diubah atau ditambah upstream otomatis dibuang lagi. Konflik lain menghentikan skrip: selesaikan, lalu `git commit`. Setelah itu jalankan pengecekan biasa dan stack lokal sebelum push, karena push ke `main` langsung men-deploy.
 
+## Pengecualian aturan khusus fork Bidtech
+
+Fork ini mengikuti `AGENTS.md` (salinan aturan Craft dari storytold; jangan diedit). Operator Bidtech memutuskan pengecualian berikut, yang hanya berlaku di fork ini:
+
+- **Aturan #11 (aplikasi hanya Rust):** JavaScript boleh dipakai untuk decode video di `apps/figcraft-web`, yaitu Web Worker dengan WebCodecs (`VideoDecoder`). JS lain tetap mengikuti aturan #11.
+- **Aturan #9 (codec di storytold/craft-libs):** backend decoder video dan lapisan pemutarnya boleh ada di repo ini sebagai lapisan di atas craft-libs (misalnya `crates/format/src/video.rs` dan `apps/figcraft-web`). Fork ini tidak mem-fork craft-libs; rev craft-libs tetap sama dengan upstream.
+- **Ukuran wasm:** fitur `web-video` (decoder video di versi browser) aktif di `figcraft-web`. Portal menyajikan wasm sendiri, sehingga batas 25 MiB Cloudflare milik upstream tidak berlaku; penjaganya `WASM_MAX_BYTES` (40 MiB) di `deploy-bidtech.yml`.
+- **Ditunda:** decode HEVC (H.265) dan audio (AAC/Opus). Video diputar tanpa suara.
+
 ## Batasan saat ini
 
 - Akses diatur di portal: tautan **Bagikan** di daftar file membuka halaman akses file atau folder (orang, tim, link share, ganti nama, pindah, buang). Tim dan log audit ada di menu administrator. Pembuat file atau folder menjadi pemiliknya; administrator bisa membuka semuanya.
