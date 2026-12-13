@@ -144,6 +144,13 @@ Setiap langkah melalui fmt, clippy dan tes, lalu commit, push ke main, satu `gh 
 - [x] 5. B3, B5, B6: brief diperluas, cek isi, siklus cek/review, aturan audit baru, `proto.check`.
 - [x] 6. B7: brief di editor dengan suntingan dua arah.
 - [ ] 7. A3–A7: tampilan dan teks, overlay, video, change to, smart animate.
+- [ ] 8. Dokumentasi MCP design system dan brief (permintaan operator 2026-12-13; dikerjakan sebelum sisa A3–A7):
+  - [ ] 8.1 Label dan deskripsi perintah engine: `design.system` (semua field `SystemSpec`, perilaku, hasil, contoh), `design.components`, `proto.check` (arti tiap kind, keparahan, perbaikan), rule baru `design.audit` (kapan aktif, perbaikan); tes bahwa deskripsi `design.system` menyebut setiap field `SystemSpec`.
+  - [ ] 8.2 Deskripsi tool portal: `design_brief` (siklus, field per tier dibangkitkan dari `FIELDS` dengan format field khusus, version/refused, layer, via, aturan placeholder, 3–4 contoh), `ask_user`/`brief_answers` (jawaban tersimpan ke field, form ditolak); tes bahwa deskripsi menyebut semua key `FIELDS`.
+  - [ ] 8.3 Panduan agen: `bidtech://guide/design-brief` diperluas (peta page, brief → spek, memperbarui tanpa duplikat, mengikat layar, tabel temuan, review UX, kerja bersama manusia); guide baru `bidtech://guide/design-system` (membaca sistem, memindahkan frame lama, komponen di luar kit) terdaftar di resources/list dan instruksi server; prompt `design_from_brief` disinkronkan.
+  - [ ] 8.4 Contoh yang dijalankan tes (`tests/it/mcp_remote.rs`): KosKu guided lengkap sampai `done`, autopilot, systematic, frame lama → page, dua agen dengan version basi.
+  - [ ] 8.5 Panduan manusia `docs/bidtech/panduan-design-brief.md` (bahasa Indonesia), dirujuk dari `AGENT-HANDOFF.md`.
+  - [ ] 8.6 Terjemahan: teks portal yang dilihat orang di `i18n.rs`; isi layer "Design brief" mengikuti bahasa brief dengan label Indonesia di samping nama field (diabaikan parser, dites).
 
 Perkiraan kasar: 7–9 minggu.
 

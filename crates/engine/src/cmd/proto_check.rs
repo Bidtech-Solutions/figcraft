@@ -16,7 +16,7 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![spec!(
         "proto.check",
         "Check prototype",
-        "{page? (page id; default the page on screen)} → {page, screens, starts, findings [{kind dead-link|no-flow|unreachable|dead-end|overlay-no-close|static-states, severity high|medium|low, node, message}], counts}: what leaves a viewer stuck, without playing it",
+        "{page? (page id; default the page on screen)} → {page, screens, starts, findings: [{kind, severity: high|medium|low, node, name, message}], counts: {kind: n}}.  What leaves a viewer stuck, found without playing the prototype; changes nothing. Kinds: dead-link (high): an interaction leads to a layer that is gone; fix: point it at a screen that exists, or remove it. no-flow (low): the page has several screens and no flow, so the prototype starts at the first frame; fix: proto.flow.add {start}. unreachable (medium): no link from a flow start reaches the screen; fix: link to it, or give it its own flow. dead-end (high): a reached screen has no link on and no Back; fix: add a navigate or a back interaction. overlay-no-close (high): an opened overlay has no close, back or navigate and doesn't close on a click outside; fix: a close button (action close) or closeOnClickOutside. static-states (medium): a component set has state variants (Hover, Pressed, Selected, Open…) but none of its variants has an interaction; fix: change-to interactions on its variants",
         false,
         check
     )]

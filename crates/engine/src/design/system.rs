@@ -730,6 +730,17 @@ pub(super) fn system_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 mod tests {
     use super::*;
 
+    /// list_commands is how an agent learns the spec: a field added to SystemSpec has to be
+    /// described there too.
+    #[test]
+    fn the_command_text_names_every_field_of_the_spec() {
+        let doc = crate::find_command("design.system").expect("design.system is registered").params;
+        let words: std::collections::BTreeSet<&str> = doc.split(|c: char| !c.is_alphanumeric()).collect();
+        let spec = serde_json::to_value(SystemSpec::default()).expect("a spec serializes");
+        let missing: Vec<&String> = spec.as_object().into_iter().flat_map(|o| o.keys()).filter(|k| !words.contains(k.as_str())).collect();
+        assert!(missing.is_empty(), "design.system's params don't describe {missing:?}");
+    }
+
     #[test]
     fn a_brief_reads_back_and_an_old_one_takes_the_defaults() {
         let b = SystemSpec { product: "Klinik".into(), icon_set: "Phosphor".into(), ..SystemSpec::default() };

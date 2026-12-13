@@ -117,25 +117,25 @@ pub(crate) const RULES: &[Rule] = &[
         id: "layout.overlap",
         severity: Severity::Medium,
         fixable: false,
-        description: "Layers or screens overlap by accident, or spill past a clipping frame, outside auto layout",
+        description: "Layers outside auto layout overlap partly (text over text at all), screens on a page overlap, or content spills past a clipping frame; always on. Fix: move or resize them, put them in auto layout, or make one hold the other",
     },
     Rule {
         id: "instance.default-content",
         severity: Severity::Low,
         fixable: false,
-        description: "An instance still shows its component's sample text (Button, Label, lorem ipsum)",
+        description: "An instance still shows its component's sample text (Button, Label, Title, lorem ipsum, or its variant name); always on. Fix: set the instance's text (node.set characters, or its text property) to the real content",
     },
     Rule {
         id: "token.off-system-spacing",
         severity: Severity::Medium,
         fixable: false,
-        description: "A gap or padding is not on the file's spacing variables (Space/…)",
+        description: "An auto layout gap or padding that is neither bound nor on the file's spacing scale; only when the file has number variables named Space/… (design.system makes them). Fix: variable.bind gap or padding to a Space/ variable, or design.fix spacing.off-grid",
     },
     Rule {
         id: "token.off-system-size",
         severity: Severity::Low,
         fixable: false,
-        description: "A corner radius or font size is not one the file's design system has",
+        description: "A corner radius not among the Radius/… variables, or an unstyled text's font size not among the text styles' sizes; each only when the file has those variables or text styles. Fix: variable.bind cornerRadius to a Radius/ variable, style.apply a text style",
     },
 ];
 
