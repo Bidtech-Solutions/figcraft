@@ -1548,6 +1548,86 @@ async fn design_system_example(w: &Web, token: &str, s: &str) -> Value {
     serde_json::from_str(&text[at..end]).unwrap_or_else(|e| panic!("the guide's example is JSON: {e}"))
 }
 
+/// The worked examples of portal guide `guide`: its JSON blocks that are `{"example", "calls"}`.
+async fn guide_examples(w: &Web, token: &str, s: &str, guide: &str) -> Vec<Value> {
+    let r = rpc(w, token, s, "resources/read", json!({"uri": format!("bidtech://guide/{guide}")})).await;
+    let text = r["result"]["contents"][0]["text"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    text.split("```json\n")
+        .skip(1)
+        .filter_map(|b| b.split("\n```").next())
+        .filter(|b| b.trim_start().starts_with("{\"example\""))
+        .map(|b| serde_json::from_str(b).unwrap_or_else(|e| panic!("an example of {guide} isn't JSON ({e}): {b}")))
+        .collect()
+}
+
+/// `v` with each `"$path"` string replaced by the value at that path in `prev`, an agent's
+/// previous answer, as the guide's examples say.
+fn filled(v: &Value, prev: &Value) -> Value {
+    match v {
+        Value::String(s) if s.len() > 1 && s.starts_with('$') => {
+            prev.pointer(&format!("/{}", s[1..].replace('.', "/"))).cloned().unwrap_or_else(|| panic!("{s} isn't in the previous answer: {prev}"))
+        }
+        Value::Array(a) => Value::Array(a.iter().map(|x| filled(x, prev)).collect()),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), filled(x, prev))).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Run a guide's example in a file of its own: each call as written, each answer as it expects.
+async fn run_example(example: &Value) {
+    let name = example["example"].as_str().unwrap_or_default();
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    if name == "older-frame" {
+        // The file as older files are: a frame named "Design System" beside the screens.
+        let s = initialize(&w, &ada).await;
+        tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await;
+        let old = json!({"command": "node.create", "params": {"type": "frame", "name": "Design System", "x": -2000, "y": 0, "width": 800, "height": 600,
+            "children": [{"type": "rectangle", "name": "Primary", "width": 80, "height": 80, "props": {"fill": "#B91C1C"}}]}});
+        assert!(!failed(&tool(&w, &ada, &s, "run_command", old).await));
+    }
+    let mut agents: std::collections::HashMap<String, (String, Value)> = std::collections::HashMap::new();
+    for (i, call) in example["calls"].as_array().unwrap_or_else(|| panic!("{name} has calls")).iter().enumerate() {
+        let agent = call["agent"].as_str().unwrap_or("A").to_string();
+        if !agents.contains_key(&agent) {
+            let s = initialize(&w, &ada).await;
+            let opened = tool(&w, &ada, &s, "open_file", json!({"file": w.f.file, "as": format!("Agent {agent}")})).await;
+            assert!(!failed(&opened), "{opened}");
+            agents.insert(agent.clone(), (s, Value::Null));
+        }
+        let (s, prev) = agents[&agent].clone();
+        let args = filled(&call["args"], &prev);
+        let r = tool(&w, &ada, &s, call["tool"].as_str().unwrap_or_default(), args).await;
+        assert!(!failed(&r), "{name}, call {i}: {r}");
+        let answer = payload(&r);
+        for (path, want) in call["expect"].as_object().into_iter().flatten() {
+            let got = answer.pointer(&format!("/{}", path.replace('.', "/")));
+            match want {
+                Value::Null => assert!(got.is_none_or(Value::is_null), "{name}, call {i}: {path} is there: {answer}"),
+                Value::String(s) if s == "*" => assert!(got.is_some_and(|g| !g.is_null()), "{name}, call {i}: no {path}: {answer}"),
+                _ => assert_eq!(got, Some(want), "{name}, call {i}: {path} in {answer}"),
+            }
+        }
+        if let Some(a) = agents.get_mut(&agent) {
+            a.1 = answer;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_guides_worked_examples_run_as_written() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    let mut examples = guide_examples(&w, &ada, &s, "design-brief").await;
+    examples.extend(guide_examples(&w, &ada, &s, "design-system").await);
+    let names: Vec<&str> = examples.iter().filter_map(|e| e["example"].as_str()).collect();
+    assert_eq!(names, ["guided", "autopilot", "systematic", "two-agents", "older-frame", "extra-component"]);
+    for example in &examples {
+        run_example(example).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_design_brief_outlives_its_session_and_leads_from_questions_to_the_design_system_to_building() {
     let w = web();

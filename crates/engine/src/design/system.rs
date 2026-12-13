@@ -420,7 +420,8 @@ impl SystemSpec {
     /// Text styles: (name, size, weight, line height, family).
     fn type_styles(&self) -> Vec<(&'static str, f64, u16, f64, String)> {
         let (b, r) = self.scale.base_ratio();
-        let size = |step: i32| (b * r.powi(step)).round();
+        // The small sizes stop at 12 px: the audit's type check wants text of 11 px and up.
+        let size = |step: i32| (b * r.powi(step)).round().max(12.0);
         let font = |f: &str, fallback: &str| if f.trim().is_empty() { fallback.to_string() } else { f.trim().to_string() };
         let (head, body, mono) = (font(&self.heading_font, "Inter"), font(&self.body_font, "Inter"), font(&self.mono_font, "JetBrains Mono"));
         let tight = |s: f64| (s * 1.2 / 2.0).round() * 2.0;

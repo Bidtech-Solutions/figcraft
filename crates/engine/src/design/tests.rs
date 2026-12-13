@@ -1242,11 +1242,12 @@ fn the_design_systems_own_scale_sample_text_and_overlaps_are_checked() {
 
 #[test]
 fn a_new_design_system_passes_its_own_scale_checks() {
-    for spacing in [4, 8] {
+    for (spacing, scale) in [(4, "compact"), (4, "default"), (8, "default"), (8, "large")] {
         let mut s = Session::new();
-        ex(&mut s, "design.system", json!({"spec": {"product": "Kos", "spacing": spacing}}));
+        ex(&mut s, "design.system", json!({"spec": {"product": "Kos", "spacing": spacing, "scale": scale}}));
         ex(&mut s, "design.components", json!({}));
-        let r = ex(&mut s, "design.audit", json!({"scope": "document", "rules": ["token.off-system-spacing", "token.off-system-size"]}));
-        assert!(r["findings"].as_array().unwrap().is_empty(), "spacing {spacing}: {r}");
+        let rules = ["token.off-system-spacing", "token.off-system-size", "type.too-small"];
+        let r = ex(&mut s, "design.audit", json!({"scope": "document", "rules": rules}));
+        assert!(r["findings"].as_array().unwrap().is_empty(), "spacing {spacing}, {scale}: {r}");
     }
 }

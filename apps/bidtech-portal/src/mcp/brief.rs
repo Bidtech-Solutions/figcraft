@@ -75,7 +75,8 @@ fn design_system(doc: &figcraft_engine::doc::Document) -> DesignSystem {
             !doc.node(**id).and_then(|n| n.parent).and_then(|p| doc.node(p)).is_some_and(|p| matches!(p.kind, NodeKind::ComponentSet { .. }))
         })
         .count();
-    let frame = doc.pages.iter().flat_map(|p| doc.top_frames(*p)).find(|f| {
+    // A frame on the system page is part of it (an older one moved there), not an older system.
+    let frame = doc.pages.iter().filter(|p| Some(**p) != page).flat_map(|p| doc.top_frames(*p)).find(|f| {
         doc.node(*f).is_some_and(|n| {
             let name = n.name.to_lowercase();
             name.contains("design system") || name.contains("sistem desain") || name.contains("design-system")

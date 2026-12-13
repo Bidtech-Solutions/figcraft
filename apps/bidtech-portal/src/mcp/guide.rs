@@ -211,7 +211,7 @@ Check with `prototype_link` and give the person the link.
     Guide {
         name: "design-brief",
         title: "Designing well from a short request",
-        description: "Before a new design: gather what it needs (ask, offer options, or decide), keep it in the design brief, make the design system, then build screens that don't look generic.",
+        description: "Before a new design: gather what it needs (ask, offer options, or decide), keep it in the design brief, make the design system and tie the screens to it, check and review, and work with the people editing the brief; with examples the portal's tests run.",
         text: concat!(
             r##"# Designing well from a short request
 
@@ -264,9 +264,29 @@ Balas misalnya "1A, 2C, 3: …".
 Name, logo (a wordmark with `place_svg` or an icon with `place_icon`), palette, fonts, pages, features, audience, layout: decide them as a senior designer would for this context, realistic for the person's country and field. Save them with source `assumed`. Never fall back to something plain: a bold, coherent guess the person can curate beats a safe, empty design.
 
 ## 4. Design system first
-When `next.step` is `design-system`: make the system from the brief in one step with `design.system`. It writes the page **"00 · Design System"** (first in the file): colour ramps and Theme roles (light and dark when asked), Sizes (spacing, radius), text styles, shadow styles, review settings and a "Design guidelines" text. It keeps what the file already has: run it again with a changed spec to update, never duplicate. `run_command design.system {}` (no spec) reports what is there. Then `design.components` adds the base button, input and card, bound to the Theme and Sizes variables, on the same page.
+When `next.step` is `design-system`: make the system from the brief in one step with `design.system`, then the base components with `design.components`. `run_command design.system {}` (no spec) only reports what is there.
 
-Spec fields (all optional, the rest are good defaults): product, description, audience, platform (mobile|web|both), language, primary, secondary, accent, neutral (cool|neutral|warm), success, warning, danger, info, modes (light|dark|both), headingFont, bodyFont, monoFont, scale (compact|default|large), spacing (4|8), radius (sharp|soft|round|pill), elevation (flat|subtle|raised), border, iconSet, iconStyle, iconStroke, iconSize, tone, imagery, contrast, notes. Take them from the brief's palette, fonts, style and platform.
+### What the page "00 · Design System" holds
+`design.system` writes it, first in the file, and keeps it up to date:
+- **Variables**, in three collections:
+  - `Primitives`: a ramp of 10 steps per colour, from pale to deep: `Primary/50` … `Primary/900`, the same for `Secondary` and `Accent` when the spec has them, and `Neutral` (tinted cool, neutral or warm).
+  - `Theme`: the roles screens use, in Light and Dark modes (only one when `modes` asks for it): `Background`, `Surface`, `Surface raised`, `Text`, `Text muted`, `Border`, `Primary`, `Primary hover`, `On primary`, `Focus`, `Secondary` and `Accent` (when given), `Success`, `Warning`, `Danger`, `Info`. Bind to these, not to the ramps.
+  - `Sizes`: `Space/4` … `Space/64` on a 4 grid, `Space/8` … `Space/128` on an 8 grid (by their value in px), `Radius/S`, `Radius/M`, `Radius/L`, `Radius/Full`, `Border/Default`, `Border/Focus`, `Icon/Size`, `Icon/Stroke`.
+- **Text styles**: `Display`, `Heading 1`, `Heading 2`, `Heading 3`, `Body large`, `Body`, `Body small`, `Caption`, `Label`, `Code`, in the heading, body and mono fonts (nothing under 12 px).
+- **Shadow styles** `Shadow/S`, `Shadow/M`, `Shadow/L`, lighter or stronger with the elevation.
+- The **review settings** `design.audit` uses: the spacing grid, the radii, the brand colours and the contrast target.
+- A text layer **"Design guidelines"**: the rules in words, for people and agents.
+- A frame **"Components"** that `design.components` fills: `Button` (Type Primary, Secondary, Ghost × State Default, Hover, Disabled; text property `Label`), `Input` (State Default, Focus, Error; `Label` and `Value`) and `Card` (`Title`, `Body`, holding a Button).
+- The document layer **"Design brief"**: the brief, written by the portal for people (see 7).
+
+### From the brief to the spec
+Take the spec from the brief and save it in the brief's `system` field, so another session makes the same system:
+- **palette** → `primary` (the main colour), `accent` (the one bold accent), `secondary` if there is one, `neutral` (cool for blues and greens, warm for reds, browns and yellows), and `success`, `warning`, `danger`, `info` only when the person named them.
+- **fonts** → `headingFont`, `bodyFont` (and `monoFont` for code or numbers). Check them with `run_command text.fonts`.
+- **style** → `radius` (sharp: formal, dense; soft: neutral; round: friendly; pill: playful), `elevation` (flat: minimal; subtle: most apps; raised: cards that float), `spacing` (4: dense data; 8: airy), `scale` (compact for data-heavy screens, large for older users or reading).
+- **platform** → `platform` (responsive is `both`); **usability** → `contrast` (`aaa` when they need high contrast), `scale`; **appName** → `product`; **purpose** → `description`; **audience** → `audience`; the person's language → `language`.
+
+`design_brief {"set": {"system": {...}}, "source": "assumed"}` (or `chosen` when the person picked it), then the same spec in `design.system`.
 
 Example, in one `batch`:
 ```json
@@ -274,7 +294,10 @@ Example, in one `batch`:
             design_system_example!(),
             r##"
 ```
-Then set `designSystem {"status": "made"}`. On every screen bind fills, text colours, gaps and radii to the variables (`variable.bind`), apply the text styles (`style.apply`) and use instances of the components. An older file with a frame named "Design System": run `design.system` with the colours and fonts it uses, and move the rest onto the page.
+Then set `designSystem {"status": "made"}`. A file with an older frame named "Design System", or a system already made: bidtech://guide/design-system.
+
+### Changing it later, without copies
+Run `design.system` again with the whole spec, changed where it should change (a new `primary`, other fonts, `radius: "round"`). It updates the same variables, styles, settings and guidelines in one undo step and makes nothing twice; screens bound to the variables and styles follow by themselves. `design.components` keeps components that are already there (`kept`). Save the changed spec in `system` too.
 
 ## 5. Screens that don't look generic
 - Realistic content for the person's context: for a boarding-house app, kos names, room numbers, prices in rupiah (Rp850.000), Indonesian tenant names, due dates. Never lorem ipsum.
@@ -285,19 +308,264 @@ Then set `designSystem {"status": "made"}`. On every screen bind fills, text col
 - Convincing sample data: totals that add up, dates that make sense.
 - Components for everything that repeats.
 
+### Tie every screen to the system
+In the same `batch` that makes a screen:
+- colours: `variable.bind {"ids": [frame], "field": "fill", "variable": "Background"}`; text colour: `field: "fill"` on the text with `Text` or `Text muted`; strokes: `field: "stroke"` with `Border`;
+- spacing: `field: "gap"`, `"paddingHorizontal"`, `"paddingVertical"` (or `paddingTop`…) with `Space/16`, `Space/24`…; corners: `field: "cornerRadius"` with `Radius/M`;
+- text: `style.apply {"ids": [text], "style": "Heading 2"}` (`Body`, `Caption`…), then bind its colour;
+- components: `instance.create {"component": <Button id from design.components' made>, "parent": frame}`, then `instance.setProperties {"ids": [instance], "properties": {"Label": "Bayar sekarang", "Type": "Secondary"}}`. Never leave the sample text (Button, Label, Card title): the check reports it.
+
 Checklist before handing over: every screen uses the variables and text styles; nothing overflows or overlaps; text contrast at least 4.5:1; a screenshot of each screen looked at.
 
 While building, save each page's frames (`built`: `{"Beranda": [12]}`; a frame named like the page counts by itself), the contents, layouts and components you chose (source `assumed`), and what you decided on your own (`decisions`).
 
 ## 6. Check, then review
-When `next.step` is `check`: `run_command design.audit {"ids": <frames>, "minSeverity": "medium"}` (contrast, overflow, clipping, overlapping layers, spacing and sizes off the design system, sample text left in instances) and `run_command proto.check {}` (dead links, unreachable screens, dead ends, overlays nothing closes, state variants that never switch). Fix with `design.fix` where it can, the rest yourself; save what you found in `review` (`{"stage": "check", "severity", "finding", "page", "frame", "status": "open|fixed|accepted"}`, the whole list each time), then `stages: ["check"]`.
+When `next.step` is `check`: `run_command design.audit {"ids": <next.frames>, "minSeverity": "medium"}` and `run_command proto.check {}`. Fix with `design.fix {"ids": <frames>}` where it can, the rest yourself; save what you found in `review` (`{"stage": "check", "severity", "finding", "page", "frame", "status": "open|fixed|accepted"}`, the whole list each time), then `stages: ["check"]`. Accept a finding only with a reason in it.
 
-When `next.step` is `review`: go through each flow and each page as the person's users would, case by case: empty, error, loading, long text, first use, no permission, slow network. Hold it against the purpose, audience, rules and don'ts and usability in the brief. Critique like a senior designer, fix, save the findings with stage `ux`, then `stages: ["check", "review"]`. Nothing high may stay open.
+### What the findings mean and how to fix them
+| Rule or kind | What it means | How to fix it |
+|---|---|---|
+| `color.contrast` | Text or an icon doesn't stand out enough from what is behind it (4.5:1 for text, 3:1 for large text and graphics). | Bind the text to `Text` or `On primary`, or a darker step; `inspect.contrast {id}` gives the nearest colour that passes. |
+| `layout.text-overflow` | Text is longer than its box and is cut or runs out. | Let the text box grow (auto height), wrap it, shorten the content, or widen the parent. |
+| `layout.clipped` | A fixed-size auto layout frame cuts off children that don't fit. | Let the frame hug its content, make it scroll, or remove what doesn't belong. |
+| `layout.overlap` | Layers outside auto layout overlap partly, screens overlap on the page, or content spills past a clipping frame. Always on. | Put the layers in auto layout, move or resize them, or move the screens apart. |
+| `instance.default-content` | An instance still shows its component's sample text. Always on. | `instance.setProperties` (Label, Title, Body…) or `node.set {"characters"}` with the real content. |
+| `token.hardcoded-color` | A fill or stroke is a raw colour, not a variable or style. | `variable.bind` it to a Theme role; `design.fix` binds exact matches. |
+| `token.off-system-spacing` | A gap or padding is neither bound nor on the spacing scale. Only when the file has `Space/…` variables. | `variable.bind` gap or padding to a `Space/` variable, or `design.fix {"rules": ["spacing.off-grid"]}`. |
+| `token.off-system-size` | A corner radius not among `Radius/…`, or an unstyled text's size not among the text styles. Only when the file has those. | Bind `cornerRadius` to `Radius/S`, `M`, `L` or `Full`; `style.apply` a text style. |
+| `dead-link` (proto.check, high) | An interaction leads to a layer that is gone. | Point it at a screen that exists, or remove it. |
+| `no-flow` (low) | Several screens and no flow: the prototype starts at the first frame. | `proto.flow.add {"start": <first screen>, "name": …}`. |
+| `unreachable` (medium) | No link from a flow's start reaches the screen. | Link to it from where people would come, or give it its own flow. |
+| `dead-end` (high) | A screen people reach has no way on and no Back. | Add a back interaction or a link onwards. |
+| `overlay-no-close` (high) | An overlay nothing closes. | A close button (`closeOverlay`), or open it with close on a click outside. |
+| `static-states` (medium) | A component set has Hover, Pressed, Selected or Open variants, but nothing switches to them. | Change-to interactions on its variants (onHover → Hover), or accept it when the states are only for the developers, saying so. |
 
-## 7. Summary for the person
+`design.rules {}` lists every rule with its severity.
+
+### Review: as the people who will use it
+When `next.step` is `review`: go through each flow and each page as the person's users would, case by case, and hold it against the purpose, audience, rules and don'ts and usability in the brief:
+- **empty**: no data yet (no rooms, no bills): a friendly line and the first action, not a blank list;
+- **error**: a failed payment, a wrong password: what happened and what to do, next to where it happened;
+- **loading**: skeletons where the content will be, the layout not jumping;
+- **long text**: long names, addresses and amounts (Rp12.500.000) don't break the row;
+- **first use**: what a new person sees first and what they do first;
+- **no permission**: what a person without rights sees instead of the action;
+- **slow network**: what shows while waiting, and that tapping twice doesn't pay twice.
+
+Critique like a senior designer, fix, and save each finding with stage `ux`, then `stages: ["check", "review"]`. Nothing high may stay open. A good entry names the case, the page and the fix:
+```
+{"stage": "ux", "severity": "high", "case": "empty", "page": "Tagihan", "finding": "No bills this month showed an empty list; added 'Belum ada tagihan bulan ini' with a 'Buat tagihan' button", "status": "fixed"}
+```
+Not: `{"finding": "looks fine"}` or `{"finding": "improve UX"}`.
+
+## 7. Working with the people in the file
+Once the page "00 · Design System" exists, the portal writes the brief there as a document layer named **"Design brief"** (its id is `layer` in each answer), beside "Design guidelines", and rewrites it as the brief changes:
+- Each field is a line: `- **palette**: Teal tenang: #0F766E _(chosen)_`. The badge says where it came from: said (the person said it), chosen (they picked your option), assumed (you decided). Lists, page contents, flows, components, the assumptions, your decisions and the check and review findings follow as their own sections.
+- People change a line in the editor: the text after the field's name. On your next `design_brief` call the portal reads the layer, keeps what they changed as their answer (source `user`, via `editor`) and says which fields in `notes`. Read them and redo what they affect.
+- Not editable there: `pageContents`, `components`, `flows`, `built`, `review` and the lifecycle fields. Those change only through `design_brief`; ask the person in the chat and save it.
+- Say to the person, once, that they can read and correct the brief there.
+
+## 8. Summary for the person
 When `next.step` is `done`, end in the chat with: what you made (screens, design system), what they said and chose, **everything you assumed** (`readiness.assumed`, `decisions`), and what the check and the review found and fixed, so they can curate it.
+
+## 9. Worked examples
+Each example is the calls in order: `tool` and its `args`, and what the answer then shows (`expect`, by path; `null` means absent). A string `"$path"` stands for the value at that path in the same agent's previous answer: `"$version"` is the brief's version you just read, `"$next.frames"` the frames to check. Calls with `agent` come from another session in the same file. The portal's tests run every example.
+
+**1. Guided, from the first question to done (KosKu).**
+```json
+{"example": "guided", "calls": [
+  {"tool": "design_brief", "args": {}, "expect": {"mode": "guided", "next.step": "ask"}},
+  {"tool": "design_brief", "args": {"version": "$version", "asked": true, "source": "user", "set": {
+    "purpose": "Kelola kos: kamar, penyewa, tagihan bulanan", "audience": "Pemilik kos kecil, 1-3 rumah, terbiasa WhatsApp",
+    "platform": "mobile", "features": ["Tagihan otomatis", "Status kamar", "Pengingat jatuh tempo"], "pages": ["Beranda", "Tagihan"]}},
+    "expect": {"readiness.missing.core": [], "next.step": "ask"}},
+  {"tool": "design_brief", "args": {"version": "$version", "asked": true, "source": "chosen", "set": {
+    "appName": {"value": "KosKu", "source": "user"}, "logo": "none", "palette": "Teal tenang: #0F766E, aksen #F59E0B",
+    "fonts": "Plus Jakarta Sans + Inter", "style": "tenang, rapi, ramah", "references": "none"}},
+    "expect": {"readiness.ready": true, "next.step": "design-system"}},
+  {"tool": "design_brief", "args": {"version": "$version", "source": "assumed", "set": {"system": {"product": "KosKu", "platform": "mobile",
+    "language": "id", "primary": "#0F766E", "accent": "#F59E0B", "neutral": "cool", "headingFont": "Plus Jakarta Sans", "bodyFont": "Inter",
+    "radius": "round", "modes": "light", "tone": "tenang, rapi"}}}},
+  {"tool": "batch", "args": {"commands": [
+    {"command": "design.system", "params": {"spec": {"product": "KosKu", "platform": "mobile", "language": "id", "primary": "#0F766E",
+      "accent": "#F59E0B", "neutral": "cool", "headingFont": "Plus Jakarta Sans", "bodyFont": "Inter", "radius": "round", "modes": "light",
+      "tone": "tenang, rapi"}}},
+    {"command": "design.components", "params": {}}]}},
+  {"tool": "batch", "args": {"commands": [
+    {"command": "node.create", "as": "home", "params": {"type": "frame", "name": "Beranda", "x": 0, "y": 1200, "width": 390, "height": 844,
+      "props": {"layout": "vertical", "gap": 16, "padding": 24}}},
+    {"command": "variable.bind", "params": {"ids": [{"$ref": "home"}], "field": "fill", "variable": "Background"}},
+    {"command": "variable.bind", "params": {"ids": [{"$ref": "home"}], "field": "gap", "variable": "Space/16"}},
+    {"command": "variable.bind", "params": {"ids": [{"$ref": "home"}], "field": "paddingHorizontal", "variable": "Space/24"}},
+    {"command": "variable.bind", "params": {"ids": [{"$ref": "home"}], "field": "paddingVertical", "variable": "Space/24"}},
+    {"command": "node.create", "as": "hello", "params": {"type": "text", "parent": {"$ref": "home"}, "characters": "Halo, Bu Sari"}},
+    {"command": "style.apply", "params": {"ids": [{"$ref": "hello"}], "style": "Heading 2"}},
+    {"command": "variable.bind", "params": {"ids": [{"$ref": "hello"}], "field": "fill", "variable": "Text"}},
+    {"command": "node.create", "as": "due", "params": {"type": "text", "parent": {"$ref": "home"},
+      "characters": "3 tagihan jatuh tempo minggu ini: Rp2.550.000"}},
+    {"command": "style.apply", "params": {"ids": [{"$ref": "due"}], "style": "Body"}},
+    {"command": "variable.bind", "params": {"ids": [{"$ref": "due"}], "field": "fill", "variable": "Text muted"}},
+    {"command": "instance.create", "as": "open", "params": {"component": "$1.made.button", "parent": {"$ref": "home"}}},
+    {"command": "instance.setProperties", "params": {"ids": [{"$ref": "open"}], "properties": {"Label": "Lihat tagihan"}}},
+    {"command": "node.create", "as": "bills", "params": {"type": "frame", "name": "Tagihan", "x": 440, "y": 1200, "width": 390, "height": 844,
+      "props": {"layout": "vertical", "gap": 16, "padding": 24}}},
+    {"command": "variable.bind", "params": {"ids": [{"$ref": "bills"}], "field": "fill", "variable": "Background"}},
+    {"command": "variable.bind", "params": {"ids": [{"$ref": "bills"}], "field": "gap", "variable": "Space/16"}},
+    {"command": "variable.bind", "params": {"ids": [{"$ref": "bills"}], "field": "paddingHorizontal", "variable": "Space/24"}},
+    {"command": "variable.bind", "params": {"ids": [{"$ref": "bills"}], "field": "paddingVertical", "variable": "Space/24"}},
+    {"command": "node.create", "as": "title", "params": {"type": "text", "parent": {"$ref": "bills"}, "characters": "Tagihan Juni"}},
+    {"command": "style.apply", "params": {"ids": [{"$ref": "title"}], "style": "Heading 2"}},
+    {"command": "variable.bind", "params": {"ids": [{"$ref": "title"}], "field": "fill", "variable": "Text"}},
+    {"command": "instance.create", "as": "room", "params": {"component": "$1.made.card", "parent": {"$ref": "bills"}}},
+    {"command": "instance.setProperties", "params": {"ids": [{"$ref": "room"}],
+      "properties": {"Title": "Kamar 12 · Rina Lestari", "Body": "Rp850.000, jatuh tempo 5 Juni"}}},
+    {"command": "instance.create", "as": "back", "params": {"component": "$1.made.button", "parent": {"$ref": "bills"}}},
+    {"command": "instance.setProperties", "params": {"ids": [{"$ref": "back"}], "properties": {"Label": "Kembali", "Type": "Ghost"}}},
+    {"command": "proto.interaction.add", "params": {"id": {"$ref": "open"}, "dest": {"$ref": "bills"}}},
+    {"command": "proto.interaction.add", "params": {"id": {"$ref": "back"}, "action": {"type": "back"}}},
+    {"command": "proto.flow.add", "params": {"start": {"$ref": "home"}, "name": "Lihat tagihan"}}]}},
+  {"tool": "design_brief", "args": {}, "expect": {"next.step": "check"}},
+  {"tool": "run_command", "args": {"command": "design.audit", "params": {"ids": "$next.frames", "minSeverity": "medium"}},
+    "expect": {"counts.high": 0}},
+  {"tool": "run_command", "args": {"command": "proto.check", "params": {}}, "expect": {"counts.dead-end": null, "counts.dead-link": null}},
+  {"tool": "design_brief", "args": {}},
+  {"tool": "design_brief", "args": {"version": "$version", "source": "assumed", "set": {
+    "review": [{"stage": "check", "severity": "medium", "page": "Beranda", "status": "accepted",
+      "finding": "Button has Hover and Disabled variants that nothing switches to: accepted, the states are for the developers"}],
+    "stages": ["check"], "decisions": ["Tagihan lists this month first", "Back is a ghost button under the bills"]}},
+    "expect": {"next.step": "review"}},
+  {"tool": "design_brief", "args": {"version": "$version", "source": "assumed", "set": {
+    "review": [{"stage": "check", "severity": "medium", "page": "Beranda", "status": "accepted",
+      "finding": "Button has Hover and Disabled variants that nothing switches to: accepted, the states are for the developers"},
+      {"stage": "ux", "severity": "high", "case": "empty", "page": "Tagihan", "status": "fixed",
+       "finding": "No bills this month showed an empty list; added 'Belum ada tagihan bulan ini' with a 'Buat tagihan' button"},
+      {"stage": "ux", "severity": "medium", "case": "long text", "page": "Tagihan", "status": "fixed",
+       "finding": "A long tenant name pushed the amount off the card; the title wraps to two lines"}],
+    "stages": ["check", "review"]}},
+    "expect": {"next.step": "done"}}
+]}
+```
+
+**2. Autopilot: the person says "terserah".** Everything is decided and marked assumed, and what you chose is in `decisions`.
+```json
+{"example": "autopilot", "calls": [
+  {"tool": "design_brief", "args": {"mode": "autopilot"}, "expect": {"mode": "autopilot", "next.step": "decide"}},
+  {"tool": "design_brief", "args": {"version": "$version", "source": "assumed", "set": {
+    "purpose": "Pesan dan lacak laundry kiloan dari HP", "audience": "Mahasiswa dan pekerja muda di kota, sibuk, serba HP",
+    "platform": "mobile", "features": ["Pesan jemput", "Lacak status cucian", "Bayar e-wallet"], "pages": ["Beranda", "Pesan", "Lacak"],
+    "appName": "Cucikilat", "logo": "Wordmark Cucikilat with a water drop", "palette": "Biru segar #0369A1, aksen kuning #FACC15, netral dingin",
+    "fonts": "Manrope + Inter", "style": "cerah, cepat, ramah", "references": ["aplikasi ojek online"],
+    "layouts": "Bottom navigation, cards, one main action per screen",
+    "decisions": ["Mobile first: orders are made on the go", "Pick-up time defaults to the next hour"]}},
+    "expect": {"readiness.ready": true, "brief.core.purpose.source": "assumed", "brief.identity.palette.source": "assumed",
+      "brief.lifecycle.decisions.source": "assumed", "next.step": "design-system"}}
+]}
+```
+
+**3. Systematic: the person gave a detailed spec.** Only what they listed: one page, no extra features, defaults marked assumed.
+```json
+{"example": "systematic", "calls": [
+  {"tool": "design_brief", "args": {"mode": "systematic", "source": "user", "set": {
+    "purpose": "Karyawan masuk ke portal HR", "audience": "Karyawan kantor, di komputer", "platform": "web",
+    "features": ["Masuk dengan email dan kata sandi", "Lupa kata sandi"], "pages": ["Masuk"],
+    "palette": "#1D4ED8 sebagai warna utama, netral", "fonts": "Inter",
+    "pageContents": {"Masuk": "Judul 'Masuk ke Portal HR', email, kata sandi, tombol Masuk, tautan Lupa kata sandi"},
+    "system": {"product": "Portal HR", "platform": "web", "primary": "#1D4ED8", "headingFont": "Inter", "bodyFont": "Inter",
+      "radius": "soft", "spacing": 8, "modes": "light"}}},
+    "expect": {"mode": "systematic", "readiness.ready": true, "next.step": "design-system"}},
+  {"tool": "batch", "args": {"commands": [
+    {"command": "design.system", "params": {"spec": {"product": "Portal HR", "platform": "web", "primary": "#1D4ED8", "headingFont": "Inter",
+      "bodyFont": "Inter", "radius": "soft", "spacing": 8, "modes": "light"}}},
+    {"command": "design.components", "params": {"kinds": ["button", "input"]}}]}},
+  {"tool": "design_brief", "args": {}, "expect": {"next.step": "build", "next.pages": ["Masuk"]}}
+]}
+```
+
+**5. Two agents in one brief.** B saves first; A's change from the version it read is refused with the brief as it is now; A redoes it on that version.
+```json
+{"example": "two-agents", "calls": [
+  {"agent": "A", "tool": "design_brief", "args": {}},
+  {"agent": "B", "tool": "design_brief", "args": {}},
+  {"agent": "B", "tool": "design_brief", "args": {"version": "$version", "set": {"rules": ["Merah hanya untuk error"]}},
+    "expect": {"changed": ["rules"]}},
+  {"agent": "A", "tool": "design_brief", "args": {"version": "$version", "set": {"usability": "Huruf minimal 16 px"}},
+    "expect": {"refused": "*", "brief.detail.usability": null}},
+  {"agent": "A", "tool": "design_brief", "args": {"version": "$version", "set": {"usability": "Huruf minimal 16 px"}},
+    "expect": {"changed": ["usability"], "brief.detail.rules.value": ["Merah hanya untuk error"]}}
+]}
+```
+Example 4, a file with an older "Design System" frame, is in bidtech://guide/design-system.
 "##
         ),
+    },
+    Guide {
+        name: "design-system",
+        title: "Working with a file's design system",
+        description: "A file that already has a design system, or an older \"Design System\" frame: read it, move the frame onto the system page, change the system without copies, and add components beyond the base kit.",
+        text: r##"# Working with a file's design system
+
+For a file that already has a design system, or an older one to bring in. Making one from scratch is in bidtech://guide/design-brief, "Design system first".
+
+## 1. Read what is there
+- `run_command design.system {}` (no spec) changes nothing and answers `{page, guidelines, collections, made: 0}`: the page "00 · Design System" (`null` when there is none), the guidelines text, and the collections.
+- `design_brief {}`: `readiness.designSystem` counts the variables, text and paint styles and components, says whether the guidelines are there, and gives `frame`, an older top-level frame named "Design System" on another page.
+- `run_command variable.list {}` and `run_command style.list {}` list the variables (by collection: Primitives, Theme, Sizes) and the styles with their ids; `run_command design.configure {}` shows the review settings.
+- Read the guidelines text and look at the page with a screenshot before you build on it. Build with what is there: don't make a second system beside it.
+
+## 2. An older "Design System" frame
+Files made before the page existed often have a frame named "Design System" with colour swatches, type samples and components. Bring it onto the page:
+1. Read its colours, fonts and corners (`get_node`, `inspect_document`, a screenshot).
+2. `design.system` with a spec of those values, then `design.components`: the page, variables and styles from the frame's look.
+3. `object.moveToPage {"ids": [<frame>], "page": <the system page>}`: the frame goes onto the page, beside the new variables, and no longer counts as an older system. Components in it stay components; their instances keep working.
+4. Bind the screens' raw colours, spacing and text to the variables and styles (`design.audit` lists them as `token.hardcoded-color`, `token.off-system-spacing`, `token.off-system-size`; `design.fix` binds exact matches).
+
+```json
+{"example": "older-frame", "calls": [
+  {"tool": "design_brief", "args": {}, "expect": {"readiness.designSystem.frame": "*", "readiness.designSystem.page": null}},
+  {"tool": "run_command", "args": {"command": "design.system", "params": {}}, "expect": {"page": null, "made": 0}},
+  {"tool": "batch", "args": {"commands": [
+    {"command": "design.system", "params": {"spec": {"product": "Toko Sari", "primary": "#B91C1C", "neutral": "warm", "headingFont": "Inter",
+      "bodyFont": "Inter", "radius": "soft"}}},
+    {"command": "design.components", "params": {}}]}},
+  {"tool": "design_brief", "args": {}, "expect": {"readiness.designSystem.page": "*", "readiness.designSystem.frame": "*"}},
+  {"tool": "run_command", "args": {"command": "object.moveToPage",
+    "params": {"ids": ["$readiness.designSystem.frame"], "page": "$readiness.designSystem.page"}}},
+  {"tool": "design_brief", "args": {}, "expect": {"readiness.designSystem.frame": null, "readiness.designSystem.page": "*"}}
+]}
+```
+(The calls are in the format of bidtech://guide/design-brief, "Worked examples": `"$path"` is the value at that path in your previous answer.)
+
+## 3. Change the system
+Run `design.system` again with the whole spec, changed where it should be: it updates the same variables, styles and guidelines and makes nothing twice. Save the spec in the brief's `system` field. Screens bound to the variables follow.
+
+## 4. A component beyond the kit
+`design.components` makes Button, Input and Card. For others (a badge, a list row, a tab bar), make them on the system page, beside the "Components" frame, built from the system:
+- `node.create {"type": "component", "parent": <Components frame>, "name": "Badge", "props": {"layout": "horizontal", …}}`, then bind its fill, stroke, padding, gap and corners to Theme and Sizes variables and apply text styles to its text, the way the kit does;
+- variants: make each state a component, then `component.combineVariants`; text the instances change: `component.addProperty` (a text property) and `component.bindProperty` to the text;
+- check it: `design.audit {"ids": [<component>]}` should report nothing medium or high.
+
+```json
+{"example": "extra-component", "calls": [
+  {"tool": "batch", "args": {"commands": [
+    {"command": "design.system", "params": {"spec": {"product": "KosKu", "primary": "#0F766E", "radius": "round"}}},
+    {"command": "design.components", "params": {}}]}},
+  {"tool": "run_command", "args": {"command": "design.system", "params": {}}, "expect": {"page": "*"}},
+  {"tool": "batch", "args": {"commands": [
+    {"command": "node.create", "as": "badge", "params": {"type": "component", "parent": "$page", "name": "Badge", "x": 0, "y": 2000,
+      "props": {"layout": "horizontal", "padding": 4, "sizingH": "hug", "sizingV": "hug"}}},
+    {"command": "variable.bind", "params": {"ids": [{"$ref": "badge"}], "field": "fill", "variable": "Primary"}},
+    {"command": "variable.bind", "params": {"ids": [{"$ref": "badge"}], "field": "cornerRadius", "variable": "Radius/Full"}},
+    {"command": "variable.bind", "params": {"ids": [{"$ref": "badge"}], "field": "paddingHorizontal", "variable": "Space/8"}},
+    {"command": "variable.bind", "params": {"ids": [{"$ref": "badge"}], "field": "paddingVertical", "variable": "Space/4"}},
+    {"command": "node.create", "as": "text", "params": {"type": "text", "parent": {"$ref": "badge"}, "characters": "Lunas"}},
+    {"command": "style.apply", "params": {"ids": [{"$ref": "text"}], "style": "Caption"}},
+    {"command": "variable.bind", "params": {"ids": [{"$ref": "text"}], "field": "fill", "variable": "On primary"}},
+    {"command": "design.audit", "params": {"ids": [{"$ref": "badge"}], "minSeverity": "medium"}}]},
+    "expect": {"8.counts.high": 0, "8.counts.medium": 0}},
+  {"tool": "run_command", "args": {"command": "design.system", "params": {}}, "expect": {"made": 0}}
+]}
+```
+"##,
     },
 ];
 
@@ -373,7 +641,7 @@ Follow the guide bidtech://guide/sharing (read it with resources/read). Check th
     Prompt {
         name: "design_from_brief",
         title: "Design from an idea",
-        description: "Turn a short idea into a good design: gather what it needs (questions with options, or your own decisions), make the design system, then the screens.",
+        description: "Turn a short idea into a good design: gather what it needs (questions with options, or your own decisions), make the design system, build the screens on it, then check and review them.",
         args: &[
             ("idea", "What to design, e.g. \"dashboard aplikasi manajemen kos\"", true),
             ("mode", "guided (ask first, default), autopilot (decide everything) or systematic (a detailed spec: invent nothing)", false),
@@ -381,7 +649,7 @@ Follow the guide bidtech://guide/sharing (read it with resources/read). Check th
         defaults: &[("mode", "guided")],
         text: "Design this in the open portal file: {idea}. Mode: {mode}.
 
-Follow the guide bidtech://guide/design-brief (read it with resources/read). Call design_brief first and follow its `next`: in guided mode ask the person at most 5 questions a round (your own question form if you have one, else ask_user), with 3-4 concrete options and room for their own answer, at most 2 rounds unless they ask for more (design_brief with more: true); if they choose to skip, switch to autopilot and decide yourself (a closed form is not a skip: ask in the chat); in systematic mode ask only for what is missing and invent nothing. Save everything with design_brief and its source. Make the design system first (run_command design.system with a spec from the brief, then design.components: the page \"00 · Design System\"), then the screens with realistic content and every state. Check each with a screenshot, and end with a summary of what was said, chosen and assumed.",
+Follow the guide bidtech://guide/design-brief (read it with resources/read). Call design_brief first and follow its `next`: in guided mode ask the person at most 5 questions a round (your own question form if you have one, else ask_user), with 3-4 concrete options and room for their own answer, at most 2 rounds unless they ask for more (design_brief with more: true); if they choose to skip, switch to autopilot and decide yourself (a closed form is not a skip: ask in the chat); in systematic mode ask only for what is missing and invent nothing. Save everything with design_brief and its source, passing back its version. Then follow next.step to the end: design-system (run_command design.system with the spec you saved in the brief's system field, then design.components: the page \"00 · Design System\"); build (the screens with realistic content and every state, bound to the variables, text styles and component instances; save their frames in built and your own calls in decisions); check (design.audit on next.frames and proto.check: fix, save the findings in review, stages [check]); review (each page's cases: empty, error, loading, long text, first use, no permission, slow network: fix, save, stages [check, review]); done. Look at each screen with a screenshot, and end with a summary of what was said, chosen and assumed, and what the check and review found. If the file already has a design system: bidtech://guide/design-system.",
     },
 ];
 
