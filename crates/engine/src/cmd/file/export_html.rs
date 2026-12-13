@@ -26,6 +26,7 @@ use figcraft_geom::Rect;
 use super::*;
 use crate::dev::codegen::html::attr_escape;
 
+mod states;
 mod video;
 
 /// Where an exported prototype's pictures go.
@@ -73,13 +74,17 @@ impl Assets for Folder {
     }
 }
 
+/// A kept picture: its layer, its scale's bits, and which of the layer's looks it shows (0: the
+/// document's; an interactive component's variants count from 1).
+type PicKey = (NodeId, u64, u64);
+
 /// The pictures of an earlier export, kept so the next export of the page draws again only the
 /// screens that changed (a screen that draws the same, by [`figcraft_render::same_picture`], keeps
 /// its picture's address). It keeps, per screen and scale, the document the picture was drawn from:
 /// documents share what they didn't change, so that costs little.
 #[derive(Clone, Default)]
 pub struct ScreenCache {
-    screens: HashMap<(NodeId, u64), (Document, String)>,
+    screens: HashMap<PicKey, (Document, String)>,
     /// Screens drawn again by the last export.
     pub drawn: usize,
 }
@@ -89,13 +94,12 @@ impl ScreenCache {
     /// drawn and put in `assets`. Kept for the next export in `kept`.
     fn picture(
         &mut self,
-        kept: &mut HashMap<(NodeId, u64), (Document, String)>,
+        kept: &mut HashMap<PicKey, (Document, String)>,
         doc: &Document,
-        id: NodeId,
-        scale: f64,
+        (id, scale, tag): (NodeId, f64, u64),
         assets: &mut dyn Assets,
     ) -> Result<String> {
-        let key = (id, scale.to_bits());
+        let key = (id, scale.to_bits(), tag);
         let src = match self.screens.remove(&key) {
             Some((old, src)) if figcraft_render::same_picture(&old, doc, id) => src,
             _ => {
@@ -148,6 +152,8 @@ pub fn prototype_page_as(doc: &Document, page: NodeId, layout: Layout, assets: &
 
 /// The script that keeps fixed and sticky layers in place as their screen scrolls.
 const PIN_SCRIPT: &str = include_str!("export_html/runtime/pin.js");
+/// The script that shows interactive components' variants.
+const STATE_SCRIPT: &str = include_str!("export_html/runtime/state.js");
 /// The script that sizes the selectable text over each screen.
 const TEXT_SCRIPT: &str = include_str!("export_html/runtime/text.js");
 /// The most text lines one screen gets as selectable text.
@@ -175,22 +181,31 @@ fn pinned_of(doc: &Document, frame: NodeId, area: Rect) -> Vec<Pinned> {
 /// Where one export's pictures come from and go.
 struct Pics<'a> {
     cache: &'a mut ScreenCache,
-    kept: &'a mut HashMap<(NodeId, u64), (Document, String)>,
+    kept: &'a mut HashMap<PicKey, (Document, String)>,
     assets: &'a mut dyn Assets,
 }
 
 impl Pics<'_> {
     fn of(&mut self, doc: &Document, id: NodeId, scale: f64) -> Result<String> {
-        self.cache.picture(self.kept, doc, id, scale, self.assets)
+        self.tagged(doc, id, scale, 0)
     }
 
-    /// `frame`'s picture without its `pinned` layers (drawn on their own) and the fills that
-    /// play as videos (`hide`: layer and fill).
-    fn under(&mut self, doc: &Document, frame: NodeId, pinned: &[Pinned], hide: &[(NodeId, usize)], scale: f64) -> Result<String> {
-        if pinned.is_empty() && hide.is_empty() {
+    /// `id`'s picture showing look `tag` (see [`PicKey`]).
+    fn tagged(&mut self, doc: &Document, id: NodeId, scale: f64, tag: u64) -> Result<String> {
+        self.cache.picture(self.kept, doc, (id, scale, tag), self.assets)
+    }
+
+    /// `frame`'s picture without its `pinned` layers (drawn on their own), the fills that play as
+    /// videos (`hide`: layer and fill) and the `blank` layers (drawn on their own, keeping their
+    /// room in the layout).
+    fn under(&mut self, doc: &Document, frame: NodeId, pinned: &[Pinned], hide: &[(NodeId, usize)], blank: &[NodeId], scale: f64) -> Result<String> {
+        if pinned.is_empty() && hide.is_empty() && blank.is_empty() {
             return self.of(doc, frame, scale);
         }
         let mut under = doc.clone();
+        for id in blank {
+            under.get_mut(*id)?.opacity = 0.0;
+        }
         for (c, ..) in pinned {
             under.get_mut(*c)?.visible = false;
         }
@@ -474,12 +489,16 @@ struct Programs<'a> {
     media: Media,
 }
 
-/// What links reach besides screens: the overlays the page opens or swaps in (`OV`) and the
-/// layers that play a video, with their element's id.
+/// What links reach besides screens: the overlays the page opens or swaps in (`OV`), the layers
+/// that play a video, with their element's id, and the variants of interactive components.
 #[derive(Default)]
 struct Media {
     overlays: Vec<Value>,
     videos: HashMap<NodeId, String>,
+    /// The variants the page's script shows, by instance and variant (see `states.rs`).
+    states: HashMap<(NodeId, NodeId), String>,
+    /// The layer whose interactions links are being made for.
+    from: Option<NodeId>,
 }
 
 /// Whether actions set variables or branch (only the page's script can run them).
@@ -501,6 +520,7 @@ impl Programs<'_> {
         motions: &mut Vec<(String, String)>,
         left_out: &mut BTreeSet<String>,
     ) -> (usize, usize) {
+        self.media.from = Some(node);
         let ops = self.ops(doc, it, &it.actions, on, index, motions, left_out, 0);
         let links = links_in(&ops);
         let (fixed, base) = mode_sources(doc, node);
@@ -567,6 +587,9 @@ impl Programs<'_> {
                 }
                 Action::Video { .. } if on.is_some_and(On::shows) => {
                     left_out.insert(SHOWN_VIDEOS.into());
+                }
+                Action::ChangeTo { .. } if on.is_some_and(On::shows) => {
+                    left_out.insert("change to while hovering or pressing in a trigger that sets variables".into());
                 }
                 // While hovering and while pressing show their frame at once.
                 Action::Navigate { .. } if on.is_some_and(On::shows) => {
@@ -824,10 +847,12 @@ fn prototype_html(
     let mut screens = Vec::with_capacity(frames.len());
     // Each transition the links play: the key that tells it apart, and its CSS rules.
     let mut motions: Vec<(String, String)> = Vec::new();
-    let media = Media { overlays: Vec::new(), videos: video::video_ids(&doc, &frames) };
+    let media = Media { videos: video::video_ids(&doc, &frames), ..Media::default() };
     let mut programs = Programs { groups: &groups, list: Vec::new(), vars: BTreeSet::new(), colls: BTreeSet::new(), media };
     let mut any_video = false;
-    let mut kept: HashMap<(NodeId, u64), (Document, String)> = HashMap::new();
+    let mut any_states = false;
+    let mut holder_count = 0;
+    let mut kept: HashMap<PicKey, (Document, String)> = HashMap::new();
     cache.drawn = 0;
     for (i, &(frame, mut area)) in frames.iter().enumerate() {
         if doc.subtree(frame).iter().any(|n| *n != frame && doc.node(*n).is_some_and(|n| n.overflow != Overflow::None)) {
@@ -852,8 +877,13 @@ fn prototype_html(
         // Video fills play in elements over the picture, which is drawn without them.
         let (video_tags, playing) = video::screen_videos(&doc, frame, &pinned, area, &programs.media.videos, &mut *assets, &mut left_out)?;
         any_video |= !playing.is_empty();
+        // Instances that change variant: each variant a picture of its own, over a blank in the
+        // screen's picture.
+        let holders = states::holders(&doc, frame, &pinned, &programs.media.videos, &mut holder_count, &mut left_out);
+        programs.media.states.extend(states::tokens(&holders));
+        let regions: Vec<NodeId> = holders.iter().map(|h| h.region).collect();
         let mut pics = Pics { cache: &mut *cache, kept: &mut kept, assets: &mut *assets };
-        let src = pics.under(&doc, frame, &pinned, &playing, scale)?;
+        let src = pics.under(&doc, frame, &pinned, &playing, &regions, scale)?;
         let name = attr_escape(&doc.get(frame)?.name);
         let (w, h) = (area.width(), area.height());
         let (vw, vh) = scroll.map_or((w, h), |(view, _)| view);
@@ -904,7 +934,7 @@ fn prototype_html(
             // Layers past the image (a frame that doesn't clip its content) have nothing drawn
             // there: their links stay inside the image, so they don't stretch what scrolls.
             let r = r.intersect(area);
-            if !(r.width() > 0.0 && r.height() > 0.0) {
+            if !(r.width() > 0.0 && r.height() > 0.0) || states::in_holder(&doc, &holders, node) {
                 continue;
             }
             let (links, drag_way) = links_of(&doc, node, &index, &mut programs, &mut motions, &mut left_out);
@@ -929,10 +959,16 @@ fn prototype_html(
             );
         }
         // Its text, selectable: under the links, so a click still follows them.
-        let pinned_ids: Vec<NodeId> = pinned.iter().map(|(c, ..)| *c).collect();
+        let pinned_ids: Vec<NodeId> = pinned.iter().map(|(c, ..)| *c).chain(regions.iter().copied()).collect();
         let words = text_spans(&doc, frame, &pinned_ids, area, &mut budget);
         any_text |= !words.is_empty();
         s.insert_str(words_at, &words);
+        // Over the screen's links: a component's links come before those of layers around it.
+        let cx = states::Linking { index: &index, programs: &mut programs, motions: &mut motions, left_out: &mut left_out };
+        let (variants, texts) = states::states_html(&mut pics, &holders, area, scale, &mut budget, cx)?;
+        any_text |= texts;
+        any_states |= !holders.is_empty();
+        s.push_str(&variants);
         let (layers, texts) = pinned_html(&mut pics, &doc, &pinned, pin_links, area, scale, &mut budget)?;
         any_text |= texts;
         s.push_str(&layers);
@@ -942,7 +978,7 @@ fn prototype_html(
         // After delay: a hidden link the script follows once the screen has shown for its delay. A
         // web link carries its address, shown when the browser blocks the tab the delay opens (on
         // the screen, outside what scrolls).
-        for (ms, link) in delayed_links(&doc, frame, &index, &mut programs, &mut motions, &mut left_out) {
+        for (ms, link) in delayed_links(&doc, frame, &regions, &index, &mut programs, &mut motions, &mut left_out) {
             let text = match &link {
                 Link::Url { url, .. } => attr_escape(url),
                 _ => String::new(),
@@ -964,7 +1000,7 @@ fn prototype_html(
         _ => body,
     };
     let motion_css: String = motions.into_iter().map(|(_, css)| css).collect();
-    let script = page_script(&doc, &programs, [any_video, any_pinned, any_text]);
+    let script = page_script(&doc, &programs, [any_video, any_pinned, any_text, any_states]);
     let html = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><style>\
          html,body{{margin:0;height:100%}}body{{display:flex;align-items:center;justify-content:center;overflow:hidden;background:{}}}\
@@ -978,7 +1014,7 @@ fn prototype_html(
          body.fill{{display:block;overflow-x:hidden;overflow-y:auto}}body.fill .s{{overflow:hidden}}\
          .dv{{position:relative;flex:none}}.dv>svg{{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}}.dv>svg.gl{{z-index:2}}\
          .scr{{position:absolute;overflow:hidden;display:flex;align-items:center;justify-content:center}}{motion_css}\
-         .ovl{{position:fixed;inset:0;z-index:5}}.ovl>div{{position:absolute;overflow:hidden}}.ovl .bd{{position:absolute;inset:0}}.ovl .s{{display:block!important;position:absolute;margin:0}}.s video{{position:absolute;display:block;pointer-events:none}}</style></head><body{}>{body}<script>{script}</script></body></html>",
+         .ovl{{position:fixed;inset:0;z-index:5}}.ovl>div{{position:absolute;overflow:hidden}}.ovl .bd{{position:absolute;inset:0}}.ovl .s{{display:block!important;position:absolute;margin:0}}.s video{{position:absolute;display:block;pointer-events:none}}.ci{{position:absolute}}</style></head><body{}>{body}<script>{script}</script></body></html>",
         attr_escape(&doc.name),
         background.to_css_hex(),
         if layout == Layout::Fill { " class=\"fill\"" } else { "" },
@@ -987,15 +1023,15 @@ fn prototype_html(
 }
 
 /// The page's script: the programs and overlays it plays, the navigation, and the modules for
-/// what the page holds (`[videos, pinned layers, text]`).
-fn page_script(doc: &Document, programs: &Programs, [videos, pinned, text]: [bool; 3]) -> String {
+/// what the page holds (`[videos, pinned layers, text, interactive components]`).
+fn page_script(doc: &Document, programs: &Programs, [videos, pinned, text, states]: [bool; 4]) -> String {
     let mut script = programs.script(doc);
     let overlays = !programs.media.overlays.is_empty();
     if overlays {
         let _ = write!(script, "const OV={};", Value::Array(programs.media.overlays.clone()));
     }
     script.push_str(NAV_SCRIPT);
-    for (on, module) in [(overlays, OVERLAY_SCRIPT), (videos, VIDEO_SCRIPT), (pinned, PIN_SCRIPT), (text, TEXT_SCRIPT)] {
+    for (on, module) in [(overlays, OVERLAY_SCRIPT), (videos, VIDEO_SCRIPT), (pinned, PIN_SCRIPT), (text, TEXT_SCRIPT), (states, STATE_SCRIPT)] {
         if on {
             script.push_str(module);
         }
@@ -1207,6 +1243,7 @@ fn links_of(
     let mut links: Vec<(On, Link)> = Vec::new();
     let mut drag_way = None;
     let Some(n) = doc.node(node) else { return (links, drag_way) };
+    programs.media.from = Some(node);
     // The interactions the player runs for each trigger: the first of its kind (a click's mouse
     // down, mouse up and click each), when any of them sets variables or branches.
     let firsts = |on: On| -> Vec<&Interaction> {
@@ -1314,6 +1351,7 @@ fn links_of(
 fn delayed_links(
     doc: &Document,
     frame: NodeId,
+    skip: &[NodeId],
     index: &HashMap<NodeId, usize>,
     programs: &mut Programs,
     motions: &mut Vec<(String, String)>,
@@ -1321,14 +1359,19 @@ fn delayed_links(
 ) -> Vec<(u32, Link)> {
     let mut out = Vec::new();
     for node in doc.subtree(frame) {
+        if skip.iter().any(|s| *s == node || doc.is_ancestor(*s, node)) {
+            continue;
+        }
         let Some(n) = doc.node(node) else { continue };
+        programs.media.from = Some(node);
         for it in &n.interactions {
             let Trigger::AfterDelay { ms } = it.trigger else { continue };
-            // A delay changes screens instantly.
-            if it.transition != Transition::Instant {
+            // A delay changes screens instantly; a variant change keeps its transition.
+            let changes = !it.actions.is_empty() && it.actions.iter().all(|a| matches!(a, Action::ChangeTo { .. }));
+            if it.transition != Transition::Instant && !changes {
                 left_out.insert("transitions after a delay (screens change instantly)".into());
             }
-            let it = &Interaction { transition: Transition::Instant, ..it.clone() };
+            let it = &if changes { it.clone() } else { Interaction { transition: Transition::Instant, ..it.clone() } };
             if has_vars(&it.actions) {
                 let (k, links) = programs.add(doc, node, it, None, index, motions, left_out);
                 if links > 1 {
@@ -1403,6 +1446,26 @@ fn action_link(
             }
         },
         Action::CloseOverlay => Some(Link::Close),
+        Action::ChangeTo { dest } => {
+            let found = media.from.and_then(|from| crate::proto_run::change_to_target(doc, from, *dest)).and_then(|h| media.states.get(&(h, *dest)));
+            let Some(token) = found else {
+                left_out.insert(action_kind(a).into());
+                return None;
+            };
+            let ms = match it.transition {
+                Transition::Instant => 0,
+                Transition::Dissolve => it.duration_ms,
+                Transition::SmartAnimate => {
+                    left_out.insert("smart animate (plays as dissolve)".into());
+                    it.duration_ms
+                }
+                _ => {
+                    left_out.insert("change to transitions other than dissolve (play as dissolve)".into());
+                    it.duration_ms
+                }
+            };
+            Some(Link::Go(format!("{token}:{ms}")))
+        }
         Action::Navigate { dest, .. } => {
             let section = doc.node(*dest).is_some_and(|n| matches!(n.kind, NodeKind::Section { .. })).then_some(*dest);
             match crate::proto_run::navigate_target(doc, *dest, &HashMap::new()).and_then(|f| index.get(&f)) {

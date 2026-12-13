@@ -1895,3 +1895,88 @@ fn a_video_fill_plays_in_the_page_with_its_options_actions_and_triggers() {
     let one = crate::prototype_page(s.doc().unwrap(), page, &mut crate::Inline, &mut crate::ScreenCache::default()).unwrap();
     assert!(!one.html.contains("<video") && one.left_out.iter().any(|w| w.contains("self-contained")), "{:?}", one.left_out);
 }
+
+/// A toggle component set (`On=No` 100 × 40, `On=Yes` `wide` × 40) whose variants change to each
+/// other on click, on a page of its own, and a screen on the current page with a row in auto layout
+/// holding a toggle instance and a label after it. Returns the session, the toggle instance and the
+/// row.
+fn toggle_prototype(wide: f64) -> (Session, NodeId, NodeId) {
+    let mut s = Session::new();
+    let mut variants = Vec::new();
+    for (k, (on, w)) in [("No", 100.0), ("Yes", wide)].into_iter().enumerate() {
+        let f = idv(&ex(&mut s, "frame.create", json!({"x": k as f64 * 200.0, "y": 0, "width": w, "height": 40, "name": format!("On={on}")})));
+        let fill = if k == 0 { "#cccccc" } else { "#22aa55" };
+        ex(
+            &mut s,
+            "shape.rectangle",
+            json!({"x": 0, "y": 0, "width": w, "height": 40, "parent": f, "props": {"name": "Track", "fills": [{"type": "solid", "color": fill}]}}),
+        );
+        variants.push(idv(&ex(&mut s, "component.create", json!({"ids": [f]}))));
+    }
+    let set = idv(&ex(&mut s, "component.combineVariants", json!({"ids": variants.clone()})));
+    for (from, to) in [(variants[0], variants[1]), (variants[1], variants[0])] {
+        ex(&mut s, "proto.interaction.add", json!({"id": from, "trigger": {"type": "onClick"}, "action": {"type": "changeTo", "dest": to}}));
+    }
+    let screens = idv(&ex(&mut s, "page.add", json!({"name": "Screens"})));
+    ex(&mut s, "page.select", json!({"id": screens}));
+    let screen = idv(&ex(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 400, "height": 300, "name": "Settings"})));
+    let row = idv(&ex(&mut s, "frame.create", json!({"x": 20, "y": 20, "width": 300, "height": 40, "parent": screen, "name": "Row"})));
+    let toggle = idv(&ex(&mut s, "instance.create", json!({"component": set, "x": 0, "y": 0, "parent": row})));
+    ex(&mut s, "shape.rectangle", json!({"x": 110, "y": 0, "width": 60, "height": 40, "parent": row, "props": {"name": "Label"}}));
+    ex(&mut s, "layout.add", json!({"ids": [row]}));
+    (s, toggle, row)
+}
+
+/// The `.ci` boxes of variant pictures in `html`: each one's holder, variant, whether it shows at
+/// first, its style and what is inside it.
+fn variant_boxes(html: &str) -> Vec<(String, String, bool, String, String)> {
+    let mut out = Vec::new();
+    for part in html.split("<div class=\"ci\" ").skip(1) {
+        let head = &part[..part.find('>').unwrap()];
+        let attr = |name: &str| head.split(&format!("{name}=\"")).nth(1).map(|r| r[..r.find('"').unwrap()].to_string()).unwrap_or_default();
+        let body = &part[head.len() + 1..part.find("</div>").unwrap_or(part.len())];
+        out.push((attr("data-h"), attr("data-k"), head.contains("data-i"), attr("style"), body.to_string()));
+    }
+    out
+}
+
+#[test]
+fn an_instance_that_changes_variant_shows_each_variant_with_its_own_links() {
+    let (s, _, _) = toggle_prototype(100.0);
+    let mut kept = Kept::default();
+    let doc = s.doc().unwrap().clone();
+    let page = s.page().unwrap();
+    let p = crate::prototype_page(&doc, page, &mut kept, &mut crate::ScreenCache::default()).unwrap();
+    assert!(p.left_out.iter().all(|w| !w.contains("change to")), "change to plays: {:?}", p.left_out);
+    let boxes = variant_boxes(&p.html);
+    assert_eq!(boxes.len(), 2, "one picture per variant: {boxes:?}");
+    let (first, second) = (&boxes[0], &boxes[1]);
+    assert_eq!(first.0, second.0, "both of the same instance");
+    assert!(first.2 && !second.2, "the variant it starts with shows first");
+    assert!(p.html.contains(&format!("<div class=\"ci\" data-h=\"{}\" data-k=\"1\" hidden", second.0)), "the other waits hidden");
+    // Same size: the pictures cover the toggle alone, at its place on the screen.
+    assert_eq!(first.3, second.3);
+    assert!((number_after(&first.3, "width:") - 25.0).abs() < 0.01 && number_after(&first.3, "left:") >= 5.0, "{}", first.3);
+    // Each variant's click shows the other, and the screen's picture has no link of its own there.
+    assert!(first.4.contains(&format!("data-go=\"st:{}:1:0\"", first.0)), "{}", first.4);
+    assert!(second.4.contains(&format!("data-go=\"st:{}:0:0\"", first.0)), "{}", second.4);
+    assert_eq!(p.html.matches("data-go=\"st:").count(), 2, "no other link changes it");
+    assert!(p.html.contains("STA = {"), "the page carries the script");
+    // Each variant is a picture of its own, besides the screen's.
+    assert!(kept.0.len() >= 3, "{:?}", kept.0);
+
+    // A variant of another width moves the label after it: the pictures cover the row.
+    let (mut s, _, row) = toggle_prototype(150.0);
+    let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
+    assert!(!r["warnings"].to_string().contains("change to"), "{}", r["warnings"]);
+    let html = html_of(&r);
+    let boxes = variant_boxes(&html);
+    assert_eq!(boxes.len(), 2, "{boxes:?}");
+    let row_w = s.doc().unwrap().world_bounds(row).unwrap().width();
+    let width = |style: &str| number_after(style, "width:");
+    assert!((width(&boxes[0].3) - row_w / 400.0 * 100.0).abs() < 0.01, "the row's width: {}", boxes[0].3);
+    assert!(width(&boxes[1].3) > width(&boxes[0].3), "the row grows with the wider variant: {boxes:?}");
+    for at in ["left:", "top:"] {
+        assert_eq!(number_after(&boxes[0].3, at), number_after(&boxes[1].3, at), "both at the row's place");
+    }
+}

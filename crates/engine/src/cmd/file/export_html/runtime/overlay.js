@@ -109,6 +109,7 @@
     place(o);
     play(o, false);
     if (VID) VID.show(el);
+    if (STA) STA.show(el);
     // Its After delays, timed from when it opens.
     el.querySelectorAll('a[data-after]').forEach(a => {
       const t = setTimeout(() => stack.includes(o) && fire(a), Math.min(+a.dataset.after, 2e9));

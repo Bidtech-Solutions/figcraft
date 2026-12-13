@@ -170,6 +170,7 @@ fn video_links(
     for node in doc.subtree(frame) {
         let Some(el) = programs.media.videos.get(&node).cloned() else { continue };
         let Some(n) = doc.node(node) else { continue };
+        programs.media.from = Some(node);
         for it in &n.interactions {
             let at = match it.trigger {
                 Trigger::AfterVideoEnds => "end".to_string(),
