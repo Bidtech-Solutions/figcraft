@@ -13,6 +13,9 @@ Baca ini dulu bila Anda agen yang melanjutkan pekerjaan di repo ini, sesi apa pu
   - Jalur A: link prototipe HTML dan presenter wasm.
   - Jalur B: brief desain digabung dengan design system dan review upstream.
   - Checklist urutannya ada di `progres.md` › "Sedang dikerjakan".
+- **Design brief dan design system untuk manusia:** [panduan-design-brief.md](panduan-design-brief.md) (bahasa Indonesia).
+  - Panduan untuk agen ada di portal: `bidtech://guide/design-brief` dan `bidtech://guide/design-system` (`apps/bidtech-portal/src/mcp/guide.rs`).
+  - Contoh di panduan agen dijalankan tes `the_guides_worked_examples_run_as_written`: ubah contoh dan tes bersama-sama.
 - **Bahasa:** laporan ke operator dalam bahasa Indonesia.
 
 ## Cara kerja per tahap (otomatis, tanpa menunggu review)
