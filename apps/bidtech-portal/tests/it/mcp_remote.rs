@@ -1699,6 +1699,10 @@ async fn a_design_brief_outlives_its_session_and_leads_from_questions_to_the_des
     assert_eq!(kept["version"], at + 1, "{kept}");
     // The brief shows as a layer on the design system page; a line the person edits there is theirs.
     let layer = kept["layer"].as_u64().expect("a brief layer once the design system page exists");
+    // Reading it changes nothing, so another agent's read doesn't make a change refused.
+    let read = payload(&tool(&w, &ada, &later, "design_brief", json!({})).await);
+    let again = payload(&tool(&w, &ada, &later, "design_brief", json!({})).await);
+    assert_eq!(read["version"], again["version"], "{again}");
     let node = payload(&tool(&w, &ada, &later, "get_node", json!({"id": layer})).await);
     let md = node["markdown"].as_str().unwrap_or_else(|| panic!("{node}")).to_string();
     assert!(md.contains("- **usability**: Huruf besar"), "{md}");

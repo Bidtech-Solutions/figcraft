@@ -541,7 +541,7 @@ Run `design.system` again with the whole spec, changed where it should be: it up
 
 ## 4. A component beyond the kit
 `design.components` makes Button, Input and Card. For others (a badge, a list row, a tab bar), make them on the system page, beside the "Components" frame, built from the system:
-- `node.create {"type": "component", "parent": <Components frame>, "name": "Badge", "props": {"layout": "horizontal", …}}`, then bind its fill, stroke, padding, gap and corners to Theme and Sizes variables and apply text styles to its text, the way the kit does;
+- `node.create {"type": "component", "parent": <the system page>, "name": "Badge", "props": {"layout": "horizontal", …}}`, then bind its fill, stroke, padding, gap and corners to Theme and Sizes variables and apply text styles to its text, the way the kit does;
 - variants: make each state a component, then `component.combineVariants`; text the instances change: `component.addProperty` (a text property) and `component.bindProperty` to the text;
 - check it: `design.audit {"ids": [<component>]}` should report nothing medium or high.
 

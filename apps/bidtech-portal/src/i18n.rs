@@ -443,7 +443,6 @@ fn indonesian(en: &str) -> Option<&'static str> {
         "What this design is for and looks like, as the person said it, chose it, or left it to the agent. Edit the text after a colon and the next agent takes it as yours." => {
             "Untuk apa desain ini dan seperti apa tampilannya, seperti yang dikatakan atau dipilih orangnya, atau diserahkan ke agen. Ubah teks sesudah titik dua, dan agen berikutnya mengambilnya sebagai jawaban Anda."
         }
-        "version" => "versi",
         "Core" => "Inti",
         "Identity" => "Identitas",
         "Assumed by the agent" => "Diputuskan agen",

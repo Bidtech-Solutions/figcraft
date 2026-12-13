@@ -560,7 +560,7 @@ impl SystemSpec {
         ));
         let (base, ratio) = self.scale.base_ratio();
         lines.push(format!(
-            "Type: headings in {}, body in {}, code in {}; body {base} px, sizes {ratio} apart. Use the text styles (Display, Heading 1-3, Body, Body small, Caption, Label, Code).",
+            "Type: headings in {}, body in {}, code in {}; body {base} px, sizes {ratio} apart. Use the text styles (Display, Heading 1-3, Body large, Body, Body small, Caption, Label, Code).",
             self.heading_font, self.body_font, self.mono_font
         ));
         lines.push(format!(
@@ -577,7 +577,7 @@ impl SystemSpec {
             self.icon_style,
             self.icon_stroke,
             self.icon_size,
-            set.map(|(_, _, d)| format!(": {d}")).unwrap_or_default(),
+            set.map(|(_, _, d)| format!(": {}", d.trim_end_matches('.'))).unwrap_or_default(),
             self.icon_size
         ));
         lines.extend(opt("Voice", &self.tone));

@@ -80,13 +80,13 @@ fn editable(kind: Kind, tier: Tier) -> bool {
 pub fn render(brief: &Brief) -> String {
     let l = brief.lang();
     let mut out = String::from("# Design brief\n\n");
+    // No version here: writing the layer saves the brief, so a version in it would change the
+    // layer each time and every read would save the brief again.
     out.push_str(&format!(
-        "{} {}: {} · {} {}.\n",
+        "{} {}: {}.\n",
         l.t("What this design is for and looks like, as the person said it, chose it, or left it to the agent. Edit the text after a colon and the next agent takes it as yours."),
         l.t("Mode"),
-        brief.mode.id(),
-        l.t("version"),
-        brief.version
+        brief.mode.id()
     ));
     for (tier, title) in [(Tier::Core, "Core"), (Tier::Identity, "Identity"), (Tier::Detail, "Detail")] {
         out.push_str(&format!("\n## {}\n\n", l.t(title)));
@@ -105,7 +105,8 @@ pub fn render(brief: &Brief) -> String {
             }
         }
     }
-    let assumed = brief.assumed();
+    // The agent's own record (what it built, found and decided) shows in its own sections.
+    let assumed: Vec<&str> = brief.assumed().into_iter().filter(|k| FIELDS.iter().any(|f| f.key == *k && f.tier != Tier::Lifecycle)).collect();
     if !assumed.is_empty() {
         out.push_str(&format!("\n## {}\n\n{}\n", l.t("Assumed by the agent"), assumed.join(", ")));
     }
