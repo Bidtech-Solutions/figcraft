@@ -149,9 +149,14 @@ pub struct Build {
     pub built_at: i64,
 }
 
-/// Whether `build` plays the prototype as the presenter does: nothing left out.
+/// What the export reports left out that the presenter doesn't play either: links to frames that
+/// aren't screens of the page (a hidden frame draws nothing there, and the link copies only the
+/// page). They are dead links in the design, not something the page lacks.
+const NOT_LOST: &[&str] = &["links to frames on other pages or hidden frames"];
+
+/// Whether `build` plays the prototype as the presenter does: nothing left out that it plays.
 pub fn served(build: &Build) -> bool {
-    build.left_out.is_empty()
+    build.left_out.iter().all(|w| NOT_LOST.contains(&w.as_str()))
 }
 
 /// When this run of the portal started building pages.
@@ -332,6 +337,37 @@ pub fn sweep(db: &Db, blobs: &dyn Blobs) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_to_a_hidden_frame_still_serves_the_page_but_a_feature_it_lacks_does_not() {
+        use serde_json::json;
+        let mut s = figcraft_engine::Session::new();
+        let id = |s: &mut figcraft_engine::Session, cmd: &str, p: serde_json::Value| s.execute(cmd, &p).unwrap()["id"].as_u64().unwrap();
+        let a = id(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 100, "height": 100}));
+        let b = id(&mut s, "frame.create", json!({"x": 200, "y": 0, "width": 100, "height": 100}));
+        let button = id(&mut s, "shape.rectangle", json!({"x": 10, "y": 10, "width": 20, "height": 20, "parent": a}));
+        s.execute("proto.interaction.add", &json!({"id": button, "dest": b})).unwrap();
+        s.execute("node.set", &json!({"ids": [b], "props": {"visible": false}})).unwrap();
+        let build = |s: &figcraft_engine::Session| {
+            let page = s.doc().unwrap().current_page.unwrap();
+            let mut cache = ScreenCache::default();
+            let p = figcraft_engine::prototype_page_as(
+                s.doc().unwrap(),
+                page,
+                figcraft_engine::ProtoLayout::Fill,
+                &mut figcraft_engine::Inline,
+                &mut cache,
+            )
+            .unwrap();
+            Build { html: p.html, left_out: p.left_out, built_at: 0 }
+        };
+        let dead = build(&s);
+        assert!(!dead.left_out.is_empty(), "the export says the link goes nowhere");
+        assert!(served(&dead), "{:?}", dead.left_out);
+        s.execute("proto.interaction.add", &json!({"id": button, "trigger": {"type": "keyPress", "key": "K"}, "dest": a})).unwrap();
+        let lacking = build(&s);
+        assert!(!served(&lacking), "{:?}", lacking.left_out);
+    }
 
     #[test]
     fn a_file_is_built_once_it_is_quiet_and_a_wanted_one_at_once() {

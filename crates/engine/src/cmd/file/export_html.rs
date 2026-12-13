@@ -239,14 +239,21 @@ fn pinned_html(
         let src = pics.of(doc, *c, scale)?;
         let words = text_spans(doc, *c, &[], *r, budget);
         texts |= !words.is_empty();
+        // The browser keeps the layer in place as it scrolls (`position: sticky`), so it never
+        // trails the scroll as a script moving it would. It sticks inside a box from its place
+        // reaching a whole screen further right and down (clipped by the screen), so it has room
+        // to stay put however far the screen scrolls.
+        let (w, h) = (pct(r.width(), area.width()), pct(r.height(), area.height()));
         let _ = write!(
             out,
-            "<div class=\"p\" data-pin=\"{}\" style=\"left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%\"><img alt=\"\" src=\"{}\">{words}{links}</div>",
-            if *sticky { "sticky" } else { "fixed" },
+            "<div class=\"pw\" style=\"left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%\"><div class=\"p\" data-pin=\"{}\" style=\"width:{:.3}%;height:{:.3}%\"><img alt=\"\" src=\"{}\">{words}{links}</div></div>",
             pct(r.x0 - area.x0, area.width()),
             pct(r.y0 - area.y0, area.height()),
-            pct(r.width(), area.width()),
-            pct(r.height(), area.height()),
+            w + 100.0,
+            h + 100.0,
+            if *sticky { "sticky" } else { "fixed" },
+            w / (w + 100.0) * 100.0,
+            h / (h + 100.0) * 100.0,
             attr_escape(&src)
         );
     }
@@ -1024,13 +1031,13 @@ fn prototype_html(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><style>\
          html,body{{margin:0;height:100%}}body{{display:flex;align-items:center;justify-content:center;overflow:hidden;background:{}}}\
          .s{{display:none;position:relative;flex:none}}.s:target,.start{{display:block}}.s:target~.start{{display:none}}\
-         .s img{{display:block;width:100%;height:100%;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}}body.h .s{{display:none!important}}body.h .s.hov{{display:block!important}}.s a{{position:absolute}}.s a:not([href]){{pointer-events:none}}\
+         .s img{{display:block;width:100%;height:100%;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}}body.h .s{{display:none!important}}body.h .s.hov{{display:block!important}}.s a{{position:absolute}}.s a[href]{{cursor:pointer}}.s a:not([href]){{pointer-events:none}}\
          .v{{width:100%;height:100%}}.c{{position:relative}}.s a:focus-visible{{outline:2px solid #0d99ff;outline-offset:2px}}.v:focus-visible{{outline:2px solid #0d99ff;outline-offset:-2px}}\
          .s a.late{{left:50%;bottom:12px;transform:translateX(-50%);max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;\
          padding:8px 12px;border-radius:6px;background:#fff;color:#000;box-shadow:0 1px 4px #0006;font:13px system-ui,sans-serif}}\
-         .s.out{{display:block!important;position:absolute;pointer-events:none;clip-path:var(--clip,none)}}.s.in{{overflow:hidden;z-index:1}}\
-         .s.in a,.s.out a{{visibility:hidden;pointer-events:none}}.p{{position:absolute;z-index:1}}.tx span{{position:absolute;color:transparent;white-space:pre;line-height:1;transform-origin:0 0;font-family:sans-serif;cursor:text}}.tx span::selection{{background:#0d99ff55}}.s.in .tx,.s.out .tx{{display:none}}\
-         body.fill{{display:block;overflow-x:hidden;overflow-y:auto}}body.fill .s{{overflow:hidden}}\
+         .s.out{{display:block!important;position:absolute;pointer-events:none;clip-path:var(--clip,none)}}.s.in{{overflow:hidden;overflow:clip;z-index:1}}\
+         .s.in a,.s.out a{{visibility:hidden;pointer-events:none}}.pw{{position:absolute;z-index:1;pointer-events:none}}.p{{position:sticky;pointer-events:auto}}.c{{overflow:hidden;overflow:clip}}.tx span{{position:absolute;color:transparent;white-space:pre;line-height:1;transform-origin:0 0;font-family:sans-serif;cursor:text}}.tx span::selection{{background:#0d99ff55}}.s.in .tx,.s.out .tx{{display:none}}\
+         body.fill{{display:block;overflow-x:hidden;overflow-y:auto}}body.fill .s{{overflow:hidden;overflow:clip}}\
          .dv{{position:relative;flex:none}}.dv>svg{{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}}.dv>svg.gl{{z-index:2}}\
          .scr{{position:absolute;overflow:hidden;display:flex;align-items:center;justify-content:center}}{motion_css}\
          .ovl{{position:fixed;inset:0;z-index:5}}.ovl>div{{position:absolute;overflow:hidden}}.ovl .bd{{position:absolute;inset:0}}.ovl .s{{display:block!important;position:absolute;margin:0}}.s video{{position:absolute;display:block;pointer-events:none}}.ci{{position:absolute}}.sm{{position:fixed;inset:0;z-index:4;pointer-events:none}}.sm img{{position:absolute;display:block}}</style></head><body{}>{body}<script>{script}</script></body></html>",
@@ -1341,34 +1348,12 @@ fn links_of(
             }
             continue;
         }
+        // The player runs a layer's first interaction with a trigger, not the ones after it.
+        if links.iter().any(|(o, _)| *o == on) {
+            continue;
+        }
         for a in &it.actions {
-            let found = match a {
-                Action::Back | Action::OpenUrl { .. } if on.shows() => {
-                    left_out.insert(on.shown_left_out().0.into());
-                    None
-                }
-                Action::OpenOverlay { .. } | Action::SwapOverlay { .. } | Action::CloseOverlay if on.shows() => {
-                    left_out.insert(SHOWN_OVERLAYS.into());
-                    None
-                }
-                Action::Video { .. } if on.shows() => {
-                    left_out.insert(SHOWN_VIDEOS.into());
-                    None
-                }
-                // While hovering and while pressing show their frame at once.
-                Action::Navigate { .. } if on.shows() => {
-                    if it.transition != Transition::Instant {
-                        left_out.insert(on.shown_left_out().1.into());
-                    }
-                    action_link(doc, &Interaction { transition: Transition::Instant, ..it.clone() }, a, index, &mut programs.media, left_out)
-                }
-                Action::OpenUrl { url, new_tab: true } if is_web_link(url) && pointer_tabs(on).is_some() => {
-                    left_out.extend(pointer_tabs(on).map(String::from));
-                    action_link(doc, it, a, index, &mut programs.media, left_out)
-                }
-                _ => action_link(doc, it, a, index, &mut programs.media, left_out),
-            };
-            let Some(found) = found else { continue };
+            let Some(found) = hotspot_link(doc, it, a, on, index, &mut programs.media, left_out) else { continue };
             if links.iter().any(|(o, _)| *o == on) {
                 left_out.insert(format!("{}'s links after its first", on.name()));
             } else {
@@ -1380,6 +1365,44 @@ fn links_of(
         }
     }
     (links, drag_way)
+}
+
+/// The link action `a` of interaction `it` makes on a hotspot for trigger `on`, if the page plays it.
+fn hotspot_link(
+    doc: &Document,
+    it: &Interaction,
+    a: &Action,
+    on: On,
+    index: &HashMap<NodeId, usize>,
+    media: &mut Media,
+    left_out: &mut BTreeSet<String>,
+) -> Option<Link> {
+    match a {
+        Action::Back | Action::OpenUrl { .. } if on.shows() => {
+            left_out.insert(on.shown_left_out().0.into());
+            None
+        }
+        Action::OpenOverlay { .. } | Action::SwapOverlay { .. } | Action::CloseOverlay if on.shows() => {
+            left_out.insert(SHOWN_OVERLAYS.into());
+            None
+        }
+        Action::Video { .. } if on.shows() => {
+            left_out.insert(SHOWN_VIDEOS.into());
+            None
+        }
+        // While hovering and while pressing show their frame at once.
+        Action::Navigate { .. } if on.shows() => {
+            if it.transition != Transition::Instant {
+                left_out.insert(on.shown_left_out().1.into());
+            }
+            action_link(doc, &Interaction { transition: Transition::Instant, ..it.clone() }, a, index, media, left_out)
+        }
+        Action::OpenUrl { url, new_tab: true } if is_web_link(url) && pointer_tabs(on).is_some() => {
+            left_out.extend(pointer_tabs(on).map(String::from));
+            action_link(doc, it, a, index, media, left_out)
+        }
+        _ => action_link(doc, it, a, index, media, left_out),
+    }
 }
 
 /// The After delay interactions in `frame`, on it or any layer in it (the player times them all
@@ -1483,6 +1506,10 @@ fn action_link(
             }
         },
         Action::CloseOverlay => Some(Link::Close),
+        Action::ScrollTo { dest, offset } => scroll_link(doc, it, *dest, *offset, index).or_else(|| {
+            left_out.insert("scroll to a layer inside a frame that scrolls in its screen".into());
+            None
+        }),
         Action::ChangeTo { dest } => {
             let found = media.from.and_then(|from| crate::proto_run::change_to_target(doc, from, *dest)).and_then(|h| media.states.get(&(h, *dest)));
             let Some(token) = found else {
@@ -1556,6 +1583,28 @@ fn action_link(
             None
         }
     }
+}
+
+/// Scroll to `dest` (leaving `offset` before it) as the page's script plays it: where it is in its
+/// screen's content, as fractions of the content's size, and how long the scroll takes
+/// (`sc:<x>:<y>:<ms>`). The screen scrolls, its box or in the fill layout the window, as the player
+/// scrolls the frame; None when the layer isn't in a screen, or sits in a frame inside it that
+/// scrolls (the page doesn't scroll those).
+fn scroll_link(doc: &Document, it: &Interaction, dest: NodeId, offset: [f64; 2], index: &HashMap<NodeId, usize>) -> Option<Link> {
+    let frame = doc.top_level_frame(dest).filter(|f| index.contains_key(f))?;
+    if doc.ancestors(dest).into_iter().take_while(|a| *a != frame).any(|a| doc.node(a).is_some_and(|n| n.overflow != Overflow::None)) {
+        return None;
+    }
+    // The screen's frame has grown to its content (see `scroll_area`).
+    let area = doc.world_bounds(frame)?;
+    let b = doc.world_bounds(dest)?;
+    let off = offset.map(|v| if v.is_finite() { v } else { 0.0 });
+    let frac = |v: f64, of: f64| if of > 0.0 { (v / of).clamp(0.0, 1.0) } else { 0.0 };
+    let ms = match it.transition {
+        Transition::Instant => 0,
+        _ => it.duration_ms,
+    };
+    Some(Link::Go(format!("sc:{:.5}:{:.5}:{ms}", frac(b.x0 - off[0] - area.x0, area.width()), frac(b.y0 - off[1] - area.y0, area.height()))))
 }
 
 /// The number of overlay `spec` in `overlays`, adding it the first time.

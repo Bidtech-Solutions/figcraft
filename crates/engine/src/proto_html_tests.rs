@@ -552,8 +552,14 @@ fn a_vertically_scrolling_frame_scrolls_in_a_box_with_its_links() {
     assert!(link.contains("left:10.000%;top:83.333%;width:20.000%;height:10.000%"), "{link}");
     assert!(feed.find("<a ").unwrap() > feed.find("class=\"c\"").unwrap() && feed.ends_with("</div></div></div>"), "{feed}");
     // The fixed header is drawn on its own over the content, which is drawn without it.
-    let pin = &feed[feed.find("<div class=\"p\"").expect("the fixed header on its own")..];
-    assert!(pin.starts_with("<div class=\"p\" data-pin=\"fixed\" style=\"left:0.000%;top:0.000%;width:100.000%;height:3.333%\"><img"), "{pin}");
+    // It sticks (the browser keeps it in place) in a box reaching a screen past it, room to stay
+    // put however far the screen scrolls; its own size is the header's.
+    let pin = &feed[feed.find("<div class=\"pw\"").expect("the fixed header on its own")..];
+    assert!(
+        pin.starts_with("<div class=\"pw\" style=\"left:0.000%;top:0.000%;width:200.000%;height:103.333%\"><div class=\"p\" data-pin=\"fixed\" style=\"width:50.000%;height:3.226%\"><img"),
+        "{pin}"
+    );
+    assert!(style(&html).contains(".p{position:sticky"), "{}", style(&html));
     assert!(feed.find("<a href=\"#s1\"").unwrap() < feed.find("<div class=\"p\"").unwrap(), "it lies over the content: {feed}");
     assert!(html.contains("p.dataset.pin"), "the page's script keeps it in place");
     // Transitions move the scroll container, keeping its scroll position.
@@ -598,6 +604,30 @@ fn a_sticky_layer_and_its_links_move_together() {
     let pin = &feed[feed.find("data-pin=\"sticky\"").expect("the sticky bar on its own")..];
     let link = &pin[pin.find("<a href=\"#s1\"").expect("its link inside it")..];
     assert!(link.contains("left:50.000%;top:0.000%;width:50.000%;height:100.000%"), "placed in the bar: {link}");
+}
+
+#[test]
+fn scroll_to_scrolls_the_screen_to_the_layer_leaving_its_offset() {
+    let mut s = Session::new();
+    let a = tall_content(&mut s);
+    ex(&mut s, "node.set", json!({"ids": [a], "props": {"overflow": "vertical"}}));
+    let rooms = idv(&ex(&mut s, "shape.rectangle", json!({"x": 0, "y": 200, "width": 100, "height": 40, "parent": a, "name": "Rooms"})));
+    let button = idv(&ex(&mut s, "shape.rectangle", json!({"x": 60, "y": 20, "width": 30, "height": 10, "parent": a})));
+    ex(
+        &mut s,
+        "proto.interaction.add",
+        json!({"id": button, "action": {"type": "scrollTo", "dest": rooms, "offset": [0, 10]}, "transition": {"type": "dissolve"}, "durationMs": 400}),
+    );
+    // A second click interaction: the player runs only the first.
+    ex(&mut s, "proto.interaction.add", json!({"id": button, "dest": rooms}));
+    let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
+    let html = html_of(&r);
+    let feed = screen(&html, 0);
+    // The layer is 200 down 300 of content; 10 is left above it.
+    assert!(feed.contains("data-go=\"sc:0.00000:0.63333:400\""), "{feed}");
+    assert!(html.contains("t.startsWith('sc:')"), "the page's script scrolls");
+    let warnings = r["warnings"].to_string();
+    assert!(!warnings.contains("scroll to") && !warnings.contains("after its first"), "{warnings}");
 }
 
 #[test]
@@ -649,7 +679,8 @@ fn links_of_a_frame_that_does_not_clip_stay_inside_its_image() {
     assert!(feed.contains("<div class=\"c\" style=\"width:100%;aspect-ratio:100.00/300.00\">"), "{feed}");
     assert!(feed.contains("left:80.000%;top:10.000%;width:20.000%;height:10.000%"), "cut to the image: {feed}");
     assert_eq!(feed.matches("<a href=\"#s2\"").count(), 1, "the link past the image is dropped: {feed}");
-    for (at, _) in feed.match_indices("style=\"left:") {
+    // Links only: a pinned layer's box (`pw`) reaches past the screen on purpose.
+    for (at, _) in feed.match_indices("style=\"left:").filter(|(at, _)| !feed[..*at].ends_with("class=\"pw\" ")) {
         let at = at + "style=\"".len();
         let rest = &feed[at..at + feed[at..].find('"').unwrap()];
         let n = |key: &str| -> f64 {
@@ -1100,7 +1131,7 @@ fn screens_of_different_sizes_move_inside_the_screen_shown() {
 
     // Forward (narrow to wide) and back (wide to narrow) both clip to the box of the screen shown:
     // it clips its own image, and the screen left is cut to that box, not to its own.
-    assert!(css.contains(".s.in{overflow:hidden;z-index:1}"), "{css}");
+    assert!(css.contains(".s.in{overflow:hidden;overflow:clip;z-index:1}"), "{css}");
     assert!(css.contains("pointer-events:none;clip-path:var(--clip,none)}"), "{css}");
     assert!(!css.contains(".s.out{overflow") && !css.contains(".s.in,.s.out{overflow"), "the screen left is not cut to its own box: {css}");
     assert!(
