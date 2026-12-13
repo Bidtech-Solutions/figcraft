@@ -12,7 +12,8 @@ use figcraft_doc::proto::{Action, MAX_ACTION_DEPTH};
 use figcraft_geom::Rect;
 
 use super::{
-    Document, Link, NodeId, NodeKind, Pics, Pinned, Programs, Result, attr_escape, delayed_links, hotspot_attrs, link_attrs, links_of, text_spans,
+    Document, Link, NodeId, NodeKind, Pics, Pinned, Programs, Result, attr_escape, delayed_links, hotspot_attrs, link_attrs, links_of, smart,
+    text_spans,
 };
 
 /// The most variants one instance shows; the rest are left out.
@@ -216,6 +217,7 @@ pub(super) fn states_html(pics: &mut Pics, holders: &[Holder], area: Rect, scale
     let pct = |v: f64, of: f64| v / of * 100.0;
     for h in holders {
         for (k, (_, d)) in h.states.iter().enumerate() {
+            programs.media.in_state = Some((h.name.clone(), k));
             let Some(r) = d.world_bounds(h.region) else { continue };
             let src = pics.tagged(d, h.region, scale, k as u64 + 1)?;
             let words = text_spans(d, h.region, &[], r, budget);
@@ -260,6 +262,15 @@ pub(super) fn states_html(pics: &mut Pics, holders: &[Holder], area: Rect, scale
                 pct(r.height(), area.height()),
                 attr_escape(&src)
             );
+        }
+        programs.media.in_state = None;
+        // Its smart animate changes: the layers that change as sprites.
+        let edges: Vec<_> = programs.media.variant_smart.iter().filter(|e| e.0 == h.name).cloned().collect();
+        for (_, from, to, ms, easing) in edges {
+            let (Some((_, da)), Some((_, db))) = (h.states.get(from), h.states.get(to)) else { continue };
+            if let Some(entry) = smart::variant_sprites(pics, (da, from), (db, to), h.region, scale, (ms, easing), left_out)? {
+                programs.media.sv.insert(format!("{}:{from}>{to}", h.name), entry);
+            }
         }
     }
     Ok((out, texts))

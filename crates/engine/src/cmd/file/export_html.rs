@@ -504,6 +504,12 @@ struct Media {
     from: Option<NodeId>,
     /// The smart animate links between screens.
     smart: Vec<smart::Edge>,
+    /// The interactive component and variant whose links are being made, if any.
+    in_state: Option<(String, usize)>,
+    /// The smart animate changes between variants: component, from, to, and timing.
+    variant_smart: Vec<(String, usize, usize, u32, Easing)>,
+    /// Their sprites, keyed `<component>:<from>><to>` (the script's `SV`).
+    sv: serde_json::Map<String, Value>,
 }
 
 /// Whether actions set variables or branch (only the page's script can run them).
@@ -1040,7 +1046,16 @@ fn prototype_html(
 /// animate sprites).
 fn page_script(doc: &Document, programs: &Programs, [videos, pinned, text, states]: [bool; 4], smart: Option<&str>) -> String {
     let mut script = programs.script(doc);
-    script.push_str(smart.unwrap_or_default());
+    let sv = &programs.media.sv;
+    let sprites = smart.is_some() || !sv.is_empty();
+    match smart {
+        Some(sa) => script.push_str(sa),
+        None if sprites => script.push_str("const SA={};"),
+        None => {}
+    }
+    if !sv.is_empty() {
+        let _ = write!(script, "const SV={};", Value::Object(sv.clone()));
+    }
     let overlays = !programs.media.overlays.is_empty();
     if overlays {
         let _ = write!(script, "const OV={};", Value::Array(programs.media.overlays.clone()));
@@ -1052,7 +1067,7 @@ fn page_script(doc: &Document, programs: &Programs, [videos, pinned, text, state
         (pinned, PIN_SCRIPT),
         (text, TEXT_SCRIPT),
         (states, STATE_SCRIPT),
-        (smart.is_some(), SMART_SCRIPT),
+        (sprites, SMART_SCRIPT),
     ] {
         if on {
             script.push_str(module);
@@ -1477,8 +1492,23 @@ fn action_link(
             let ms = match it.transition {
                 Transition::Instant => 0,
                 Transition::Dissolve => it.duration_ms,
+                // Inside the component, from the variant its links belong to: sprites (see
+                // `smart::variant_sprites`).
                 Transition::SmartAnimate => {
-                    left_out.insert("smart animate (plays as dissolve)".into());
+                    let (holder, to) = token.trim_start_matches("st:").split_once(':').unwrap_or_default();
+                    let to = to.parse().unwrap_or(0);
+                    match media.in_state.clone() {
+                        Some((h, from)) if h == holder => {
+                            let edge = (h, from, to, it.duration_ms, it.easing);
+                            if !media.variant_smart.contains(&edge) {
+                                media.variant_smart.push(edge);
+                            }
+                            return Some(Link::Go(format!("{token}:{}:s", it.duration_ms)));
+                        }
+                        _ => {
+                            left_out.insert("smart animate (plays as dissolve)".into());
+                        }
+                    }
                     it.duration_ms
                 }
                 _ => {

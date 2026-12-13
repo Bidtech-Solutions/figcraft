@@ -2016,3 +2016,28 @@ fn smart_animate_moves_the_layers_that_change_between_screens_as_sprites() {
     }
     assert!(html.contains("SM = {"), "the page carries the script");
 }
+
+#[test]
+fn smart_animate_between_variants_moves_their_layers_that_change() {
+    let (mut s, toggle, _) = toggle_prototype(150.0);
+    let doc = s.doc().unwrap();
+    let Some(figcraft_doc::NodeKind::Instance { component, .. }) = doc.node(toggle).map(|n| n.kind.clone()) else { panic!("an instance") };
+    let set = doc.node(component).and_then(|n| n.parent).unwrap();
+    let vs = doc.node(set).unwrap().children.clone();
+    ex(&mut s, "proto.interaction.clear", json!({"ids": vs.clone()}));
+    for (from, to) in [(vs[0], vs[1]), (vs[1], vs[0])] {
+        ex(&mut s, "proto.interaction.add", json!({"id": from, "action": {"type": "changeTo", "dest": to}, "transition": {"type": "smartAnimate"}}));
+    }
+    let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
+    assert!(!r["warnings"].to_string().contains("smart animate"), "it plays: {}", r["warnings"]);
+    let html = html_of(&r);
+    assert!(html.contains(":s\""), "the links ask for it: {html}");
+    let sv = &html[html.find("const SV=").expect("the sprites") + 9..];
+    let sv: Value = serde_json::Deserializer::from_str(sv).into_iter().next().unwrap().unwrap();
+    let sprites = sv["h0:0>1"]["s"].as_array().unwrap_or_else(|| panic!("each way: {sv}"));
+    assert!(sv["h0:1>0"]["s"].is_array(), "{sv}");
+    // The track grows and changes colour; the label after it moves with the row.
+    assert_eq!(sprites.len(), 2, "{sprites:?}");
+    assert!(sprites.iter().any(|x| x[3][2].as_f64() > x[1][2].as_f64()), "a sprite grows: {sprites:?}");
+    assert!(html.contains("SM = {") && html.contains("const SA={};"), "the page carries the script");
+}

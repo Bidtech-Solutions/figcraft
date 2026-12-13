@@ -40,16 +40,16 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.5
 }
 
-/// Whether layer `a` (in screen box `ra`) and layer `b` (in `rb`) look or sit differently.
-fn differs(doc: &Document, a: NodeId, ra: Rect, b: NodeId, rb: Rect) -> bool {
-    let (Some(na), Some(nb)) = (doc.node(a), doc.node(b)) else { return false };
-    let (Some(ba), Some(bb)) = (doc.world_bounds(a), doc.world_bounds(b)) else { return false };
+/// Whether layer `a` of `da` (in box `ra`) and layer `b` of `db` (in `rb`) look or sit differently.
+fn differs((da, a, ra): (&Document, NodeId, Rect), (db, b, rb): (&Document, NodeId, Rect)) -> bool {
+    let (Some(na), Some(nb)) = (da.node(a), db.node(b)) else { return false };
+    let (Some(ba), Some(bb)) = (da.world_bounds(a), db.world_bounds(b)) else { return false };
     let moved = !(close(ba.x0 - ra.x0, bb.x0 - rb.x0)
         && close(ba.y0 - ra.y0, bb.y0 - rb.y0)
         && close(ba.width(), bb.width())
         && close(ba.height(), bb.height()));
-    let [a0, a1, a2, a3, ..] = doc.world_transform(a).as_coeffs();
-    let [b0, b1, b2, b3, ..] = doc.world_transform(b).as_coeffs();
+    let [a0, a1, a2, a3, ..] = da.world_transform(a).as_coeffs();
+    let [b0, b1, b2, b3, ..] = db.world_transform(b).as_coeffs();
     let turned = [(a0, b0), (a1, b1), (a2, b2), (a3, b3)].iter().any(|(x, y)| (x - y).abs() > 1e-3);
     moved || turned || (na.opacity - nb.opacity).abs() > 1e-3 || na.fills != nb.fills || na.strokes != nb.strokes || na.corners != nb.corners
 }
@@ -77,7 +77,7 @@ fn sprites(doc: &Document, frames: &[(NodeId, Rect)], shots: &[Shot], edge: Edge
         if left(sa, s) || left(sb, d) || !doc.node(s).is_some_and(|n| n.visible) || !doc.node(d).is_some_and(|n| n.visible) {
             continue;
         }
-        if differs(doc, s, sa.area, d, sb.area) {
+        if differs((doc, s, sa.area), (doc, d, sb.area)) {
             out.push((s, d));
         }
     }
@@ -147,4 +147,57 @@ pub(super) fn smart_script(
     let mut out = String::new();
     let _ = write!(out, "const SA={};", Value::Object(sa.into_iter().collect()));
     Ok(Some(out))
+}
+
+/// The sprites of a smart animate change to between two variants of an interactive component
+/// whose pictures cover `region`: `da` and `db` are the documents with each variant, `ka` and `kb`
+/// their numbers. As `SA`'s entries (see `runtime/smart.js`), the boxes in percent of each
+/// variant's picture; None when no layer changes or too many do (it dissolves).
+pub(super) fn variant_sprites(
+    pics: &mut Pics,
+    (da, ka): (&Document, usize),
+    (db, kb): (&Document, usize),
+    region: NodeId,
+    scale: f64,
+    timing: (u32, Easing),
+    left_out: &mut BTreeSet<String>,
+) -> Result<Option<Value>> {
+    let (Some(ra), Some(rb)) = (da.world_bounds(region), db.world_bounds(region)) else { return Ok(None) };
+    let mut pairs: Vec<(NodeId, NodeId)> = Vec::new();
+    for (s, d) in match_layers(da, region, db, region) {
+        if pairs.iter().any(|(c, _)| da.is_ancestor(*c, s)) || !da.node(s).is_some_and(|n| n.visible) || !db.node(d).is_some_and(|n| n.visible) {
+            continue;
+        }
+        if differs((da, s, ra), (db, d, rb)) {
+            pairs.push((s, d));
+        }
+    }
+    if pairs.len() > MAX_SPRITES {
+        left_out.insert(format!("smart animate with more than {MAX_SPRITES} layers that change (plays as dissolve)"));
+    }
+    if pairs.is_empty() || pairs.len() > MAX_SPRITES {
+        return Ok(None);
+    }
+    // Each variant's picture without its sprites, and the sprites, as looks of their own.
+    let blank = |doc: &Document, ids: Vec<NodeId>| -> Result<Document> {
+        let mut d = doc.clone();
+        for id in ids {
+            d.get_mut(id)?.opacity = 0.0;
+        }
+        Ok(d)
+    };
+    let look = |k: usize, other: usize| (1u64 << 40) | ((k as u64) << 16) | other as u64;
+    let pa = pics.tagged(&blank(da, pairs.iter().map(|(s, _)| *s).collect())?, region, scale, look(ka, kb))?;
+    let pb = pics.tagged(&blank(db, pairs.iter().map(|(_, d)| *d).collect())?, region, scale, look(kb, ka))?;
+    let mut list = Vec::new();
+    for (s, d) in &pairs {
+        list.push(json!([
+            pics.tagged(da, *s, scale, ka as u64 + 1)?,
+            pct_box(da, *s, ra),
+            pics.tagged(db, *d, scale, kb as u64 + 1)?,
+            pct_box(db, *d, rb)
+        ]));
+    }
+    let (ms, easing) = timing;
+    Ok(Some(json!({"a": pa, "b": pb, "ms": (easing.seconds(ms) * 1000.0).round(), "e": easing_css(easing), "s": list})))
 }

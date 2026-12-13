@@ -1,7 +1,8 @@
 // Interactive components (`.ci`): each variant an instance can change to is a picture of its own
 // (`data-h`: the instance, `data-k`: the variant, `data-i`: the one it starts with), with its links
-// and text. One shows at a time. Change to arrives as `go('st:<instance>:<variant>:<ms>')`, fading
-// the variant in over `ms`, and returns the change back (while hovering and while pressing undo it
+// and text. One shows at a time. Change to arrives as `go('st:<instance>:<variant>:<ms>[:s]')`,
+// fading the variant in over `ms` (`s`: smart animate, its layers that change moving as sprites,
+// see `smart.js`), and returns the change back (while hovering and while pressing undo it
 // as they end). Variants start over when their screen shows or their overlay opens, as in the
 // player, and a variant's After delay links (`a[data-sa]`) count from when it shows.
 (() => {
@@ -23,7 +24,7 @@
     }
   };
   const refit = () => { try { dispatchEvent(new Event('resize')); } catch (x) {} };
-  const show = (h, k, ms) => {
+  const show = (h, k, ms, smart) => {
     const boxes = all.filter(e => e.dataset.h === h);
     const next = boxes.find(e => e.dataset.k === k);
     const prev = cur[h] || boxes.find(e => !e.hidden);
@@ -38,6 +39,9 @@
     };
     if (ms > 0 && prev && next.animate && !R.matches) {
       next.style.zIndex = 1;
+      const sv = smart && SM && typeof SV !== 'undefined' ? SV : {};
+      const e = sv[`${h}:${was}>${k}`] || sv[`${h}:${k}>${was}`];
+      if (e) SM.flip(e, !!sv[`${h}:${was}>${k}`], prev.querySelector('img'), next.querySelector('img'));
       next.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ms, easing: 'ease' }).onfinish = done;
     } else done();
     arm(next);
@@ -56,9 +60,9 @@
   STA = {
     show: reset,
     go: t => {
-      const [, h, k, ms] = t.split(':');
-      const was = show(h, k, +ms || 0);
-      return was == null ? 0 : `st:${h}:${was}:${+ms || 0}`;
+      const [, h, k, ms, s] = t.split(':');
+      const was = show(h, k, +ms || 0, s === 's');
+      return was == null ? 0 : `st:${h}:${was}:${+ms || 0}${s ? ':' + s : ''}`;
     },
   };
   addEventListener('hashchange', () => reset(document));
