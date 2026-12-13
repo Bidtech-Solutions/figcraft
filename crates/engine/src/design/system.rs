@@ -700,12 +700,20 @@ pub(super) fn system_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     };
     steps.push(json!({"command": "page.move", "params": {"id": page_ref, "index": 0}}));
     steps.extend(tokens);
-    steps.push(match guidelines {
-        Some((id, _)) => json!({"command": "node.set", "params": {"ids": [id], "props": {"characters": text}}}),
-        None => json!({"command": "node.create", "params": {
-            "type": "text", "parent": page_ref, "name": GUIDELINES, "x": -560, "y": 0, "characters": text, "select": false,
-            "props": {"width": 480, "textAutoResize": "height", "fontSize": 14, "lineHeight": 22}}}),
-    });
+    let text_ref = match guidelines {
+        Some((id, _)) => {
+            steps.push(json!({"command": "node.set", "params": {"ids": [id], "props": {"characters": text}}}));
+            json!(id)
+        }
+        None => {
+            steps.push(json!({"command": "node.create", "as": "guidelines", "params": {
+                "type": "text", "parent": page_ref, "name": GUIDELINES, "x": -560, "y": 0, "characters": text, "select": false,
+                "props": {"width": 480, "textAutoResize": "height"}}}));
+            json!({"$ref": "guidelines"})
+        }
+    };
+    // In the system's own body text, so its size is one the system has.
+    steps.push(json!({"command": "style.apply", "params": {"ids": [text_ref], "style": "Body"}}));
     let shown = s.page()?;
     s.execute("command.batch", &json!({"label": "Design system", "commands": steps}))?;
     // A new page opens when it is added: go back to the page the work is on, so the screens

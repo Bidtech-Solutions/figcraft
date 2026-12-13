@@ -1617,6 +1617,20 @@ async fn a_design_brief_outlives_its_session_and_leads_from_questions_to_the_des
     assert!(stale["refused"].is_string() && stale["brief"]["detail"].get("usability").is_none(), "{stale}");
     let kept = payload(&tool(&w, &ada, &later, "design_brief", json!({"set": {"usability": "Huruf besar"}, "version": at})).await);
     assert_eq!(kept["version"], at + 1, "{kept}");
+    // The brief shows as a layer on the design system page; a line the person edits there is theirs.
+    let layer = kept["layer"].as_u64().expect("a brief layer once the design system page exists");
+    let node = payload(&tool(&w, &ada, &later, "get_node", json!({"id": layer})).await);
+    let md = node["markdown"].as_str().unwrap_or_else(|| panic!("{node}")).to_string();
+    assert!(md.contains("- **usability**: Huruf besar"), "{md}");
+    let edited = md.replace("- **usability**: Huruf besar _(said)_", "- **usability**: Huruf besar, kontras tinggi");
+    assert_ne!(edited, md);
+    tool(&w, &ada, &later, "run_command", json!({"command": "node.set", "params": {"ids": [layer], "props": {"markdown": edited}}})).await;
+    let adopted = payload(&tool(&w, &ada, &later, "design_brief", json!({})).await);
+    let usability = &adopted["brief"]["detail"]["usability"];
+    assert_eq!(usability["value"], "Huruf besar, kontras tinggi", "{adopted}");
+    assert_eq!(usability["via"], "editor");
+    assert_eq!(usability["source"], "user");
+
     // A placeholder isn't an answer.
     assert!(failed(&tool(&w, &ada, &later, "design_brief", json!({"set": {"rules": "terserah"}})).await));
 

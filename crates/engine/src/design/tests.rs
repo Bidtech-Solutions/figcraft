@@ -1239,3 +1239,14 @@ fn the_design_systems_own_scale_sample_text_and_overlaps_are_checked() {
     let r = ex(&mut s, "design.audit", ids);
     assert!(!has(&r, "instance.default-content"), "{r}");
 }
+
+#[test]
+fn a_new_design_system_passes_its_own_scale_checks() {
+    for spacing in [4, 8] {
+        let mut s = Session::new();
+        ex(&mut s, "design.system", json!({"spec": {"product": "Kos", "spacing": spacing}}));
+        ex(&mut s, "design.components", json!({}));
+        let r = ex(&mut s, "design.audit", json!({"scope": "document", "rules": ["token.off-system-spacing", "token.off-system-size"]}));
+        assert!(r["findings"].as_array().unwrap().is_empty(), "spacing {spacing}: {r}");
+    }
+}

@@ -218,7 +218,7 @@ Check with `prototype_link` and give the person the link.
 People ask "design me a dashboard for a boarding-house app" and expect something good. A short request lacks what a good design needs; this is how to get it without tiring them. Do it for **every new design request**, without being asked. Skip it only when you are changing an existing design.
 
 ## 1. Read the brief and choose a mode
-`design_brief {}` shows what the file's brief has, what is missing (`readiness.missing`), whether the file has a design system, and `next`.
+`design_brief {}` shows what the file's brief has, what is missing (`readiness.missing`), whether the file has a design system, and `next`. Once the page "00 · Design System" exists, the brief also shows there as a document layer named "Design brief" (`layer`), rewritten as it changes: people read it in the editor, and a line they edit (`- **palette**: …`) comes back as their answer (source `user`, via `editor`) the next time you read the brief. Say so to the person.
 
 Choose the mode from how the person wrote:
 - **guided** (default): a short request or an idea ("desainkan dashboard aplikasi kos", "make a landing page for my café"). Ask first.

@@ -321,6 +321,12 @@ pub(crate) fn components_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             };
             made.insert(kind.clone(), json!(id.0));
         }
+        // The kit's spacing is drawn for a 4 grid: put it on this file's grid (4 or 8), so the
+        // components pass the design system's own spacing check.
+        let ids: Vec<u64> = made.values().filter_map(Value::as_u64).collect();
+        if !ids.is_empty() {
+            k.run("design.fix", json!({"ids": ids, "rules": ["spacing.off-grid"]}))?;
+        }
         k.run("page.select", json!({"id": shown.0}))?;
         Ok(made)
     })?;

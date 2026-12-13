@@ -7,7 +7,7 @@ use figcraft_engine::doc::StyleKind;
 use serde_json::{Value, json};
 
 use super::Worker;
-use crate::brief::{Brief, DesignSystem, FIELDS, MAX_EXTRA, Mode, Source, Via};
+use crate::brief::{Brief, DesignSystem, FIELDS, MAX_EXTRA, Mode, Source, Via, layer};
 use crate::roles::Role;
 
 /// The tools that build: the first of them in a session is reminded of an empty brief.
@@ -22,7 +22,7 @@ pub(super) fn tools() -> Vec<Value> {
     vec![json!({
         "name": "design_brief",
         "title": "Design brief",
-        "description": format!("The open file's design brief: what the design is for and looks like, kept on the portal for later sessions and other agents. Call it first for any new design request, then follow `next`. Each field remembers its source: user (the person said it), chosen (the person picked one of your options) or assumed (you decided), and `via`: elicitation or form (the person's own answer in a form) or agent (you saved it). `readiness` lists what is missing by tier and whether the file has a design system (the page \"00 · Design System\" that `design.system` makes, or variables, or an older \"Design System\" frame). Modes: guided (default: ask first), autopilot (the person won't be asked: decide, mark it assumed), systematic (they gave a detailed spec: ask only for what is missing; minimal neutral defaults, marked assumed, for the rest). `next.step` goes ask → design-system → build → check → review → done. Pass back `version` from the last answer when you change it: a change from an older version is refused. Fields: {}. Guide: bidtech://guide/design-brief.\n\nExamples: `design_brief {{}}` reads it; `design_brief {{\"set\": {{\"purpose\": \"Kelola kos: kamar, penyewa, tagihan\", \"platform\": \"web\", \"pages\": [\"Beranda\", \"Kamar\", \"Tagihan\"]}}, \"source\": \"user\"}}`; `design_brief {{\"set\": {{\"palette\": {{\"value\": \"Teal tenang: #0F766E, #F0FDFA, aksen #F59E0B\", \"source\": \"chosen\"}}}}, \"asked\": true}}`; `design_brief {{\"mode\": \"autopilot\"}}` when the person says skip or \"terserah\".", fields.join(", ")),
+        "description": format!("The open file's design brief: what the design is for and looks like, kept on the portal for later sessions and other agents. Call it first for any new design request, then follow `next`. Each field remembers its source: user (the person said it), chosen (the person picked one of your options) or assumed (you decided), and `via`: elicitation or form (the person's own answer in a form) or agent (you saved it), or editor (the person edited the \"Design brief\" layer on the design system page, which the portal keeps in step with the brief). `readiness` lists what is missing by tier and whether the file has a design system (the page \"00 · Design System\" that `design.system` makes, or variables, or an older \"Design System\" frame). Modes: guided (default: ask first), autopilot (the person won't be asked: decide, mark it assumed), systematic (they gave a detailed spec: ask only for what is missing; minimal neutral defaults, marked assumed, for the rest). `next.step` goes ask → design-system → build → check → review → done. Pass back `version` from the last answer when you change it: a change from an older version is refused. Fields: {}. Guide: bidtech://guide/design-brief.\n\nExamples: `design_brief {{}}` reads it; `design_brief {{\"set\": {{\"purpose\": \"Kelola kos: kamar, penyewa, tagihan\", \"platform\": \"web\", \"pages\": [\"Beranda\", \"Kamar\", \"Tagihan\"]}}, \"source\": \"user\"}}`; `design_brief {{\"set\": {{\"palette\": {{\"value\": \"Teal tenang: #0F766E, #F0FDFA, aksen #F59E0B\", \"source\": \"chosen\"}}}}, \"asked\": true}}`; `design_brief {{\"mode\": \"autopilot\"}}` when the person says skip or \"terserah\".", fields.join(", ")),
         "inputSchema": {"type": "object", "properties": {
             "set": {"type": "object", "description": "fields to set: a value, {value, source?, note?}, or null to clear (lists: features, pages, references, rules, decisions; text by name: pageContents, components (by page), flows (by flow name: its steps); platform: web|mobile|responsive; designSystem: {status: none|exists|made, frame?}; system: the spec for design.system; built: frame ids by page; review: [{stage check|ux, severity, finding, case?, page?, frame?, status open|fixed|accepted}]; stages: [check, review]). Placeholders (-, tbd, terserah, none) are refused: decide and mark it assumed instead"},
             "source": {"type": "string", "enum": ["user", "chosen", "assumed"], "description": "where the values in `set` came from (default user)"},
@@ -74,6 +74,14 @@ fn design_system(doc: &figcraft_engine::doc::Document) -> DesignSystem {
     }
 }
 
+/// The brief's layer: its id and Markdown.
+type Layer = (u64, String);
+
+fn hash(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn db_err(e: impl std::fmt::Display) -> String {
     format!("the portal couldn't do that: {e}")
 }
@@ -103,6 +111,60 @@ impl Worker {
         self.app.db.audit(Some(self.user), "design brief changed", file, what).map_err(db_err)
     }
 
+    /// The "Design brief" layer on the design system page: (page, layer id and Markdown if there).
+    fn brief_layer(&self, brief: &Brief) -> Result<Option<(u64, Option<Layer>)>, String> {
+        use figcraft_engine::design::system::is_page;
+        let h = self.headless.borrow();
+        let doc = h.session.doc().map_err(|e| e.to_string())?;
+        let Some(page) = doc.pages.iter().copied().find(|p| doc.node(*p).is_some_and(|n| is_page(&n.name))) else { return Ok(None) };
+        let known = brief.layer.as_ref().and_then(|l| l["id"].as_u64());
+        let under = doc.subtree(page);
+        let found = known
+            .filter(|id| under.iter().any(|n| n.0 == *id))
+            .or_else(|| under.iter().find(|n| doc.node(**n).is_some_and(|n| n.name == layer::LAYER && n.markdown.is_some())).map(|n| n.0))
+            .and_then(|id| Some((id, doc.node(figcraft_engine::doc::NodeId(id))?.markdown.as_ref()?.to_string())));
+        Ok(Some((page.0, found)))
+    }
+
+    /// Fields a person changed in the brief's layer since the portal last wrote it, set as theirs.
+    fn adopt_layer(&mut self, brief: &mut Brief) -> Result<Vec<String>, String> {
+        let Some((_, Some((_, markdown)))) = self.brief_layer(brief)? else { return Ok(Vec::new()) };
+        let written = brief.layer.as_ref().and_then(|l| l["hash"].as_str().map(str::to_string));
+        if written.is_none() || written.as_deref() == Some(hash(&markdown).as_str()) {
+            return Ok(Vec::new());
+        }
+        let changes = layer::changes(brief, &markdown);
+        if changes.is_empty() {
+            return Ok(Vec::new());
+        }
+        brief.set(&changes, Source::User, Via::Editor)
+    }
+
+    /// Write the brief into its layer when the layer says something else (made on the design
+    /// system page once there is one). True when the layer changed.
+    fn write_layer(&mut self, brief: &mut Brief) -> Result<bool, String> {
+        let Some((page, found)) = self.brief_layer(brief)? else { return Ok(false) };
+        let text = layer::render(brief);
+        let id = match found {
+            Some((id, md)) if md == text => id,
+            Some((id, _)) => {
+                self.exec("node.set", &json!({"ids": [id], "props": {"markdown": text}}))?;
+                id
+            }
+            None => {
+                let made = self.exec(
+                    "node.create",
+                    &json!({"type": "document", "name": layer::LAYER, "parent": page, "x": -1100, "y": 0, "width": 480, "markdown": text, "select": false}),
+                )?;
+                made["id"].as_u64().ok_or("the brief layer wasn't made")?
+            }
+        };
+        let meta = json!({"id": id, "hash": hash(&text)});
+        let changed = brief.layer.as_ref() != Some(&meta);
+        brief.layer = Some(meta);
+        Ok(changed)
+    }
+
     /// The open file's design system, read from the document.
     pub(super) fn design_system(&self) -> Result<DesignSystem, String> {
         let h = self.headless.borrow();
@@ -130,6 +192,19 @@ impl Worker {
         }
         let mut changed: Vec<String> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
+        // What the person wrote in the brief's layer in the editor comes first, as theirs.
+        let mut layer_changed = false;
+        if role.can_edit() {
+            match self.adopt_layer(&mut brief) {
+                Ok(keys) if !keys.is_empty() => {
+                    notes.push(format!("The person edited the design brief in the editor: {} (kept as theirs).", keys.join(", ")));
+                    changed.extend(keys);
+                    layer_changed = true;
+                }
+                Ok(_) => {}
+                Err(e) => notes.push(format!("The person's edit of the brief layer couldn't be read: {e}. Ask them about it.")),
+            }
+        }
         if changes.is_some() || mode.is_some() || asked || more {
             if !role.can_edit() {
                 return Err("Only the file's editors and owners change its design brief; you may read it".into());
@@ -157,9 +232,17 @@ impl Worker {
                 brief.rounds += 1;
                 changed.push("rounds".into());
             }
+        }
+        if role.can_edit() {
+            layer_changed |= self.write_layer(&mut brief)?;
+        }
+        if !changed.is_empty() || layer_changed {
             self.save_brief(&file, &mut brief, &changed.join(", "))?;
         }
         let mut out = brief.report(&self.design_system()?);
+        if let Some(l) = &brief.layer {
+            out["layer"] = l["id"].clone();
+        }
         if !changed.is_empty() {
             out["changed"] = json!(changed);
         }

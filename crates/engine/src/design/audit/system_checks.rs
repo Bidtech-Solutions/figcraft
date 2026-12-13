@@ -220,7 +220,8 @@ impl Ctx<'_> {
         let mut off = Vec::new();
         let radius_bound =
             ["cornerRadius", "topLeftRadius", "topRightRadius", "bottomRightRadius", "bottomLeftRadius"].iter().any(|k| n.bound.contains_key(*k));
-        if !self.scale.radii.is_empty() && !radius_bound {
+        // A component set's dashed box is the editor's, not the design's.
+        if !self.scale.radii.is_empty() && !radius_bound && !matches!(n.kind, NodeKind::ComponentSet { .. }) {
             let pill = n.width.min(n.height) / 2.0 - 0.5;
             let mut radii: Vec<f64> = n.corners.radii.iter().copied().filter(|r| *r > 0.01 && *r < pill && !has(&self.scale.radii, *r)).collect();
             radii.dedup_by(|a, b| (*a - *b).abs() <= 0.01);

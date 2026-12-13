@@ -10,6 +10,11 @@ use serde_json::{Map, Value, json};
 
 use crate::db::BriefRow;
 
+pub mod layer;
+
+/// Where the brief keeps, in its stored data, the layer it last wrote: `{id, hash}`.
+const LAYER_KEY: &str = "_layer";
+
 /// How the agent gathers what the brief lacks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -80,6 +85,8 @@ pub enum Via {
     Form,
     /// The agent saved it with `design_brief`.
     Agent,
+    /// The person edited the "Design brief" layer in the editor.
+    Editor,
 }
 
 impl Via {
@@ -88,6 +95,7 @@ impl Via {
             Via::Elicitation => "elicitation",
             Via::Form => "form",
             Via::Agent => "agent",
+            Via::Editor => "editor",
         }
     }
 }
@@ -360,11 +368,13 @@ pub struct Brief {
     /// Counts the times it was saved: a change made from an older version is refused, so two
     /// agents don't overwrite each other.
     pub version: i64,
+    /// The "Design brief" layer last written: `{id, hash}` of its Markdown.
+    pub layer: Option<Value>,
 }
 
 impl Default for Brief {
     fn default() -> Self {
-        Brief { mode: Mode::Guided, rounds: 0, extra: 0, fields: BTreeMap::new(), version: 0 }
+        Brief { mode: Mode::Guided, rounds: 0, extra: 0, fields: BTreeMap::new(), version: 0, layer: None }
     }
 }
 
@@ -372,13 +382,15 @@ impl Brief {
     /// The brief stored as `row` (an empty one when there is none, or it can't be read).
     pub fn from_row(row: Option<&BriefRow>) -> Brief {
         let Some(row) = row else { return Brief::default() };
-        let fields = serde_json::from_str::<BTreeMap<String, Value>>(&row.data).unwrap_or_default();
+        let mut fields = serde_json::from_str::<BTreeMap<String, Value>>(&row.data).unwrap_or_default();
+        let layer = fields.remove(LAYER_KEY);
         Brief {
             mode: Mode::parse(&row.mode).unwrap_or(Mode::Guided),
             rounds: row.rounds.max(0),
             extra: row.extra.clamp(0, MAX_EXTRA),
             fields,
             version: row.version,
+            layer,
         }
     }
 
@@ -399,7 +411,11 @@ impl Brief {
 
     /// The fields as stored.
     pub fn data(&self) -> String {
-        serde_json::to_string(&self.fields).unwrap_or_else(|_| "{}".into())
+        let mut all = self.fields.clone();
+        if let Some(l) = &self.layer {
+            all.insert(LAYER_KEY.into(), l.clone());
+        }
+        serde_json::to_string(&all).unwrap_or_else(|_| "{}".into())
     }
 
     /// Set the fields `changes` names, from `source` unless a change says its own, each marked as

@@ -127,7 +127,7 @@ Keduanya digabung: kematangan upstream dipakai, kekurangannya ditambah sesuai ke
   - **Review UX:** agen menelusuri setiap alur dan setiap kasus halaman (kosong, error, loading, teks panjang, pertama kali, izin) terhadap alur, aturan dan pantangan di brief, mengkurasi, mengkritik dan memperbaiki.
   - Perintah baru `proto.check` mencari link mati, layar tak terjangkau, layar tanpa jalan kembali, overlay tanpa tombol tutup, dan komponen interaktif tanpa keadaan.
   - Konten dan tata letak yang diasumsikan dicatat ke field detail.
-- [ ] **B7 — Brief terlihat di editor:**
+- [x] **B7 — Brief terlihat di editor:**
   - layer dokumen Markdown "Design brief" di page `00 · Design System` (field dengan sumbernya, daftar asumsi, temuan review);
   - suntingan orang di layer itu dibaca kembali dan dicatat sebagai jawaban orangnya.
 
@@ -142,7 +142,7 @@ Setiap langkah melalui fmt, clippy dan tes, lalu commit, push ke main, satu `gh 
 - [x] 3. A1–A2: restrukturisasi ekspor, builder dan penyajian di portal.
 - [x] 4. B1–B2: `design.system` dan `design.components`, allowlist, deteksi lewat page, guide.
 - [x] 5. B3, B5, B6: brief diperluas, cek isi, siklus cek/review, aturan audit baru, `proto.check`.
-- [ ] 6. B7: brief di editor dengan suntingan dua arah.
+- [x] 6. B7: brief di editor dengan suntingan dua arah.
 - [ ] 7. A3–A7: tampilan dan teks, overlay, video, change to, smart animate.
 
 Perkiraan kasar: 7–9 minggu.
