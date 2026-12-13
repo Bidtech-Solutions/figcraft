@@ -137,8 +137,18 @@ pub fn served(build: &Build) -> bool {
     build.left_out.is_empty()
 }
 
+/// When this run of the portal started building pages.
+static STARTED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+
+/// Whether `build` was made by an earlier run of the portal, whose export may have played less:
+/// it is made again the next time someone opens it.
+pub fn stale(build: &Build) -> bool {
+    STARTED.get().is_some_and(|s| build.built_at < *s)
+}
+
 /// Start the builder for `app` (it ends once the app is gone).
 pub fn spawn(app: &Arc<App>) {
+    STARTED.get_or_init(crate::secret::now);
     let feed = app.hub.feed().clone();
     match app.db.proto_link_files() {
         Ok(files) => files.iter().for_each(|f| feed.watch(f)),

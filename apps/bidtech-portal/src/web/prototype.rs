@@ -73,9 +73,10 @@ pub async fn page(
     let v = view.clone();
     let found = blocking(move || -> Result<_, String> {
         let Some((link, name)) = find(&a, &c)? else { return Ok(None) };
-        // The page built as HTML, when it plays this prototype; else the builder makes it now.
+        // The page built as HTML, when it plays this prototype; else the builder makes it now,
+        // and again when an earlier run of the portal made it (its export may have played less).
         let built = if crate::proto_html::VIEWS.contains(&v) { a.db.proto_build(&link.code, &v.key())? } else { None };
-        if built.is_none() {
+        if built.as_ref().is_none_or(crate::proto_html::stale) {
             a.hub.feed().want(&link.file);
         }
         let html = built.filter(crate::proto_html::served).map(|b| b.html);
