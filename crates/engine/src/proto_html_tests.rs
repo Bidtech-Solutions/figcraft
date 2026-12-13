@@ -550,7 +550,12 @@ fn a_vertically_scrolling_frame_scrolls_in_a_box_with_its_links() {
     // The link sits in the content, at its place in it, so it scrolls with the image.
     let link = &feed[feed.find("<a href=\"#s1\"").unwrap()..];
     assert!(link.contains("left:10.000%;top:83.333%;width:20.000%;height:10.000%"), "{link}");
-    assert!(feed.find("<a ").unwrap() > feed.find("class=\"c\"").unwrap() && feed.ends_with("</a></div></div>"), "{feed}");
+    assert!(feed.find("<a ").unwrap() > feed.find("class=\"c\"").unwrap() && feed.ends_with("</div></div></div>"), "{feed}");
+    // The fixed header is drawn on its own over the content, which is drawn without it.
+    let pin = &feed[feed.find("<div class=\"p\"").expect("the fixed header on its own")..];
+    assert!(pin.starts_with("<div class=\"p\" data-pin=\"fixed\" style=\"left:0.000%;top:0.000%;width:100.000%;height:3.333%\"><img"), "{pin}");
+    assert!(feed.find("<a href=\"#s1\"").unwrap() < feed.find("<div class=\"p\"").unwrap(), "it lies over the content: {feed}");
+    assert!(html.contains("p.dataset.pin"), "the page's script keeps it in place");
     // Transitions move the scroll container, keeping its scroll position.
     let push = class_of(feed, "t").unwrap();
     assert!(style(&html).contains(&format!("{push} .out .m{{transform:translate(-100%,0%)}}")), "{}", style(&html));
@@ -558,8 +563,41 @@ fn a_vertically_scrolling_frame_scrolls_in_a_box_with_its_links() {
     assert!(!style(&html).contains("scrollbar"), "the browser's scrollbars stay: {}", style(&html));
     assert!(screen(&html, 1).contains("<img alt=\"Frame") && screen(&html, 1).contains("\" class=\"m\">"), "{}", screen(&html, 1));
     let warnings = r["warnings"].to_string();
-    assert!(warnings.contains("fixed and sticky layers"), "{warnings}");
-    assert!(!warnings.contains("scrolling"), "{warnings}");
+    assert!(!warnings.contains("fixed and sticky") && !warnings.contains("scrolling"), "{warnings}");
+}
+
+#[test]
+fn the_fill_layout_shows_all_of_a_screen_at_the_windows_width_and_the_window_scrolls() {
+    let mut s = Session::new();
+    let a = tall_content(&mut s);
+    ex(&mut s, "node.set", json!({"ids": [a], "props": {"overflow": "vertical"}}));
+    let page = s.page().unwrap();
+    let mut cache = crate::ScreenCache::default();
+    let fill = crate::prototype_page_as(s.doc().unwrap(), page, crate::ProtoLayout::Fill, &mut crate::Inline, &mut cache).unwrap().html;
+    let feed = screen(&fill, 0);
+    assert!(fill.contains("<body class=\"fill\">"), "the window scrolls");
+    assert!(feed.contains("style=\"width:100%;aspect-ratio:100.00/300.00\""), "all of the content, as wide as the window: {feed}");
+    assert!(!feed.contains("class=\"v"), "no box of its own: {feed}");
+    assert!(feed.contains("data-pin=\"fixed\""), "{feed}");
+    let fit = crate::prototype_page(s.doc().unwrap(), page, &mut crate::Inline, &mut cache).unwrap().html;
+    assert!(screen(&fit, 0).contains("class=\"v m\""), "fit keeps its box");
+}
+
+#[test]
+fn a_sticky_layer_and_its_links_move_together() {
+    let mut s = Session::new();
+    let a = tall_content(&mut s);
+    ex(&mut s, "node.set", json!({"ids": [a], "props": {"overflow": "vertical"}}));
+    let bar = idv(&ex(&mut s, "frame.create", json!({"x": 0, "y": 50, "width": 100, "height": 20, "parent": a, "name": "Tabs"})));
+    let tab = idv(&ex(&mut s, "shape.rectangle", json!({"x": 50, "y": 0, "width": 50, "height": 20, "parent": bar, "name": "Tab"})));
+    let b = s.doc().unwrap().top_frames(s.page().unwrap())[1];
+    ex(&mut s, "proto.interaction.add", json!({"id": tab, "dest": b.0}));
+    ex(&mut s, "node.set", json!({"ids": [bar], "props": {"scrollPosition": "sticky"}}));
+    let html = html_of(&ex(&mut s, "file.exportPrototypeHtml", json!({})));
+    let feed = screen(&html, 0);
+    let pin = &feed[feed.find("data-pin=\"sticky\"").expect("the sticky bar on its own")..];
+    let link = &pin[pin.find("<a href=\"#s1\"").expect("its link inside it")..];
+    assert!(link.contains("left:50.000%;top:0.000%;width:50.000%;height:100.000%"), "placed in the bar: {link}");
 }
 
 #[test]

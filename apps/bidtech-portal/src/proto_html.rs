@@ -32,9 +32,9 @@ pub const MAX_WAIT: Duration = Duration::from_secs(10);
 /// How long making a link's first page waits for its turn to join the file.
 const JOIN_WAIT: Duration = Duration::from_secs(60);
 
-/// The views built as HTML. Fill and device views come with A3 (they show the page differently
-/// from the export today); until then they show the presenter.
-pub const VIEWS: &[View] = &[View::Fit];
+/// The views built as HTML: fill (a web page as wide as the window) and fit. The device view still
+/// shows the presenter.
+pub const VIEWS: &[View] = &[View::Fill, View::Fit];
 
 /// What the builder is waiting to build: the files with prototype links and their latest
 /// documents. Shared by the hub (which feeds it) and the builder.
@@ -200,7 +200,8 @@ fn build_link(app: &App, doc: &Document, link: &ProtoLink, view: &View, cache: &
     let page = NodeId(link.page);
     let built = prototype::prepare(doc, page, view).map(|d| {
         let mut assets = BlobAssets { blobs: app.blobs.as_ref(), code: &link.code, known: None };
-        figcraft_engine::prototype_page(&d, page, &mut assets, cache)
+        let layout = if *view == View::Fill { figcraft_engine::ProtoLayout::Fill } else { figcraft_engine::ProtoLayout::Fit };
+        figcraft_engine::prototype_page_as(&d, page, layout, &mut assets, cache)
     });
     match built {
         Some(Ok(p)) => {

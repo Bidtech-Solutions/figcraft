@@ -88,12 +88,30 @@ pub struct ProtoPage {
     pub left_out: Vec<String>,
 }
 
+/// How a prototype page sits in the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    /// The whole screen in the window; a screen taller than its frame scrolls in a box.
+    #[default]
+    Fit,
+    /// The screen as wide as the window, all of its content, and the window scrolls: a web page.
+    Fill,
+}
+
 /// Page `page` of `doc` as a prototype page whose pictures go to `assets`, drawing again only what
 /// `cache` doesn't hold (see the module's top).
 pub fn prototype_page(doc: &Document, page: NodeId, assets: &mut dyn Assets, cache: &mut ScreenCache) -> Result<ProtoPage> {
-    let (html, frames, left_out) = prototype_html(doc, page, assets, cache)?;
+    prototype_page_as(doc, page, Layout::Fit, assets, cache)
+}
+
+/// [`prototype_page`] in `layout`.
+pub fn prototype_page_as(doc: &Document, page: NodeId, layout: Layout, assets: &mut dyn Assets, cache: &mut ScreenCache) -> Result<ProtoPage> {
+    let (html, frames, left_out) = prototype_html(doc, page, layout, assets, cache)?;
     Ok(ProtoPage { html, frames, left_out })
 }
+
+/// The script that keeps fixed and sticky layers in place as their screen scrolls.
+const PIN_SCRIPT: &str = include_str!("export_html/runtime/pin.js");
 
 /// Longest image side: big desktop frames export below 2x rather than as huge files.
 const MAX_SIDE: f64 = 8192.0;
@@ -540,7 +558,13 @@ fn mode_sources(doc: &Document, node: NodeId) -> (BTreeMap<String, String>, BTre
 
 /// The HTML for every visible top-level frame of `page`, starting at its first flow (else its first
 /// frame), and what the export left out. Errors when the page has no visible frames.
-fn prototype_html(doc: &Document, page: NodeId, assets: &mut dyn Assets, cache: &mut ScreenCache) -> Result<(String, usize, Vec<String>)> {
+fn prototype_html(
+    doc: &Document,
+    page: NodeId,
+    layout: Layout,
+    assets: &mut dyn Assets,
+    cache: &mut ScreenCache,
+) -> Result<(String, usize, Vec<String>)> {
     let cmd = "file.exportPrototypeHtml";
     let mut doc = doc.in_srgb().into_owned();
     // Instances play their main component's interactions, as in the player.
@@ -578,6 +602,7 @@ fn prototype_html(doc: &Document, page: NodeId, assets: &mut dyn Assets, cache: 
         })
         .collect();
     let mut left_out = BTreeSet::new();
+    let mut any_pinned = false;
     let mut screens = Vec::with_capacity(frames.len());
     // Each transition the links play: the key that tells it apart, and its CSS rules.
     let mut motions: Vec<(String, String)> = Vec::new();
@@ -592,16 +617,38 @@ fn prototype_html(doc: &Document, page: NodeId, assets: &mut dyn Assets, cache: 
         // image and hotspots cover all of it, and the box it scrolls in has the size of `view`.
         let scroll = scroll_area(&doc, frame, device.as_ref());
         if let Some((_, (cw, ch))) = scroll {
-            let pinned = |c: &NodeId| doc.node(*c).is_some_and(|c| c.visible && c.scroll_position != ScrollPosition::Scrolls);
-            if doc.get(frame)?.children.iter().any(pinned) {
-                left_out.insert("fixed and sticky layers (they scroll with the screen)".into());
-            }
             let n = doc.get_mut(frame)?;
             (n.width, n.height) = (cw, ch);
             area = doc.world_bounds(frame).unwrap_or(area);
         }
+        // In the fill layout the window scrolls the whole content: no box of its own.
+        let scroll = scroll.filter(|_| layout == Layout::Fit);
+        // Fixed and sticky layers are drawn on their own, over a picture of the rest, and moved by
+        // the page's script as the screen scrolls.
+        let pinned: Vec<(NodeId, Rect, bool)> = doc
+            .get(frame)?
+            .children
+            .iter()
+            .filter_map(|c| doc.node(*c))
+            .filter(|c| c.visible && c.scroll_position != ScrollPosition::Scrolls)
+            .filter_map(|c| Some((c.id, doc.world_bounds(c.id)?, c.scroll_position == ScrollPosition::Sticky)))
+            .filter(|(_, r, _)| {
+                let seen = r.intersect(area);
+                seen.width() > 0.0 && seen.height() > 0.0
+            })
+            .collect();
+        // The links on each pinned layer, placed in it so they move with it.
+        let mut pin_links = vec![String::new(); pinned.len()];
         let scale = (MAX_SIDE / area.width().max(area.height())).min(2.0);
-        let src = cache.picture(&mut kept, &doc, frame, scale, assets)?;
+        let src = if pinned.is_empty() {
+            cache.picture(&mut kept, &doc, frame, scale, assets)?
+        } else {
+            let mut under = doc.clone();
+            for (c, ..) in &pinned {
+                under.get_mut(*c)?.visible = false;
+            }
+            cache.picture(&mut kept, &under, frame, scale, assets)?
+        };
         let name = attr_escape(&doc.get(frame)?.name);
         let (w, h) = (area.width(), area.height());
         let (vw, vh) = scroll.map_or((w, h), |(view, _)| view);
@@ -611,9 +658,14 @@ fn prototype_html(doc: &Document, page: NodeId, assets: &mut dyn Assets, cache: 
             g => format!(" data-g=\"{}\"", g.iter().map(usize::to_string).collect::<Vec<_>>().join(" ")),
         };
         let mut s = format!(
-            "<section id=\"s{i}\" class=\"s{}\"{in_groups} aria-label=\"{name}\" style=\"width:min({vw:.2}px,100vw,calc(100vh*{vw:.2}/{vh:.2}));aspect-ratio:{vw:.2}/{vh:.2}\">",
+            "<section id=\"s{i}\" class=\"s{}\"{in_groups} aria-label=\"{name}\" style=\"{};aspect-ratio:{vw:.2}/{vh:.2}\">",
             if i == start { " start" } else { "" },
+            match layout {
+                Layout::Fit => format!("width:min({vw:.2}px,100vw,calc(100vh*{vw:.2}/{vh:.2}))"),
+                Layout::Fill => "width:100%".into(),
+            },
         );
+        any_pinned |= !pinned.is_empty();
         if scroll.is_some() {
             // The content scales with the screen; links sit in it, so they scroll with the image.
             // The box keeps the browser's scrollbars and takes keyboard focus, so arrow keys and
@@ -677,14 +729,33 @@ fn prototype_html(doc: &Document, page: NodeId, assets: &mut dyn Assets, cache: 
                 }
             }
             let pct = |v: f64, of: f64| v / of * 100.0;
+            let holder = pinned.iter().position(|(c, ..)| node == *c || doc.ancestors(node).contains(c));
+            let (into, base) = match holder {
+                Some(k) => (&mut pin_links[k], pinned[k].1),
+                None => (&mut s, area),
+            };
             let _ = write!(
-                s,
+                into,
                 "<a{attrs} aria-label=\"{}\" style=\"left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%\"></a>",
                 attr_escape(&doc.get(node)?.name),
+                pct(r.x0 - base.x0, base.width()),
+                pct(r.y0 - base.y0, base.height()),
+                pct(r.width(), base.width()),
+                pct(r.height(), base.height())
+            );
+        }
+        for ((c, r, sticky), links) in pinned.iter().zip(pin_links) {
+            let src = cache.picture(&mut kept, &doc, *c, scale, assets)?;
+            let pct = |v: f64, of: f64| v / of * 100.0;
+            let _ = write!(
+                s,
+                "<div class=\"p\" data-pin=\"{}\" style=\"left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%\"><img alt=\"\" src=\"{}\">{links}</div>",
+                if *sticky { "sticky" } else { "fixed" },
                 pct(r.x0 - area.x0, w),
                 pct(r.y0 - area.y0, h),
                 pct(r.width(), w),
-                pct(r.height(), h)
+                pct(r.height(), h),
+                attr_escape(&src)
             );
         }
         if scroll.is_some() {
@@ -719,10 +790,13 @@ fn prototype_html(doc: &Document, page: NodeId, assets: &mut dyn Assets, cache: 
          .s a.late{{left:50%;bottom:12px;transform:translateX(-50%);max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;\
          padding:8px 12px;border-radius:6px;background:#fff;color:#000;box-shadow:0 1px 4px #0006;font:13px system-ui,sans-serif}}\
          .s.out{{display:block!important;position:absolute;pointer-events:none;clip-path:var(--clip,none)}}.s.in{{overflow:hidden;z-index:1}}\
-         .s.in a,.s.out a{{visibility:hidden;pointer-events:none}}{motion_css}\
-         </style></head><body>{body}<script>{var_script}{NAV_SCRIPT}</script></body></html>",
+         .s.in a,.s.out a{{visibility:hidden;pointer-events:none}}.p{{position:absolute;z-index:1}}\
+         body.fill{{display:block;overflow-x:hidden;overflow-y:auto}}body.fill .s{{overflow:hidden}}{motion_css}\
+         </style></head><body{}>{body}<script>{var_script}{NAV_SCRIPT}{}</script></body></html>",
         attr_escape(&doc.name),
-        background.to_css_hex()
+        background.to_css_hex(),
+        if layout == Layout::Fill { " class=\"fill\"" } else { "" },
+        if any_pinned { PIN_SCRIPT } else { "" },
     );
     Ok((html, frames.len(), left_out.into_iter().collect()))
 }
@@ -1124,7 +1198,7 @@ pub(super) fn export_prototype_html(s: &mut Session, p: &Value) -> Result<Value>
         Some(_) => return Err(bad("file.exportPrototypeHtml", "`page` is not a page")),
         None => s.page()?,
     };
-    let (html, frames, left_out) = prototype_html(doc, page, &mut Inline, &mut ScreenCache::default())?;
+    let (html, frames, left_out) = prototype_html(doc, page, Layout::Fit, &mut Inline, &mut ScreenCache::default())?;
     let warnings: Vec<String> = left_out.iter().map(|w| format!("left out: {w}")).collect();
     match string(p, "path") {
         Some(path) => {

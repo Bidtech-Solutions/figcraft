@@ -232,6 +232,11 @@ async fn a_prototype_link_is_built_as_html_while_people_design_and_falls_back_to
     // Nobody signs in: the page is HTML once built, its pictures from the portal for good.
     let built = page_when(&w, &proto, "the HTML page", |h| h.contains("<section id=\"s0\"")).await;
     assert!(!built.contains("<base href=\"/app/\">"), "not the editor");
+    // The bare link, the fill view, is a web page as wide as the window; a device shows the player.
+    let bare = proto.trim_end_matches("?view=fit").to_string();
+    page_when(&w, &bare, "the fill page", |h| h.contains("<body class=\"fill\">")).await;
+    let device = text(w.get(&format!("{bare}?view=device"), None).await).await;
+    assert!(device.contains("<base href=\"/app/\">"), "the device view is still the player");
     let src = built.split("src=\"").nth(1).and_then(|s| s.split('"').next()).unwrap().to_string();
     assert!(src.starts_with(&format!("/p/{code}/a/")), "{src}");
     let r = w.get(&src, None).await;
