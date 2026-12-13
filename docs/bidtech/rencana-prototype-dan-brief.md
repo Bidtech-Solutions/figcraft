@@ -84,6 +84,7 @@ Link `/e14e0abb/masterkos-dashboard-kos-melati/mastersewa`, Chrome 1400×900:
   - layer dicocokkan dengan `match_layers`;
   - sprite dianimasikan bergaya FLIP (posisi, ukuran, putaran, transparansi, crossfade isi), layer tanpa pasangan memudar;
   - berlaku untuk layar ke layar dan varian ke varian.
+  - Bagian 1 selesai 2026-12-13 (layar ke layar): `export_html/smart.rs` dan `runtime/smart.js`. Pasangan layer paling dangkal yang berbeda (posisi, ukuran, putaran, opasitas, fill, stroke, sudut) menjadi sprite: gambar layer di layar asal dan tujuan, digerakkan dari kotak ke kotak dengan easing tautan sambil di-crossfade; sisa layar memudar dari gambar layar tanpa sprite itu. Back memutar animasi terbalik. Layer di layer fixed/sticky, komponen interaktif dan video ikut memudar bersama layarnya. Lebih dari 48 sprite: dissolve, dilaporkan. Putaran dan warna didekati dengan crossfade gambar kotak pembatas.
 
 Target: layar pertama HTML < 2 detik, scroll ≥ 55 FPS, scroll cadangan wasm ≥ 50 FPS. Tampilan HTML dibandingkan dengan presenter wasm (tangkapan layar Playwright) memakai file uji dengan satu contoh tiap fitur.
 

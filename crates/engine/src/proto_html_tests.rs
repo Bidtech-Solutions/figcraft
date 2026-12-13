@@ -1061,7 +1061,7 @@ fn navigate_transitions_play_as_css_and_back_plays_them_reversed() {
     }
     assert!(!css.contains(&format!("{slide_back} .out{{z-index")), "the slide in draws the screen shown on top");
 
-    // Smart animate dissolves, the same both ways, and says so.
+    // Smart animate with no layers that change dissolves, the same both ways.
     let fade = class_of(screen(&html, 2), "t").unwrap();
     assert_eq!(class_of(screen(&html, 2), "r"), Some(fade.clone()), "a dissolve back is the same class");
     assert!(
@@ -1069,7 +1069,7 @@ fn navigate_transitions_play_as_css_and_back_plays_them_reversed() {
         "{css}"
     );
     assert!(css.contains(&format!("{fade}.from .in .m{{transform:translate(0%,0%);opacity:0}}")), "{css}");
-    assert!(r["warnings"].to_string().contains("smart animate (plays as dissolve)"), "{}", r["warnings"]);
+    assert!(!r["warnings"].to_string().contains("smart animate"), "{}", r["warnings"]);
 
     // Instant links carry no transition; no transition is reported as left out.
     assert_eq!((class_of(screen(&html, 3), "t"), class_of(screen(&html, 3), "r")), (None, None));
@@ -1979,4 +1979,40 @@ fn an_instance_that_changes_variant_shows_each_variant_with_its_own_links() {
     for at in ["left:", "top:"] {
         assert_eq!(number_after(&boxes[0].3, at), number_after(&boxes[1].3, at), "both at the row's place");
     }
+}
+
+#[test]
+fn smart_animate_moves_the_layers_that_change_between_screens_as_sprites() {
+    let mut s = Session::new();
+    let a = idv(&ex(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 200, "height": 100, "name": "A"})));
+    let b = idv(&ex(&mut s, "frame.create", json!({"x": 300, "y": 0, "width": 200, "height": 100, "name": "B"})));
+    let rect = |s: &mut Session, parent, x, w, name: &str| {
+        idv(&ex(s, "shape.rectangle", json!({"x": x, "y": 10, "width": w, "height": 20, "parent": parent, "props": {"name": name}})))
+    };
+    // The card moves and grows; the title stays; the badge is only on B.
+    let go = rect(&mut s, a, 10, 40, "Card");
+    rect(&mut s, b, 100, 80, "Card");
+    rect(&mut s, a, 150, 30, "Title");
+    rect(&mut s, b, 150, 30, "Title");
+    rect(&mut s, b, 10, 10, "Badge");
+    ex(&mut s, "proto.interaction.add", json!({"id": go, "action": {"type": "navigate", "dest": b}, "transition": {"type": "smartAnimate"}}));
+    let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
+    assert!(!r["warnings"].to_string().contains("smart animate"), "it plays: {}", r["warnings"]);
+    let html = html_of(&r);
+    let t = class_of(screen(&html, 0), "t").expect("the link's transition");
+    let sa = &html[html.find("const SA=").expect("the sprites") + 9..];
+    let sa: Value = serde_json::Deserializer::from_str(sa).into_iter().next().unwrap().unwrap();
+    let edge = &sa[format!("s0>s1>{}", &t[1..])];
+    let sprites = edge["s"].as_array().unwrap_or_else(|| panic!("an entry for the link: {sa}"));
+    assert_eq!(sprites.len(), 1, "only the card changes: {sprites:?}");
+    let (from, to) = (&sprites[0][1], &sprites[0][3]);
+    let n = |v: &Value| v.as_f64().unwrap();
+    assert!(n(&to[0]) > n(&from[0]), "it moves right: {from} → {to}");
+    assert!(n(&to[2]) > n(&from[2]), "and grows: {from} → {to}");
+    assert!(edge["ms"].as_f64().is_some_and(|ms| ms > 0.0), "with the link's timing: {edge}");
+    // The screens' pictures without the card are pictures of their own.
+    for k in ["a", "b"] {
+        assert!(edge[k].as_str().is_some_and(|src| !screen(&html, 0).contains(src) && !screen(&html, 1).contains(src)), "{edge}");
+    }
+    assert!(html.contains("SM = {"), "the page carries the script");
 }

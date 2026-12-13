@@ -26,6 +26,7 @@ use figcraft_geom::Rect;
 use super::*;
 use crate::dev::codegen::html::attr_escape;
 
+mod smart;
 mod states;
 mod video;
 
@@ -152,6 +153,8 @@ pub fn prototype_page_as(doc: &Document, page: NodeId, layout: Layout, assets: &
 
 /// The script that keeps fixed and sticky layers in place as their screen scrolls.
 const PIN_SCRIPT: &str = include_str!("export_html/runtime/pin.js");
+/// The script that plays smart animate's sprites.
+const SMART_SCRIPT: &str = include_str!("export_html/runtime/smart.js");
 /// The script that shows interactive components' variants.
 const STATE_SCRIPT: &str = include_str!("export_html/runtime/state.js");
 /// The script that sizes the selectable text over each screen.
@@ -195,26 +198,26 @@ impl Pics<'_> {
         self.cache.picture(self.kept, doc, (id, scale, tag), self.assets)
     }
 
-    /// `frame`'s picture without its `pinned` layers (drawn on their own), the fills that play as
-    /// videos (`hide`: layer and fill) and the `blank` layers (drawn on their own, keeping their
-    /// room in the layout).
-    fn under(&mut self, doc: &Document, frame: NodeId, pinned: &[Pinned], hide: &[(NodeId, usize)], blank: &[NodeId], scale: f64) -> Result<String> {
-        if pinned.is_empty() && hide.is_empty() && blank.is_empty() {
-            return self.of(doc, frame, scale);
+    /// `frame`'s picture as `shot` says: without its pinned layers (drawn on their own) and the
+    /// fills that play as videos, its blank layers and `more` keeping their room in the layout but
+    /// drawn on their own; look `tag` (see [`PicKey`]).
+    fn shot(&mut self, doc: &Document, frame: NodeId, shot: &smart::Shot, more: &[NodeId], tag: u64) -> Result<String> {
+        if shot.pinned.is_empty() && shot.hide.is_empty() && shot.blank.is_empty() && more.is_empty() {
+            return self.tagged(doc, frame, shot.scale, tag);
         }
         let mut under = doc.clone();
-        for id in blank {
+        for id in shot.blank.iter().chain(more) {
             under.get_mut(*id)?.opacity = 0.0;
         }
-        for (c, ..) in pinned {
+        for c in &shot.pinned {
             under.get_mut(*c)?.visible = false;
         }
-        for (id, k) in hide {
+        for (id, k) in &shot.hide {
             if let Some(p) = under.get_mut(*id)?.fills.get_mut(*k) {
                 p.visible = false;
             }
         }
-        self.of(&under, frame, scale)
+        self.tagged(&under, frame, shot.scale, tag)
     }
 }
 
@@ -499,6 +502,8 @@ struct Media {
     states: HashMap<(NodeId, NodeId), String>,
     /// The layer whose interactions links are being made for.
     from: Option<NodeId>,
+    /// The smart animate links between screens.
+    smart: Vec<smart::Edge>,
 }
 
 /// Whether actions set variables or branch (only the page's script can run them).
@@ -851,6 +856,8 @@ fn prototype_html(
     let mut programs = Programs { groups: &groups, list: Vec::new(), vars: BTreeSet::new(), colls: BTreeSet::new(), media };
     let mut any_video = false;
     let mut any_states = false;
+    // How each screen was drawn, for the smart animate sprites.
+    let mut shots: Vec<smart::Shot> = Vec::with_capacity(frames.len());
     let mut holder_count = 0;
     let mut kept: HashMap<PicKey, (Document, String)> = HashMap::new();
     cache.drawn = 0;
@@ -883,7 +890,9 @@ fn prototype_html(
         programs.media.states.extend(states::tokens(&holders));
         let regions: Vec<NodeId> = holders.iter().map(|h| h.region).collect();
         let mut pics = Pics { cache: &mut *cache, kept: &mut kept, assets: &mut *assets };
-        let src = pics.under(&doc, frame, &pinned, &playing, &regions, scale)?;
+        let shot = smart::Shot { area, scale, pinned: pinned.iter().map(|(c, ..)| *c).collect(), hide: playing, blank: regions.clone() };
+        let src = pics.shot(&doc, frame, &shot, &[], 0)?;
+        shots.push(shot);
         let name = attr_escape(&doc.get(frame)?.name);
         let (w, h) = (area.width(), area.height());
         let (vw, vh) = scroll.map_or((w, h), |(view, _)| view);
@@ -990,6 +999,10 @@ fn prototype_html(
         s.push_str("</section>");
         screens.push((i, s));
     }
+    // Smart animate: the layers that change, as sprites.
+    let mut pics = Pics { cache: &mut *cache, kept: &mut kept, assets: &mut *assets };
+    let screens_drawn = smart::Screens { frames: &frames, shots: &shots, videos: programs.media.videos.keys().copied().collect() };
+    let smart_js = smart::smart_script(&mut pics, &doc, &screens_drawn, &programs.media.smart, &mut motions, &mut left_out)?;
     // Screens no longer on the page are let go.
     cache.screens = kept;
     // The start screen goes last: it shows until a screen before it is the URL's target.
@@ -1000,7 +1013,7 @@ fn prototype_html(
         _ => body,
     };
     let motion_css: String = motions.into_iter().map(|(_, css)| css).collect();
-    let script = page_script(&doc, &programs, [any_video, any_pinned, any_text, any_states]);
+    let script = page_script(&doc, &programs, [any_video, any_pinned, any_text, any_states], smart_js.as_deref());
     let html = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><style>\
          html,body{{margin:0;height:100%}}body{{display:flex;align-items:center;justify-content:center;overflow:hidden;background:{}}}\
@@ -1014,7 +1027,7 @@ fn prototype_html(
          body.fill{{display:block;overflow-x:hidden;overflow-y:auto}}body.fill .s{{overflow:hidden}}\
          .dv{{position:relative;flex:none}}.dv>svg{{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}}.dv>svg.gl{{z-index:2}}\
          .scr{{position:absolute;overflow:hidden;display:flex;align-items:center;justify-content:center}}{motion_css}\
-         .ovl{{position:fixed;inset:0;z-index:5}}.ovl>div{{position:absolute;overflow:hidden}}.ovl .bd{{position:absolute;inset:0}}.ovl .s{{display:block!important;position:absolute;margin:0}}.s video{{position:absolute;display:block;pointer-events:none}}.ci{{position:absolute}}</style></head><body{}>{body}<script>{script}</script></body></html>",
+         .ovl{{position:fixed;inset:0;z-index:5}}.ovl>div{{position:absolute;overflow:hidden}}.ovl .bd{{position:absolute;inset:0}}.ovl .s{{display:block!important;position:absolute;margin:0}}.s video{{position:absolute;display:block;pointer-events:none}}.ci{{position:absolute}}.sm{{position:fixed;inset:0;z-index:4;pointer-events:none}}.sm img{{position:absolute;display:block}}</style></head><body{}>{body}<script>{script}</script></body></html>",
         attr_escape(&doc.name),
         background.to_css_hex(),
         if layout == Layout::Fill { " class=\"fill\"" } else { "" },
@@ -1023,15 +1036,24 @@ fn prototype_html(
 }
 
 /// The page's script: the programs and overlays it plays, the navigation, and the modules for
-/// what the page holds (`[videos, pinned layers, text, interactive components]`).
-fn page_script(doc: &Document, programs: &Programs, [videos, pinned, text, states]: [bool; 4]) -> String {
+/// what the page holds (`[videos, pinned layers, text, interactive components]`, and its smart
+/// animate sprites).
+fn page_script(doc: &Document, programs: &Programs, [videos, pinned, text, states]: [bool; 4], smart: Option<&str>) -> String {
     let mut script = programs.script(doc);
+    script.push_str(smart.unwrap_or_default());
     let overlays = !programs.media.overlays.is_empty();
     if overlays {
         let _ = write!(script, "const OV={};", Value::Array(programs.media.overlays.clone()));
     }
     script.push_str(NAV_SCRIPT);
-    for (on, module) in [(overlays, OVERLAY_SCRIPT), (videos, VIDEO_SCRIPT), (pinned, PIN_SCRIPT), (text, TEXT_SCRIPT), (states, STATE_SCRIPT)] {
+    for (on, module) in [
+        (overlays, OVERLAY_SCRIPT),
+        (videos, VIDEO_SCRIPT),
+        (pinned, PIN_SCRIPT),
+        (text, TEXT_SCRIPT),
+        (states, STATE_SCRIPT),
+        (smart.is_some(), SMART_SCRIPT),
+    ] {
         if on {
             script.push_str(module);
         }
@@ -1470,11 +1492,20 @@ fn action_link(
             let section = doc.node(*dest).is_some_and(|n| matches!(n.kind, NodeKind::Section { .. })).then_some(*dest);
             match crate::proto_run::navigate_target(doc, *dest, &HashMap::new()).and_then(|f| index.get(&f)) {
                 Some(j) => {
-                    let tr = if it.transition == Transition::SmartAnimate {
-                        left_out.insert("smart animate (plays as dissolve)".into());
-                        Transition::Dissolve
-                    } else {
-                        it.transition
+                    let from = media.from.and_then(|f| doc.top_level_frame(f)).and_then(|f| index.get(&f)).copied();
+                    let tr = match (it.transition, from) {
+                        (Transition::SmartAnimate, Some(from)) => {
+                            let edge = smart::Edge { from, to: *j, ms: it.duration_ms, easing: it.easing };
+                            if !media.smart.contains(&edge) {
+                                media.smart.push(edge);
+                            }
+                            Transition::SmartAnimate
+                        }
+                        (Transition::SmartAnimate, None) => {
+                            left_out.insert("smart animate (plays as dissolve)".into());
+                            Transition::Dissolve
+                        }
+                        (tr, _) => tr,
                     };
                     Some(Link::Screen(*j, (tr, it.duration_ms, it.easing), section))
                 }
