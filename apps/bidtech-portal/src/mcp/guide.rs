@@ -231,7 +231,7 @@ Switch whenever they show it: "udah, kamu tentukan sisanya" mid-way means autopi
 In the person's language, lowest tier first:
 - **core**: purpose ("Aplikasi ini untuk apa, masalah apa yang diselesaikan?"), audience ("Siapa yang memakainya?"), platform ("Web, HP, atau keduanya (responsif)?"), key features ("Fitur apa yang paling penting?"), pages ("Halaman apa saja yang perlu?").
 - **identity**: app name, logo ("Sudah ada logo?"), palette, fonts, style, references ("Ada aplikasi atau situs yang ingin ditiru gayanya?").
-- **detail**: what each page shows (`pageContents`), the components each page uses (`components`), the main flows step by step (`flows`), rules and don'ts (`rules`), comfort of use: accessibility, density, language (`usability`), layout, an existing design system, and the spec for `design.system` (`system`). Draft these yourself and show them.
+- **detail**: what each page shows (`pageContents`), the components each page uses (`components`), the main flows step by step (`flows`), rules and don'ts (`rules`), comfort of use: accessibility, density, reading level (`usability`), the person's language (`language`: the brief's layer is written in it), layout, an existing design system, and the spec for `design.system` (`system`). Draft these yourself and show them.
 
 A placeholder (`-`, `tbd`, `terserah`, `none`) is not an answer and is refused: when the person leaves it to you, decide and save it as `assumed`. "none" is an answer only for logo, references and rules. Pass back the `version` of the last answer when you change the brief: if another agent changed it since, the change is refused with the brief as it is now.
 
@@ -284,7 +284,7 @@ Take the spec from the brief and save it in the brief's `system` field, so anoth
 - **palette** → `primary` (the main colour), `accent` (the one bold accent), `secondary` if there is one, `neutral` (cool for blues and greens, warm for reds, browns and yellows), and `success`, `warning`, `danger`, `info` only when the person named them.
 - **fonts** → `headingFont`, `bodyFont` (and `monoFont` for code or numbers). Check them with `run_command text.fonts`.
 - **style** → `radius` (sharp: formal, dense; soft: neutral; round: friendly; pill: playful), `elevation` (flat: minimal; subtle: most apps; raised: cards that float), `spacing` (4: dense data; 8: airy), `scale` (compact for data-heavy screens, large for older users or reading).
-- **platform** → `platform` (responsive is `both`); **usability** → `contrast` (`aaa` when they need high contrast), `scale`; **appName** → `product`; **purpose** → `description`; **audience** → `audience`; the person's language → `language`.
+- **platform** → `platform` (responsive is `both`); **usability** → `contrast` (`aaa` when they need high contrast), `scale`; **appName** → `product`; **purpose** → `description`; **audience** → `audience`; **language** → `language`.
 
 `design_brief {"set": {"system": {...}}, "source": "assumed"}` (or `chosen` when the person picked it), then the same spec in `design.system`.
 
@@ -360,7 +360,7 @@ Not: `{"finding": "looks fine"}` or `{"finding": "improve UX"}`.
 
 ## 7. Working with the people in the file
 Once the page "00 · Design System" exists, the portal writes the brief there as a document layer named **"Design brief"** (its id is `layer` in each answer), beside "Design guidelines", and rewrites it as the brief changes:
-- Each field is a line: `- **palette**: Teal tenang: #0F766E _(chosen)_`. The badge says where it came from: said (the person said it), chosen (they picked your option), assumed (you decided). Lists, page contents, flows, components, the assumptions, your decisions and the check and review findings follow as their own sections.
+- It is written in the brief's language (its `language` field, saved from `ask_user`'s `lang` when it has none, else the system spec's): save `language` early. Each field is a line: `- **palette**: Teal tenang: #0F766E _(chosen)_`; in Indonesian the key stays and a label goes beside it: `- **palette** (Warna): Teal tenang _(dipilih)_`. The badge says where it came from: said (the person said it), chosen (they picked your option), assumed (you decided). Lists, page contents, flows, components, the assumptions, your decisions and the check and review findings follow as their own sections.
 - People change a line in the editor: the text after the field's name. On your next `design_brief` call the portal reads the layer, keeps what they changed as their answer (source `user`, via `editor`) and says which fields in `notes`. Read them and redo what they affect.
 - Not editable there: `pageContents`, `components`, `flows`, `built`, `review` and the lifecycle fields. Those change only through `design_brief`; ask the person in the chat and save it.
 - Say to the person, once, that they can read and correct the brief there.
@@ -377,7 +377,8 @@ Each example is the calls in order: `tool` and its `args`, and what the answer t
   {"tool": "design_brief", "args": {}, "expect": {"mode": "guided", "next.step": "ask"}},
   {"tool": "design_brief", "args": {"version": "$version", "asked": true, "source": "user", "set": {
     "purpose": "Kelola kos: kamar, penyewa, tagihan bulanan", "audience": "Pemilik kos kecil, 1-3 rumah, terbiasa WhatsApp",
-    "platform": "mobile", "features": ["Tagihan otomatis", "Status kamar", "Pengingat jatuh tempo"], "pages": ["Beranda", "Tagihan"]}},
+    "platform": "mobile", "features": ["Tagihan otomatis", "Status kamar", "Pengingat jatuh tempo"], "pages": ["Beranda", "Tagihan"],
+    "language": "id"}},
     "expect": {"readiness.missing.core": [], "next.step": "ask"}},
   {"tool": "design_brief", "args": {"version": "$version", "asked": true, "source": "chosen", "set": {
     "appName": {"value": "KosKu", "source": "user"}, "logo": "none", "palette": "Teal tenang: #0F766E, aksen #F59E0B",

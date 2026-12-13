@@ -8,11 +8,11 @@ Design brief adalah catatan tentang desain di sebuah file: untuk apa aplikasinya
 
 Setiap isian mencatat asalnya:
 
-| Tanda | Artinya |
-|---|---|
-| _(said)_ | Anda yang mengatakannya. |
-| _(chosen)_ | Anda memilih salah satu opsi yang ditawarkan agen. |
-| _(assumed)_ | Agen yang memutuskan, karena Anda menyerahkannya atau belum menjawab. Periksa bagian ini. |
+| Tanda (brief berbahasa Indonesia) | Tanda (brief berbahasa Inggris) | Artinya |
+|---|---|---|
+| _(dikatakan)_ | _(said)_ | Anda yang mengatakannya. |
+| _(dipilih)_ | _(chosen)_ | Anda memilih salah satu opsi yang ditawarkan agen. |
+| _(diasumsikan)_ | _(assumed)_ | Agen yang memutuskan, karena Anda menyerahkannya atau belum menjawab. Periksa bagian ini. |
 
 Agen bekerja melalui tahap berikut:
 
@@ -51,37 +51,39 @@ Bagian-bagiannya:
 - **Core**: purpose, audience, platform, features, pages.
 - **Identity**: appName, logo, palette, fonts, style, references.
 - **Detail**:
-  - baris yang bisa diedit: layouts, rules, usability;
+  - baris yang bisa diedit: layouts, rules, usability, language;
   - subbagian yang hanya untuk dibaca: pageContents, components, flows.
-- **Assumed by the agent**: semua isian yang diputuskan agen.
-- **Decisions**: keputusan kecil yang diambil agen saat membangun.
-- **Check and review**: setiap temuan, dalam bentuk `[tingkat · tahap · status] Halaman: temuan`.
+- **Diputuskan agen**: semua isian yang diputuskan agen.
+- **Keputusan**: keputusan kecil yang diambil agen saat membangun.
+- **Check dan review**: setiap temuan, dalam bentuk `[tingkat · tahap · status] Halaman: temuan`.
+
+Layer ditulis dalam bahasa brief: isian `language`. Isian ini otomatis terisi dari bahasa pertanyaan agen, atau Anda bisa memintanya ("tulis brief dalam bahasa Inggris"). Dalam bahasa Indonesia, judul bagiannya Inti, Identitas, Detail, Diputuskan agen, Keputusan, serta Check dan review. Nama isian tetap bahasa Inggris karena dibaca oleh portal, dengan label Indonesia di sampingnya, misalnya `- **palette** (Warna): …`. Dalam bahasa Inggris, judulnya Core, Identity, Detail, Assumed by the agent, Decisions, serta Check and review, tanpa label.
 
 ### Mengoreksi brief
 
-Ubah teks **sesudah titik dua** pada sebuah baris. Nama isian dan tanda bintangnya biarkan apa adanya. Daftar dipisah dengan titik koma (`;`). Saat agen membaca brief berikutnya, perubahan Anda diambil sebagai jawaban Anda: tandanya menjadi _(said)_, dan agen diberi tahu isian mana yang Anda ubah.
+Ubah teks **sesudah titik dua** pada sebuah baris. Nama isian dan tanda bintangnya biarkan apa adanya. Labelnya dalam kurung boleh diubah atau dihapus, karena portal mengabaikannya. Daftar dipisah dengan titik koma (`;`). Saat agen membaca brief berikutnya, perubahan Anda diambil sebagai jawaban Anda: tandanya menjadi _(dikatakan)_, dan agen diberi tahu isian mana yang Anda ubah.
 
 Contoh. Sebelum:
 
 ```
-- **palette**: Teal tenang: #0F766E, aksen #F59E0B _(assumed)_
-- **pages**: Beranda; Tagihan
-- **usability**: 
+- **palette** (Warna): Teal tenang: #0F766E, aksen #F59E0B _(diasumsikan)_
+- **pages** (Halaman): Beranda; Tagihan
+- **usability** (Kenyamanan): 
 ```
 
 Sesudah Anda edit:
 
 ```
-- **palette**: Biru laut #1D4ED8, aksen oranye #F97316
-- **pages**: Beranda; Tagihan; Penyewa
-- **usability**: Huruf besar, kontras tinggi, untuk pemilik kos usia 50-an
+- **palette** (Warna): Biru laut #1D4ED8, aksen oranye #F97316
+- **pages** (Halaman): Beranda; Tagihan; Penyewa
+- **usability** (Kenyamanan): Huruf besar, kontras tinggi, untuk pemilik kos usia 50-an
 ```
 
 Pada giliran berikutnya, agen mendapat tiga perubahan itu. Agen lalu memperbarui design system (warna baru) dan membangun halaman Penyewa.
 
 Hal yang perlu diingat:
 
-- Tanda _(said)_, _(chosen)_, _(assumed)_ boleh dihapus atau dibiarkan; portal mengabaikannya.
+- Tanda asal, seperti _(diasumsikan)_ atau _(assumed)_, boleh dihapus atau dibiarkan; portal mengabaikannya.
 - Baris yang Anda kosongkan tidak menghapus isinya. Untuk menghapus, minta agen di chat.
 - Kalau ada dua agen menyimpan brief bersamaan, perubahan dari versi lama ditolak. Agen yang ditolak membaca ulang lalu menyimpan lagi, jadi tidak ada yang tertimpa diam-diam.
 

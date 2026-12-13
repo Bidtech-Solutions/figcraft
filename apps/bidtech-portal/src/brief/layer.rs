@@ -1,22 +1,64 @@
 //! The brief as people see it in the editor: a Markdown document layer named "Design brief" on
 //! the page `00 · Design System`, beside the design guidelines. The portal rewrites it when the
 //! brief changes; a line a person edits there (`- **key**: value`) is read back as their answer
-//! the next time an agent reads the brief.
+//! the next time an agent reads the brief. It is written in the brief's language: in Indonesian a
+//! field's name, which the parser needs, keeps its English key with a label beside it
+//! (`- **palette** (Warna): value`).
 
 use serde_json::{Map, Value};
 
 use super::{Brief, FIELDS, Kind, Tier};
+use crate::i18n::Lang;
 
 /// The layer's name.
 pub const LAYER: &str = "Design brief";
 
-/// Where a source shows after a value.
-fn badge(source: &str) -> &'static str {
+/// The word that shows a source after a value, in English (the key of its translation).
+fn badge_word(source: &str) -> Option<&'static str> {
     match source {
-        "user" => " _(said)_",
-        "chosen" => " _(chosen)_",
-        "assumed" => " _(assumed)_",
-        _ => "",
+        "user" => Some("said"),
+        "chosen" => Some("chosen"),
+        "assumed" => Some("assumed"),
+        _ => None,
+    }
+}
+
+/// Where a source shows after a value.
+fn badge(source: &str, l: Lang) -> String {
+    badge_word(source).map(|w| format!(" _({})_", l.t(w))).unwrap_or_default()
+}
+
+/// A field's name for people, in English (the key of its translation).
+fn label(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "purpose" => "Purpose",
+        "audience" => "Audience",
+        "platform" => "Platform",
+        "features" => "Key features",
+        "pages" => "Pages",
+        "appName" => "App name",
+        "logo" => "Logo",
+        "palette" => "Colours",
+        "fonts" => "Fonts",
+        "style" => "Style",
+        "references" => "References",
+        "pageContents" => "Page contents",
+        "layouts" => "Layout",
+        "components" => "Components",
+        "flows" => "Flows",
+        "rules" => "Rules and don'ts",
+        "usability" => "Comfort of use",
+        "language" => "Language",
+        _ => return None,
+    })
+}
+
+/// A field's name as the layer shows it: the key, and beside it its label when the layer isn't in
+/// English.
+fn name(key: &str, l: Lang) -> String {
+    match label(key) {
+        Some(lb) if l != Lang::En => format!("**{key}** ({})", l.t(lb)),
+        _ => format!("**{key}**"),
     }
 }
 
@@ -36,23 +78,28 @@ fn editable(kind: Kind, tier: Tier) -> bool {
 
 /// The layer's Markdown for `brief`.
 pub fn render(brief: &Brief) -> String {
+    let l = brief.lang();
     let mut out = String::from("# Design brief\n\n");
     out.push_str(&format!(
-        "What this design is for and looks like, as the person said it, chose it, or left it to the agent. Edit the text after a colon and the next agent takes it as yours. Mode: {} · version {}.\n",
+        "{} {}: {} · {} {}.\n",
+        l.t("What this design is for and looks like, as the person said it, chose it, or left it to the agent. Edit the text after a colon and the next agent takes it as yours."),
+        l.t("Mode"),
         brief.mode.id(),
+        l.t("version"),
         brief.version
     ));
     for (tier, title) in [(Tier::Core, "Core"), (Tier::Identity, "Identity"), (Tier::Detail, "Detail")] {
-        out.push_str(&format!("\n## {title}\n\n"));
+        out.push_str(&format!("\n## {}\n\n", l.t(title)));
         for f in FIELDS.iter().filter(|f| f.tier == tier && editable(f.kind, f.tier)) {
+            let shown = name(f.key, l);
             match brief.fields.get(f.key) {
-                Some(v) => out.push_str(&format!("- **{}**: {}{}\n", f.key, line_value(&v["value"]), badge(v["source"].as_str().unwrap_or("")))),
-                None => out.push_str(&format!("- **{}**: \n", f.key)),
+                Some(v) => out.push_str(&format!("- {shown}: {}{}\n", line_value(&v["value"]), badge(v["source"].as_str().unwrap_or(""), l))),
+                None => out.push_str(&format!("- {shown}: \n")),
             }
         }
         for f in FIELDS.iter().filter(|f| f.tier == tier && f.kind == Kind::Map) {
             let Some(map) = brief.fields.get(f.key).and_then(|v| v["value"].as_object()) else { continue };
-            out.push_str(&format!("\n### {}\n\n", f.key));
+            out.push_str(&format!("\n### {}\n\n", name(f.key, l)));
             for (name, text) in map {
                 out.push_str(&format!("- {name}: {}\n", line_value(text)));
             }
@@ -60,17 +107,17 @@ pub fn render(brief: &Brief) -> String {
     }
     let assumed = brief.assumed();
     if !assumed.is_empty() {
-        out.push_str(&format!("\n## Assumed by the agent\n\n{}\n", assumed.join(", ")));
+        out.push_str(&format!("\n## {}\n\n{}\n", l.t("Assumed by the agent"), assumed.join(", ")));
     }
     if let Some(items) = brief.fields.get("decisions").and_then(|v| v["value"].as_array()) {
-        out.push_str("\n## Decisions\n\n");
+        out.push_str(&format!("\n## {}\n\n", l.t("Decisions")));
         for d in items.iter().filter_map(Value::as_str) {
             out.push_str(&format!("- {d}\n"));
         }
     }
     let findings = brief.findings();
     if !findings.is_empty() {
-        out.push_str("\n## Check and review\n\n");
+        out.push_str(&format!("\n## {}\n\n", l.t("Check and review")));
         for f in &findings {
             let place = f["page"].as_str().map(|p| format!("{p}: ")).unwrap_or_default();
             out.push_str(&format!(
@@ -85,17 +132,34 @@ pub fn render(brief: &Brief) -> String {
     out
 }
 
+/// A line's field key and value: `- **key**: value`, or `- **key** (label): value` with the label
+/// in any language, which is ignored.
+fn field_line(line: &str) -> Option<(&str, &str)> {
+    let (key, after) = line.trim().strip_prefix("- **")?.split_once("**")?;
+    let after = after.trim_start();
+    let after = match after.strip_prefix('(') {
+        Some(labelled) => labelled.split_once(')')?.1.trim_start(),
+        None => after,
+    };
+    Some((key.trim(), after.strip_prefix(':')?))
+}
+
 /// The editable lines of `markdown` whose value differs from `brief`'s: by key, the new value as
-/// text (a list's items split on ";"). An emptied line is left alone.
+/// text (a list's items split on ";"). An emptied line is left alone; a source badge, in either
+/// language, isn't part of the value.
 pub fn changes(brief: &Brief, markdown: &str) -> Map<String, Value> {
     let mut out = Map::new();
+    let badges: Vec<String> = ["user", "chosen", "assumed"]
+        .iter()
+        .filter_map(|s| badge_word(s))
+        .flat_map(|w| [Lang::En, Lang::Id].map(|l| format!("_({})_", l.t(w))))
+        .collect();
     for line in markdown.lines() {
-        let Some(rest) = line.trim().strip_prefix("- **") else { continue };
-        let Some((key, value)) = rest.split_once("**:") else { continue };
-        let Some(f) = FIELDS.iter().find(|f| f.key == key.trim() && editable(f.kind, f.tier)) else { continue };
+        let Some((key, value)) = field_line(line) else { continue };
+        let Some(f) = FIELDS.iter().find(|f| f.key == key && editable(f.kind, f.tier)) else { continue };
         let mut value = value.trim();
-        for b in ["_(said)_", "_(chosen)_", "_(assumed)_"] {
-            value = value.strip_suffix(b).unwrap_or(value).trim();
+        for b in &badges {
+            value = value.strip_suffix(b.as_str()).unwrap_or(value).trim();
         }
         if value.is_empty() {
             continue;
@@ -141,5 +205,24 @@ mod tests {
         assert_eq!(got.len(), 2);
         let filled = md.replace("- **audience**: ", "- **audience**: Pemilik kos");
         assert_eq!(changes(&b, &filled).get("audience"), Some(&json!("Pemilik kos")));
+    }
+
+    #[test]
+    fn an_indonesian_brief_reads_in_indonesian_and_its_labels_and_badges_are_not_part_of_a_value() {
+        let mut b = Brief::default();
+        let set = json!({"purpose": "Kelola kos", "palette": {"value": "Teal", "source": "assumed"}});
+        b.set(set.as_object().unwrap(), Source::User, Via::Agent).unwrap();
+        let english = render(&b);
+        b.set(json!({"language": "id"}).as_object().unwrap(), Source::User, Via::Agent).unwrap();
+        let md = render(&b);
+        assert_ne!(md.lines().nth(2), english.lines().nth(2), "the text around the fields is translated");
+        let line = format!("- **palette** ({}): Teal _({})_", Lang::Id.t("Colours"), Lang::Id.t("assumed"));
+        assert!(md.contains(&line), "{md}");
+        assert!(changes(&b, &md).is_empty(), "rendered as it is: nothing to adopt");
+        let edited = md.replace(&line, &format!("- **palette** ({}): Biru laut", Lang::Id.t("Colours")));
+        assert_eq!(changes(&b, &edited).get("palette"), Some(&json!("Biru laut")));
+        // A line without its label, or with the English one and badge, reads the same.
+        assert_eq!(changes(&b, "- **palette**: Biru laut").get("palette"), Some(&json!("Biru laut")));
+        assert!(changes(&b, "- **palette** (Colours): Teal _(assumed)_").is_empty());
     }
 }

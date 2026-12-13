@@ -439,6 +439,33 @@ fn indonesian(en: &str) -> Option<&'static str> {
         "Add \"more\" if you'd like more questions after these, or reply \"skip\" to let the designer decide." => {
             "Tambahkan \"lagi\" bila ingin pertanyaan lain setelah ini, atau balas \"lewati\" agar desainer yang memutuskan."
         }
+        // The "Design brief" layer in the editor
+        "What this design is for and looks like, as the person said it, chose it, or left it to the agent. Edit the text after a colon and the next agent takes it as yours." => {
+            "Untuk apa desain ini dan seperti apa tampilannya, seperti yang dikatakan atau dipilih orangnya, atau diserahkan ke agen. Ubah teks sesudah titik dua, dan agen berikutnya mengambilnya sebagai jawaban Anda."
+        }
+        "version" => "versi",
+        "Core" => "Inti",
+        "Identity" => "Identitas",
+        "Assumed by the agent" => "Diputuskan agen",
+        "Decisions" => "Keputusan",
+        "Check and review" => "Check dan review",
+        "said" => "dikatakan",
+        "chosen" => "dipilih",
+        "assumed" => "diasumsikan",
+        "Purpose" => "Tujuan",
+        "Audience" => "Pengguna",
+        "Key features" => "Fitur utama",
+        "Pages" => "Halaman",
+        "App name" => "Nama aplikasi",
+        "Colours" => "Warna",
+        "References" => "Referensi",
+        "Page contents" => "Isi halaman",
+        "Layout" => "Tata letak",
+        "Components" => "Komponen",
+        "Flows" => "Alur",
+        "Rules and don'ts" => "Aturan dan larangan",
+        "Comfort of use" => "Kenyamanan",
+        "Language" => "Bahasa",
         _ => return None,
     })
 }

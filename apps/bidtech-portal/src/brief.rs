@@ -253,6 +253,12 @@ pub const FIELDS: &[Field] = &[
         intent: "comfort of use: accessibility needs, density, language and reading level, devices and conditions people use it in",
     },
     Field {
+        key: "language",
+        tier: Tier::Detail,
+        kind: Kind::Text,
+        intent: "the person's language, for the design's copy and for the brief people read: id, en, …",
+    },
+    Field {
         key: "designSystem",
         tier: Tier::Detail,
         kind: Kind::DesignSystem,
@@ -531,6 +537,17 @@ impl Brief {
 
     fn stage_done(&self, stage: &str) -> bool {
         self.fields.get("stages").and_then(|s| s["value"].as_array()).is_some_and(|s| s.iter().any(|x| x == stage))
+    }
+
+    /// The language the brief is written in for people: its `language` field, else the design
+    /// system spec's, else English.
+    pub fn lang(&self) -> crate::i18n::Lang {
+        let said = self.fields.get("language").and_then(|v| v["value"].as_str());
+        let spec = self.fields.get("system").and_then(|v| v["value"]["language"].as_str());
+        match said.or(spec).map(|l| l.trim().to_lowercase()) {
+            Some(l) if l == "id" || l == "in" || l.starts_with("id-") || l.starts_with("id_") || l.contains("indonesia") => crate::i18n::Lang::Id,
+            _ => crate::i18n::Lang::En,
+        }
     }
 
     /// The fields that were assumed rather than said or chosen.
