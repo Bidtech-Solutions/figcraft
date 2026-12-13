@@ -70,10 +70,11 @@ Link `/e14e0abb/masterkos-dashboard-kos-melati/mastersewa`, Chrome 1400×900:
   - transisi terbalik saat ditutup;
   - Back menutup overlay teratas; navigate membersihkan semua overlay.
   - Selesai 2026-12-13: `runtime/overlay.js`. Overlay dibuka, ditukar dan ditutup lewat `go()` yang sama dengan navigasi (`ov:k`, `close`), jadi bekerja dari klik, mouse enter/leave, drag, after delay dan program variabel. Hanya while hovering/pressing yang tetap dilaporkan. Posisi mengikuti `overlay_rect`/`anchored_overlay_rect` presenter, termasuk Manual dan relatif ke pemicu (di dalam/luar). Latar dan overlay dipotong ke layar dasar (layar perangkat di tampilan device). Transisi sama dengan presenter dan dibalik saat ditutup; after delay di overlay dihitung sejak overlay dibuka.
-- [ ] **A5 — Video:**
+- [x] **A5 — Video:**
   - elemen `<video>` dengan autoplay, loop dan muted sesuai desain;
   - aksi play/pause/mute/skip;
   - pemicu "after video ends" dan "video time".
+  - Selesai 2026-12-13: `export_html/video.rs` dan `runtime/video.js`. Layer yang fill teratasnya video (persegi atau frame, tanpa putaran atau cermin) digambar tanpa fill itu, dan di atasnya diletakkan elemen `<video>` (object-fit cover/contain mengikuti mode skala, sudut membulat, opasitas). Autoplay, loop dan muted mengikuti desain; jam video diulang saat layar tiba atau overlay dibuka, dan video berhenti saat overlay ditutup. Aksi play/pause/mute/skip lewat `go()` (`vid:<id>:<op>:<detik>`); pemicu after video ends dan video time dari event `ended`/`timeupdate` (juga saat video berulang). Video butuh file terpisah: ekspor `{folder}` dan halaman portal menyimpannya, file tunggal mandiri melaporkannya sebagai yang ditinggalkan. Portal melayani Range (206) untuk aset agar video bisa diputar dan dilompati.
 - [ ] **A6 — Change to:**
   - varian yang bisa dicapai dirender per keadaan, termasuk reflow auto layout lewat `normalize`;
   - hotspot dan teks per keadaan;

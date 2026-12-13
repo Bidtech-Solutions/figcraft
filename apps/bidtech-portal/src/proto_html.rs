@@ -265,6 +265,7 @@ impl Assets for BlobAssets<'_> {
             "image/png" => "png",
             "image/jpeg" => "jpg",
             "video/mp4" => "mp4",
+            "video/webm" => "webm",
             _ => "bin",
         };
         let hash: String = Sha256::digest(&bytes).iter().take(16).map(|b| format!("{b:02x}")).collect();
@@ -291,7 +292,7 @@ pub fn asset_path(code: &str, name: &str) -> String {
 /// Whether `name` is an asset's name as [`BlobAssets`] makes them.
 pub fn asset_name(name: &str) -> bool {
     let Some((hash, ext)) = name.split_once('.') else { return false };
-    hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) && matches!(ext, "png" | "jpg" | "mp4")
+    hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) && matches!(ext, "png" | "jpg" | "mp4" | "webm")
 }
 
 /// Forget link `code`'s pictures that none of its pages use any more.

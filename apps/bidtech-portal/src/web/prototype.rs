@@ -172,7 +172,12 @@ pub async fn file(State(app): State<Shared>, lang: Lang, Path(code): Path<String
 
 /// `GET /p/{code}/a/{name}`: a picture of the link's HTML page. Named by its content, so it never
 /// changes: browsers keep it.
-pub async fn asset(State(app): State<Shared>, lang: Lang, Path((code, name)): Path<(String, String)>) -> Result<Response, Problem> {
+pub async fn asset(
+    State(app): State<Shared>,
+    lang: Lang,
+    Path((code, name)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, Problem> {
     if !crate::proto_html::asset_name(&name) {
         return Err(gone(lang));
     }
@@ -190,12 +195,61 @@ pub async fn asset(State(app): State<Shared>, lang: Lang, Path((code, name)): Pa
     let kind = match name.rsplit('.').next() {
         Some("jpg") => "image/jpeg",
         Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
         _ => "image/png",
     };
-    let mut r = bytes.into_response();
+    // Videos are read in parts as they play and seek.
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|v| byte_range(v, bytes.len()));
+    let total = bytes.len();
+    let mut r = match range {
+        Some((from, to)) => {
+            let mut r = (StatusCode::PARTIAL_CONTENT, bytes[from..=to].to_vec()).into_response();
+            if let Ok(v) = HeaderValue::from_str(&format!("bytes {from}-{to}/{total}")) {
+                r.headers_mut().insert(header::CONTENT_RANGE, v);
+            }
+            r
+        }
+        None => bytes.into_response(),
+    };
     let h = r.headers_mut();
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
     Ok(r)
+}
+
+/// The bytes `from..=to` a `Range: bytes=…` header asks for in a file of `len` bytes (one range,
+/// `a-b`, `a-` or `-n`); None for anything else, which gets the whole file.
+fn byte_range(v: &str, len: usize) -> Option<(usize, usize)> {
+    let spec = v.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') || len == 0 {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let (a, b) = (a.trim(), b.trim());
+    let (from, to) = if a.is_empty() {
+        let n: usize = b.parse().ok()?;
+        (len.saturating_sub(n), len - 1)
+    } else {
+        let from: usize = a.parse().ok()?;
+        let to = if b.is_empty() { len - 1 } else { b.parse::<usize>().ok()?.min(len - 1) };
+        (from, to)
+    };
+    (from <= to && from < len).then_some((from, to))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_range_asks_for_the_bytes_it_names_inside_the_file() {
+        use super::byte_range;
+        assert_eq!(byte_range("bytes=0-", 10), Some((0, 9)));
+        assert_eq!(byte_range("bytes=2-4", 10), Some((2, 4)));
+        assert_eq!(byte_range("bytes=-3", 10), Some((7, 9)));
+        assert_eq!(byte_range("bytes=5-99", 10), Some((5, 9)), "up to the end");
+        for whole in ["bytes=12-", "bytes=4-2", "bytes=0-1,4-5", "items=0-1", "bytes=x-"] {
+            assert_eq!(byte_range(whole, 10), None, "{whole}");
+        }
+    }
 }

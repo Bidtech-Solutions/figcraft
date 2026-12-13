@@ -1848,3 +1848,50 @@ fn overlays_open_over_the_screen_where_they_say_and_close_as_the_player_closes_t
     assert_eq!(r["went"]["hash"], "#s2", "{r}");
     assert_eq!(r["went"]["overlays"], json!([]), "going to a screen closes the overlays");
 }
+
+/// Files a page keeps beside it, named in order.
+#[derive(Default)]
+struct Kept(Vec<String>);
+
+impl crate::Assets for Kept {
+    fn put(&mut self, _: Vec<u8>, mime: &str) -> crate::Result<String> {
+        self.0.push(mime.to_string());
+        Ok(format!("f{}", self.0.len() - 1))
+    }
+}
+
+#[test]
+fn a_video_fill_plays_in_the_page_with_its_options_actions_and_triggers() {
+    use figcraft_color::{ImageScaleMode, Paint};
+    let mut s = Session::new();
+    let a = idv(&ex(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 300, "height": 400, "name": "A"})));
+    ex(&mut s, "frame.create", json!({"x": 400, "y": 0, "width": 300, "height": 400, "name": "B"}));
+    let video = idv(&ex(&mut s, "shape.rectangle", json!({"x": 30, "y": 40, "width": 60, "height": 80, "parent": a, "name": "Clip"})));
+    let play = idv(&ex(&mut s, "shape.rectangle", json!({"x": 30, "y": 200, "width": 40, "height": 20, "parent": a, "name": "Play"})));
+    let bytes = figcraft_format::video::test_clip(&[30, 220, 120]).unwrap();
+    let doc = s.doc_mut().unwrap();
+    let (hash, ..) = figcraft_format::add_image(doc, bytes).unwrap();
+    doc.get_mut(video).unwrap().fills = vec![Paint::image(hash, ImageScaleMode::Fill)];
+    ex(&mut s, "proto.videoPlayback", json!({"id": video, "autoplay": false, "loop": false}));
+    let b = s.doc().unwrap().top_frames(s.page().unwrap())[1];
+    ex(&mut s, "proto.interaction.add", json!({"id": play, "action": {"type": "video", "dest": video, "op": "skipForward", "secs": 2}}));
+    ex(&mut s, "proto.interaction.add", json!({"id": video, "trigger": {"type": "afterVideoEnds"}, "action": {"type": "navigate", "dest": b.0}}));
+    let page = s.page().unwrap();
+
+    let mut kept = Kept::default();
+    let p = crate::prototype_page_as(s.doc().unwrap(), page, crate::ProtoLayout::Fit, &mut kept, &mut crate::ScreenCache::default()).unwrap();
+    assert!(p.left_out.is_empty(), "{:?}", p.left_out);
+    assert!(kept.0.contains(&"video/mp4".to_string()), "the video is kept beside the page: {:?}", kept.0);
+    let a_html = screen(&p.html, 0);
+    let tag = &a_html[a_html.find("<video ").expect("a video element")..];
+    assert!(tag.contains("id=\"v0\"") && tag.contains("data-auto=\"0\"") && !tag.contains(" loop"), "its options: {tag}");
+    assert!(tag.contains("left:10%;top:10%;width:20%;height:20%;object-fit:cover"), "over its layer: {tag}");
+    assert!(a_html.find("<video ").unwrap() < a_html.find("<a ").unwrap(), "under the links");
+    assert!(a_html.contains("data-go=\"vid:v0:skipForward:2\""), "the action: {a_html}");
+    assert!(a_html.contains("<a hidden data-vid=\"v0\" data-at=\"end\" href=\"#s1\""), "the trigger: {a_html}");
+    assert!(p.html.contains("VID = {"), "the page's script plays it");
+
+    // One self-contained file keeps the picture and says so.
+    let one = crate::prototype_page(s.doc().unwrap(), page, &mut crate::Inline, &mut crate::ScreenCache::default()).unwrap();
+    assert!(!one.html.contains("<video") && one.left_out.iter().any(|w| w.contains("self-contained")), "{:?}", one.left_out);
+}

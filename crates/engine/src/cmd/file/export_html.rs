@@ -26,10 +26,17 @@ use figcraft_geom::Rect;
 use super::*;
 use crate::dev::codegen::html::attr_escape;
 
+mod video;
+
 /// Where an exported prototype's pictures go.
 pub trait Assets {
     /// Keep `bytes`, a file of type `mime`, and give the address the page loads it from.
     fn put(&mut self, bytes: Vec<u8>, mime: &str) -> Result<String>;
+
+    /// Whether the page loads files of its own (else it is one file, and videos stay pictures).
+    fn files(&self) -> bool {
+        true
+    }
 }
 
 /// The prototype as one self-contained file: each picture in the page as a data URL.
@@ -38,6 +45,31 @@ pub struct Inline;
 impl Assets for Inline {
     fn put(&mut self, bytes: Vec<u8>, mime: &str) -> Result<String> {
         Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    }
+
+    fn files(&self) -> bool {
+        false
+    }
+}
+
+/// The prototype as a folder: each file the page loads written beside it, numbered.
+struct Folder {
+    folder: String,
+    count: usize,
+}
+
+impl Assets for Folder {
+    fn put(&mut self, bytes: Vec<u8>, mime: &str) -> Result<String> {
+        let ext = match mime {
+            "image/jpeg" => "jpg",
+            "video/mp4" => "mp4",
+            "video/webm" => "webm",
+            _ => "png",
+        };
+        let name = format!("f{}.{ext}", self.count);
+        write(&format!("{}/{name}", self.folder), &bytes)?;
+        self.count += 1;
+        Ok(name)
     }
 }
 
@@ -152,14 +184,20 @@ impl Pics<'_> {
         self.cache.picture(self.kept, doc, id, scale, self.assets)
     }
 
-    /// `frame`'s picture without its `pinned` layers (drawn on their own).
-    fn under(&mut self, doc: &Document, frame: NodeId, pinned: &[Pinned], scale: f64) -> Result<String> {
-        if pinned.is_empty() {
+    /// `frame`'s picture without its `pinned` layers (drawn on their own) and the fills that
+    /// play as videos (`hide`: layer and fill).
+    fn under(&mut self, doc: &Document, frame: NodeId, pinned: &[Pinned], hide: &[(NodeId, usize)], scale: f64) -> Result<String> {
+        if pinned.is_empty() && hide.is_empty() {
             return self.of(doc, frame, scale);
         }
         let mut under = doc.clone();
         for (c, ..) in pinned {
             under.get_mut(*c)?.visible = false;
+        }
+        for (id, k) in hide {
+            if let Some(p) = under.get_mut(*id)?.fills.get_mut(*k) {
+                p.visible = false;
+            }
         }
         self.of(&under, frame, scale)
     }
@@ -316,8 +354,11 @@ const VAR_SCRIPT: &str = include_str!("export_html/runtime/vars.js");
 const BOUND: &str = "text, fills and other properties bound to variables (screens show their exported values)";
 const COLOURS: &str = "colour variables and colours in expressions (they give no value in the page)";
 const SHOWN_OVERLAYS: &str = "overlays opened or closed while hovering or pressing";
+const SHOWN_VIDEOS: &str = "video actions while hovering or pressing";
 /// Overlays: opened, swapped and closed by the page's script (`OV`, see the file).
 const OVERLAY_SCRIPT: &str = include_str!("export_html/runtime/overlay.js");
+/// Videos: started, stopped and acted on by the page's script (see the file).
+const VIDEO_SCRIPT: &str = include_str!("export_html/runtime/video.js");
 const HOVER_LINKS: &str = "back and open link while hovering (it shows a frame)";
 const HOVER_MOTION: &str = "transitions while hovering (its frame shows at once)";
 const POINTER_TABS: &str = "new tabs from mouse enter or leave (where browsers block them as pop-ups, the link opens in the prototype's tab)";
@@ -408,6 +449,8 @@ enum Link {
     },
     /// Open or swap overlay `OV[k]` of the page's script (see `runtime/overlay.js`).
     Overlay(usize),
+    /// What the page's script's `go` does with this target (a video action: `vid:…`).
+    Go(String),
     /// Close the top overlay.
     Close,
 }
@@ -428,8 +471,15 @@ struct Programs<'a> {
     list: Vec<Value>,
     vars: BTreeSet<String>,
     colls: BTreeSet<String>,
-    /// The overlays the page opens or swaps in (`OV`).
+    media: Media,
+}
+
+/// What links reach besides screens: the overlays the page opens or swaps in (`OV`) and the
+/// layers that play a video, with their element's id.
+#[derive(Default)]
+struct Media {
     overlays: Vec<Value>,
+    videos: HashMap<NodeId, String>,
 }
 
 /// Whether actions set variables or branch (only the page's script can run them).
@@ -515,13 +565,16 @@ impl Programs<'_> {
                 Action::OpenOverlay { .. } | Action::SwapOverlay { .. } | Action::CloseOverlay if on.is_some_and(On::shows) => {
                     left_out.insert(SHOWN_OVERLAYS.into());
                 }
+                Action::Video { .. } if on.is_some_and(On::shows) => {
+                    left_out.insert(SHOWN_VIDEOS.into());
+                }
                 // While hovering and while pressing show their frame at once.
                 Action::Navigate { .. } if on.is_some_and(On::shows) => {
                     if it.transition != Transition::Instant {
                         left_out.insert(on.map_or(HOVER_MOTION, |o| o.shown_left_out().1).into());
                     }
                     if let Some(link) =
-                        action_link(doc, &Interaction { transition: Transition::Instant, ..it.clone() }, a, index, &mut self.overlays, left_out)
+                        action_link(doc, &Interaction { transition: Transition::Instant, ..it.clone() }, a, index, &mut self.media, left_out)
                     {
                         out.push(self.link_op(&link, motions));
                     }
@@ -532,7 +585,7 @@ impl Programs<'_> {
                     {
                         left_out.insert(tabs.into());
                     }
-                    if let Some(link) = action_link(doc, it, a, index, &mut self.overlays, left_out) {
+                    if let Some(link) = action_link(doc, it, a, index, &mut self.media, left_out) {
                         out.push(self.link_op(&link, motions));
                     }
                 }
@@ -565,6 +618,7 @@ impl Programs<'_> {
                 op
             }
             Link::Overlay(k) => json!({"go": format!("ov:{k}")}),
+            Link::Go(t) => json!({"go": t}),
             Link::Close => json!({"go": "close"}),
             Link::Run(_) | Link::Press { .. } => Value::Null,
         }
@@ -770,7 +824,9 @@ fn prototype_html(
     let mut screens = Vec::with_capacity(frames.len());
     // Each transition the links play: the key that tells it apart, and its CSS rules.
     let mut motions: Vec<(String, String)> = Vec::new();
-    let mut programs = Programs { groups: &groups, list: Vec::new(), vars: BTreeSet::new(), colls: BTreeSet::new(), overlays: Vec::new() };
+    let media = Media { overlays: Vec::new(), videos: video::video_ids(&doc, &frames) };
+    let mut programs = Programs { groups: &groups, list: Vec::new(), vars: BTreeSet::new(), colls: BTreeSet::new(), media };
+    let mut any_video = false;
     let mut kept: HashMap<(NodeId, u64), (Document, String)> = HashMap::new();
     cache.drawn = 0;
     for (i, &(frame, mut area)) in frames.iter().enumerate() {
@@ -793,12 +849,17 @@ fn prototype_html(
         // The links on each pinned layer, placed in it so they move with it.
         let mut pin_links = vec![String::new(); pinned.len()];
         let scale = (MAX_SIDE / area.width().max(area.height())).min(2.0);
+        // Video fills play in elements over the picture, which is drawn without them.
+        let (video_tags, playing) = video::screen_videos(&doc, frame, &pinned, area, &programs.media.videos, &mut *assets, &mut left_out)?;
+        any_video |= !playing.is_empty();
         let mut pics = Pics { cache: &mut *cache, kept: &mut kept, assets: &mut *assets };
-        let src = pics.under(&doc, frame, &pinned, scale)?;
+        let src = pics.under(&doc, frame, &pinned, &playing, scale)?;
         let name = attr_escape(&doc.get(frame)?.name);
         let (w, h) = (area.width(), area.height());
         let (vw, vh) = scroll.map_or((w, h), |(view, _)| view);
-        let img = format!("<img alt=\"{name}\" src=\"{}\"", attr_escape(&src));
+        // The start screen's picture comes first, before those of the screens it leads to.
+        let first = if i == start { " fetchpriority=\"high\"" } else { "" };
+        let img = format!("<img alt=\"{name}\" src=\"{}\"{first}", attr_escape(&src));
         let in_groups = match screen_groups[i].as_slice() {
             [] => String::new(),
             g => format!(" data-g=\"{}\"", g.iter().map(usize::to_string).collect::<Vec<_>>().join(" ")),
@@ -836,7 +897,8 @@ fn prototype_html(
         } else {
             let _ = write!(s, "{img} class=\"m\">");
         }
-        // The screen's text goes here, over the picture and under the links.
+        s.push_str(&video_tags);
+        // The screen's text goes here, over the picture and its videos and under the links.
         let words_at = s.len();
         for (node, r) in crate::proto_run::hotspots(&doc, frame) {
             // Layers past the image (a frame that doesn't clip its content) have nothing drawn
@@ -887,6 +949,8 @@ fn prototype_html(
             };
             let _ = write!(s, "<a hidden data-after=\"{ms}\" {}>{text}</a>", link_attrs(&link, &groups, &mut motions));
         }
+        // Video triggers: hidden links the script follows when their video gets there.
+        s.push_str(&video::trigger_links(&doc, frame, &index, &mut programs, &mut motions, &mut left_out));
         s.push_str("</section>");
         screens.push((i, s));
     }
@@ -900,10 +964,7 @@ fn prototype_html(
         _ => body,
     };
     let motion_css: String = motions.into_iter().map(|(_, css)| css).collect();
-    let mut var_script = programs.script(&doc);
-    if !programs.overlays.is_empty() {
-        let _ = write!(var_script, "const OV={};", Value::Array(programs.overlays.clone()));
-    }
+    let script = page_script(&doc, &programs, [any_video, any_pinned, any_text]);
     let html = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><style>\
          html,body{{margin:0;height:100%}}body{{display:flex;align-items:center;justify-content:center;overflow:hidden;background:{}}}\
@@ -917,15 +978,29 @@ fn prototype_html(
          body.fill{{display:block;overflow-x:hidden;overflow-y:auto}}body.fill .s{{overflow:hidden}}\
          .dv{{position:relative;flex:none}}.dv>svg{{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}}.dv>svg.gl{{z-index:2}}\
          .scr{{position:absolute;overflow:hidden;display:flex;align-items:center;justify-content:center}}{motion_css}\
-         .ovl{{position:fixed;inset:0;z-index:5}}.ovl>div{{position:absolute;overflow:hidden}}.ovl .bd{{position:absolute;inset:0}}.ovl .s{{display:block!important;position:absolute;margin:0}}         </style></head><body{}>{body}<script>{var_script}{NAV_SCRIPT}{}{}{}</script></body></html>",
+         .ovl{{position:fixed;inset:0;z-index:5}}.ovl>div{{position:absolute;overflow:hidden}}.ovl .bd{{position:absolute;inset:0}}.ovl .s{{display:block!important;position:absolute;margin:0}}.s video{{position:absolute;display:block;pointer-events:none}}</style></head><body{}>{body}<script>{script}</script></body></html>",
         attr_escape(&doc.name),
         background.to_css_hex(),
         if layout == Layout::Fill { " class=\"fill\"" } else { "" },
-        if programs.overlays.is_empty() { "" } else { OVERLAY_SCRIPT },
-        if any_pinned { PIN_SCRIPT } else { "" },
-        if any_text { TEXT_SCRIPT } else { "" },
     );
     Ok((html, frames.len(), left_out.into_iter().collect()))
+}
+
+/// The page's script: the programs and overlays it plays, the navigation, and the modules for
+/// what the page holds (`[videos, pinned layers, text]`).
+fn page_script(doc: &Document, programs: &Programs, [videos, pinned, text]: [bool; 3]) -> String {
+    let mut script = programs.script(doc);
+    let overlays = !programs.media.overlays.is_empty();
+    if overlays {
+        let _ = write!(script, "const OV={};", Value::Array(programs.media.overlays.clone()));
+    }
+    script.push_str(NAV_SCRIPT);
+    for (on, module) in [(overlays, OVERLAY_SCRIPT), (videos, VIDEO_SCRIPT), (pinned, PIN_SCRIPT), (text, TEXT_SCRIPT)] {
+        if on {
+            script.push_str(module);
+        }
+    }
+    script
 }
 
 /// The attributes of a hotspot's link element for its `links` (one per trigger), its drag way
@@ -944,6 +1019,7 @@ fn hotspot_attrs(links: &[(On, Link)], drag_way: Option<Direction>, groups: &Has
             (_, Link::Press { .. }) => Ok(()),
             (_, Link::Overlay(k)) => write!(attrs, " data-{name}=\"ov:{k}\""),
             (_, Link::Close) => write!(attrs, " data-{name}=\"close\""),
+            (_, Link::Go(t)) => write!(attrs, " data-{name}=\"{}\"", attr_escape(t)),
             (_, Link::Url { url, new_tab }) => {
                 write!(attrs, " data-{name}=\"{}\"{}", attr_escape(url), if *new_tab { format!(" data-{name}-blank") } else { String::new() })
             }
@@ -996,6 +1072,7 @@ fn link_attrs(link: &Link, groups: &HashMap<NodeId, usize>, motions: &mut Vec<(S
         Link::Run(k) => format!("href=\"#\" role=\"button\" data-run=\"{k}\""),
         Link::Overlay(k) => format!("href=\"#\" role=\"button\" data-go=\"ov:{k}\""),
         Link::Close => "href=\"#\" role=\"button\" data-go=\"close\"".into(),
+        Link::Go(t) => format!("href=\"#\" role=\"button\" data-go=\"{}\"", attr_escape(t)),
         Link::Press { down, up, click } => {
             let mut a = String::from("href=\"#\" role=\"button\"");
             for (name, k) in [("down-run", down), ("up-run", up), ("run", click)] {
@@ -1147,6 +1224,10 @@ fn links_of(
         if matches!(it.trigger, Trigger::AfterDelay { .. }) {
             continue;
         }
+        // A video's triggers are `video::video_links`'.
+        if matches!(it.trigger, Trigger::AfterVideoEnds | Trigger::VideoTime { .. }) && programs.media.videos.contains_key(&node) {
+            continue;
+        }
         let Some(on) = On::of(&it.trigger) else {
             left_out.insert(format!("\u{201c}{}\u{201d} interactions", trigger_kind(&it.trigger)));
             continue;
@@ -1196,18 +1277,22 @@ fn links_of(
                     left_out.insert(SHOWN_OVERLAYS.into());
                     None
                 }
+                Action::Video { .. } if on.shows() => {
+                    left_out.insert(SHOWN_VIDEOS.into());
+                    None
+                }
                 // While hovering and while pressing show their frame at once.
                 Action::Navigate { .. } if on.shows() => {
                     if it.transition != Transition::Instant {
                         left_out.insert(on.shown_left_out().1.into());
                     }
-                    action_link(doc, &Interaction { transition: Transition::Instant, ..it.clone() }, a, index, &mut programs.overlays, left_out)
+                    action_link(doc, &Interaction { transition: Transition::Instant, ..it.clone() }, a, index, &mut programs.media, left_out)
                 }
                 Action::OpenUrl { url, new_tab: true } if is_web_link(url) && pointer_tabs(on).is_some() => {
                     left_out.extend(pointer_tabs(on).map(String::from));
-                    action_link(doc, it, a, index, &mut programs.overlays, left_out)
+                    action_link(doc, it, a, index, &mut programs.media, left_out)
                 }
-                _ => action_link(doc, it, a, index, &mut programs.overlays, left_out),
+                _ => action_link(doc, it, a, index, &mut programs.media, left_out),
             };
             let Some(found) = found else { continue };
             if links.iter().any(|(o, _)| *o == on) {
@@ -1254,7 +1339,7 @@ fn delayed_links(
             }
             let mut link = None;
             for a in &it.actions {
-                match (&link, action_link(doc, it, a, index, &mut programs.overlays, left_out)) {
+                match (&link, action_link(doc, it, a, index, &mut programs.media, left_out)) {
                     (None, found) => link = found,
                     (Some(_), Some(_)) => {
                         left_out.insert("a delay's links after its first".into());
@@ -1275,7 +1360,7 @@ fn action_link(
     it: &Interaction,
     a: &Action,
     index: &HashMap<NodeId, usize>,
-    overlays: &mut Vec<Value>,
+    media: &mut Media,
     left_out: &mut BTreeSet<String>,
 ) -> Option<Link> {
     let screen_of = |dest: NodeId, left_out: &mut BTreeSet<String>| {
@@ -1301,12 +1386,22 @@ fn action_link(
                 "b": background.map(|c| c.to_css_hex()),
                 "t": overlay_motion(it),
             });
-            Some(Link::Overlay(overlay_index(overlays, spec)))
+            Some(Link::Overlay(overlay_index(&mut media.overlays, spec)))
         }
         Action::SwapOverlay { dest } => {
             let j = screen_of(*dest, left_out)?;
-            Some(Link::Overlay(overlay_index(overlays, json!({"s": j, "sw": 1, "t": overlay_motion(it)}))))
+            Some(Link::Overlay(overlay_index(&mut media.overlays, json!({"s": j, "sw": 1, "t": overlay_motion(it)}))))
         }
+        Action::Video { dest, op, secs } => match media.videos.get(dest) {
+            Some(el) => {
+                let op = serde_json::to_value(op).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+                Some(Link::Go(format!("vid:{el}:{op}:{}", num(if secs.is_finite() { *secs } else { 0.0 }))))
+            }
+            None => {
+                left_out.insert("video playback on layers without a video".into());
+                None
+            }
+        },
         Action::CloseOverlay => Some(Link::Close),
         Action::Navigate { dest, .. } => {
             let section = doc.node(*dest).is_some_and(|n| matches!(n.kind, NodeKind::Section { .. })).then_some(*dest);
@@ -1527,6 +1622,18 @@ pub(super) fn export_prototype_html(s: &mut Session, p: &Value) -> Result<Value>
         Some("device") => Layout::Device,
         Some(_) => return Err(bad("file.exportPrototypeHtml", "`layout` is fit, fill or device")),
     };
+    // A folder: the page as index.html with its pictures and videos beside it.
+    if let Some(folder) = string(p, "folder") {
+        let folder = folder.trim_end_matches(['/', '\\']).to_string();
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::file_access::create_dir_all(&folder)?;
+        let mut files = Folder { folder: folder.clone(), count: 0 };
+        let (html, frames, left_out) = prototype_html(doc, page, layout, &mut files, &mut ScreenCache::default())?;
+        let path = format!("{folder}/index.html");
+        write(&path, html.as_bytes())?;
+        let warnings: Vec<String> = left_out.iter().map(|w| format!("left out: {w}")).collect();
+        return Ok(json!({"path": path, "files": files.count + 1, "frames": frames, "warnings": warnings}));
+    }
     let (html, frames, left_out) = prototype_html(doc, page, layout, &mut Inline, &mut ScreenCache::default())?;
     let warnings: Vec<String> = left_out.iter().map(|w| format!("left out: {w}")).collect();
     match string(p, "path") {
