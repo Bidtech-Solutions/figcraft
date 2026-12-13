@@ -75,9 +75,9 @@ pub async fn page(
         let Some((link, name)) = find(&a, &c)? else { return Ok(None) };
         // The page built as HTML, when it plays this prototype; else the builder makes it now,
         // and again when an earlier run of the portal made it (its export may have played less).
-        let built = if crate::proto_html::VIEWS.contains(&v) { a.db.proto_build(&link.code, &v.key())? } else { None };
+        let built = a.db.proto_build(&link.code, &v.key())?;
         if built.as_ref().is_none_or(crate::proto_html::stale) {
-            a.hub.feed().want(&link.file);
+            a.hub.feed().want_view(&link.file, &v);
         }
         let html = built.filter(crate::proto_html::served).map(|b| b.html);
         let fonts: Vec<String> = a.db.fonts()?.iter().map(|f| format!("/fonts/{}?p={}", f.id, link.code)).collect();

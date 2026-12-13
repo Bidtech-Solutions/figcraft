@@ -753,15 +753,21 @@ const history = {
   },
 };
 const sections = [];
-for (const m of html.matchAll(/<section id="(s\d+)" class="([^"]*)"(?: data-g="([^"]*)")?[^>]*>([\s\S]*?)<\/section>/g)) {
+for (const m of html.matchAll(/<section id="(s\d+)" class="([^"]*)"(?: data-g="([^"]*)")?([^>]*)>([\s\S]*?)<\/section>/g)) {
   const cls = new Set(m[2].split(' '));
+  const w = +(m[4].match(/data-w="([\d.]+)"/) || [0, 100])[1];
+  const ratio = (m[4].match(/aspect-ratio:([\d.]+)\/([\d.]+)/) || [0, 1, 1]).slice(1).map(Number);
   const s = {
-    id: m[1], classList: { contains: c => cls.has(c), add: c => cls.add(c), remove: c => cls.delete(c) }, anchors: [], dataset: { g: m[3] },
+    id: m[1], classList: { contains: c => cls.has(c), add: c => cls.add(c), remove: c => cls.delete(c) }, anchors: [], dataset: { g: m[3], w },
     // Each screen fills a 100 by 100 window.
-    getBoundingClientRect: () => ({ top: 0, right: 100, bottom: 100, left: 0 }), style: { setProperty() {}, removeProperty() {} },
+    getBoundingClientRect: () => ({ top: 0, right: 100, bottom: 100, left: 0, width: 100, height: 100 }), style: { setProperty() {}, removeProperty() {}, cssText: '' },
     querySelector: sel => (sel === '.v' ? null : {}),
+    // An overlay's size follows the width the script gives it.
+    get offsetWidth() { return parseFloat(s.style.width) || 0; },
+    get offsetHeight() { return (s.offsetWidth * ratio[1]) / ratio[0]; },
+    before() {}, contains: t => t === s || s.anchors.includes(t),
   };
-  for (const am of m[4].matchAll(/<a ([^>]*)>([^<]*)<\/a>/g)) {
+  for (const am of m[5].matchAll(/<a ([^>]*)>([^<]*)<\/a>/g)) {
     const at = {};
     for (const x of am[1].matchAll(/([\w-]+)(?:="([^"]*)")?/g)) at[x[1]] = x[2] ?? '';
     const href = at.href || '';
@@ -789,6 +795,7 @@ for (const m of html.matchAll(/<section id="(s\d+)" class="([^"]*)"(?: data-g="(
   sections.push(s);
 }
 const all = () => sections.flatMap(s => s.anchors);
+const layers = [];
 const document = {
   addEventListener: (k, f) => { if (k === 'click') clicks.push(f); else if (k === 'pointermove') moves.push(f); else if (k === 'pointerdown') downs.push(f); else if (k === 'pointerup') ups.push(f); else if (k === 'touchmove') touchmoves.push(f); },
   // The page holds a pointer (`captured`) until it is released or `lose()` takes it away.
@@ -801,7 +808,13 @@ const document = {
     sel === '.start' ? sections.find(s => s.classList.contains('start')) : sel === '.s:target' ? sections.find(s => '#' + s.id === location.hash) || null
     : sections.find(s => '#' + s.id === sel) || null,
   // `h` marks a hover screen, no transition.
-  body: { classList: { add: c => { if (c !== 'h') played.push(c); }, remove() {} }, offsetWidth: 0 },
+  body: { classList: { add: c => { if (c !== 'h') played.push(c); }, remove() {} }, offsetWidth: 0, append: e => layers.push(e) },
+  // The layers overlays open in.
+  createElement: () => {
+    const e = { style: {}, className: '', kids: [], clicks: [], addEventListener: (k, f) => { if (k === 'click') e.clicks.push(f); }, append: (...c) => e.kids.push(...c), remove: () => layers.splice(layers.indexOf(e), 1) };
+    return e;
+  },
+  createComment: () => ({ replaceWith() {} }),
   querySelectorAll: sel => (sel === '.late' ? all().filter(a => a.className === 'late') : []),
 };
 const open = u => { opened.push(u); return null; };
@@ -812,10 +825,21 @@ const a = html.indexOf('<script>') + 8;
 // Unless the test asks for motion, the viewer asks for reduced motion and no transition plays.
 const matchMedia = () => ({ matches: !MOTION });
 const getComputedStyle = () => ({ transitionDuration: '0.3s' });
-new Function('document', 'location', 'history', 'performance', 'setTimeout', 'clearTimeout', 'open', 'addEventListener', 'matchMedia', 'getComputedStyle', html.slice(a, html.indexOf('</' + 'script>', a)))(
-  document, location, history, performance, setTimeout, clearTimeout, open, addEventListener, matchMedia, getComputedStyle);
+const dispatchEvent = () => {};
+new Function('document', 'location', 'history', 'performance', 'setTimeout', 'clearTimeout', 'open', 'addEventListener', 'matchMedia', 'getComputedStyle', 'dispatchEvent', 'innerWidth', 'innerHeight', html.slice(a, html.indexOf('</' + 'script>', a)))(
+  document, location, history, performance, setTimeout, clearTimeout, open, addEventListener, matchMedia, getComputedStyle, dispatchEvent, 100, 100);
 const out = {};
-const snap = k => { out[k] = { hash: location.hash, hover: (sections.find(s => s.classList.contains('hov')) || {}).id ?? null, visits: visits.slice(), played: played.slice(), opened: opened.slice(), shown: all().filter(a => !a.hidden && a.className === 'late').map(a => a.text) }; };
+// The open overlays, bottom first: their screen and where it sits in the base screen.
+const overlays = () => layers.map(l => { const el = l.kids[0].kids[1]; return { id: el.id, left: el.style.left, top: el.style.top, width: el.style.width, background: l.kids[0].kids[0].style.background ?? null }; });
+// A click on the top overlay's layer, outside the overlay.
+const outside = () => {
+  const l = layers[layers.length - 1];
+  let stopped = false;
+  const ev = { target: l, isTrusted: true, preventDefault() {}, stopPropagation() { stopped = true; } };
+  l.clicks.forEach(f => f(ev));
+  if (!stopped) clicks.forEach(f => f({ target: { closest: () => null }, isTrusted: true, preventDefault() {} }));
+};
+const snap = k => { out[k] = { overlays: overlays(), hash: location.hash, hover: (sections.find(s => s.classList.contains('hov')) || {}).id ?? null, visits: visits.slice(), played: played.slice(), opened: opened.slice(), shown: all().filter(a => !a.hidden && a.className === 'late').map(a => a.text) }; };
 const step = (to, k) => { advance(to); snap(k); };
 const tap = (id, label) => { sections.find(s => s.id === id).anchors.find(a => a.label === label).click(true); };
 // The mouse button goes down on a layer, and comes up on one (or outside any link without `id`);
@@ -1513,7 +1537,7 @@ fn on_drag_and_while_pressing_become_handlers_of_the_page_script() {
     add(&mut s, hold, "onPress", json!({"type": "navigate", "dest": c}), instant());
     add(&mut s, web, "onDrag", json!({"type": "openUrl", "url": "https://example.com/drag", "newTab": true}), instant());
     add(&mut s, back, "onDrag", json!({"type": "back"}), instant());
-    // What the page still can't play on these triggers stays reported.
+    // A drag opens an overlay; what the page still can't play on these triggers stays reported.
     add(&mut s, odd, "onDrag", json!({"type": "openOverlay", "dest": c}), instant());
     add(&mut s, odd, "onPress", json!({"type": "back"}), json!({"type": "dissolve"}));
 
@@ -1525,8 +1549,16 @@ fn on_drag_and_while_pressing_become_handlers_of_the_page_script() {
     assert!(home.contains("<a data-press=\"#s2\" aria-label=\"Hold\""), "while pressing shows Peek: {home}");
     assert!(home.contains("data-drag=\"https://example.com/drag\" data-drag-blank"), "{home}");
     assert!(screen(&html, 1).contains("<a data-drag=\"back\""), "{}", screen(&html, 1));
-    for js in ["addEventListener('pointerdown'", "act(a,'drag')", "Math.hypot(x,y)<=6", "h={a,p:1,s,v:sv}", "'pointercancel',lift", "{passive:false}"]
-    {
+    // (The drag on Odd opens its overlay.)
+    for js in [
+        "data-drag=\"ov:0\"",
+        "addEventListener('pointerdown'",
+        "act(a,'drag')",
+        "Math.hypot(x,y)<=6",
+        "h={a,p:1,s,v:sv}",
+        "'pointercancel',lift",
+        "{passive:false}",
+    ] {
         assert!(html.contains(js), "the script handles drags and presses: {js}");
     }
     assert!(!html.contains("http://") && !html.contains("@font-face"), "no network or fonts");
@@ -1534,7 +1566,7 @@ fn on_drag_and_while_pressing_become_handlers_of_the_page_script() {
     for w in ["On drag", "While pressing"] {
         assert!(!warnings.contains(w), "{w} is exported: {warnings}");
     }
-    for w in ["overlays", "back and open link while pressing", "new tabs from a drag"] {
+    for w in ["back and open link while pressing", "new tabs from a drag"] {
         assert!(warnings.contains(w), "{w}: {warnings}");
     }
 
@@ -1715,4 +1747,104 @@ fn a_screens_text_is_there_to_select_line_by_line_over_its_picture() {
     assert!(!words.contains("Rahasia"), "hidden text stays hidden");
     assert!(home.find("<div class=\"tx\">").unwrap() > home.find("class=\"m\"").unwrap(), "over the picture");
     assert!(html.contains("s.dataset.k"), "the script that sizes it");
+}
+
+/// The number after `key` in `text` (a style's percentage or length).
+fn number_after(text: &str, key: &str) -> f64 {
+    let rest = &text[text.find(key).unwrap_or_else(|| panic!("{key} in {text}")) + key.len()..];
+    rest[..rest.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).unwrap_or(rest.len())].parse().unwrap()
+}
+
+#[test]
+fn the_device_layout_draws_the_device_round_a_screen_its_frames_scroll_in() {
+    let mut s = Session::new();
+    let a = idv(&ex(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 402, "height": 1500, "name": "Feed"})));
+    ex(&mut s, "frame.create", json!({"x": 500, "y": 0, "width": 300, "height": 500, "name": "Small"}));
+    ex(&mut s, "shape.rectangle", json!({"x": 0, "y": 0, "width": 402, "height": 1500, "parent": a}));
+    ex(&mut s, "proto.settings", json!({"device": "iPhone 17"}));
+    let page = s.page().unwrap();
+    let device = |s: &Session| {
+        crate::prototype_page_as(s.doc().unwrap(), page, crate::ProtoLayout::Device, &mut crate::Inline, &mut crate::ScreenCache::default())
+            .unwrap()
+            .html
+    };
+    let html = device(&s);
+    let shell = &html[html.find("<div class=\"dv\"").expect("the device round the screens")..];
+    let body = &shell[..shell.find("<div class=\"scr\"").expect("its screen")];
+    assert!(body.matches("<path ").count() >= 3, "a body, its glass and its buttons: {body}");
+    // The screen sits inside the body.
+    let scr = &shell[shell.find("<div class=\"scr\"").unwrap()..];
+    let (l, t, w, h) = (number_after(scr, "left:"), number_after(scr, "top:"), number_after(scr, "width:"), number_after(scr, "height:"));
+    assert!(l > 0.0 && t > 0.0 && w < 100.0 && h < 100.0 && l + w < 100.0 && t + h < 100.0, "the screen inside the body: {scr}");
+    assert!(number_after(scr, "border-radius:") > 0.0, "a phone's screen has round corners: {scr}");
+    assert!(shell.contains("class=\"gl\""), "the camera over the screen");
+    // Screens sit in the screen box: the tall one scrolls in the device's screen, the small one
+    // takes its share of it.
+    assert!(scr.contains("<section id=\"s0\""), "{scr}");
+    let feed = screen(&html, 0);
+    assert!(feed.contains("width:100%;aspect-ratio:402.00/874.00") && feed.contains("class=\"v m\""), "{feed}");
+    assert!(number_after(screen(&html, 1), "style=\"width:") < 100.0, "{}", screen(&html, 1));
+
+    // Turned to landscape the device is wider than tall; a responsive prototype's frames take
+    // the screen's size.
+    ex(&mut s, "proto.settings", json!({"rotation": "landscape", "responsive": true}));
+    let html = device(&s);
+    let shell = &html[html.find("<div class=\"dv\"").unwrap()..];
+    let ratio = &shell[shell.find("aspect-ratio:").unwrap() + 13..];
+    let (dw, dh): (f64, f64) = {
+        let (a, b) = ratio[..ratio.find(';').unwrap()].split_once('/').unwrap();
+        (a.parse().unwrap(), b.parse().unwrap())
+    };
+    assert!(dw > dh, "landscape: {shell}");
+    assert!(screen(&html, 1).contains("style=\"width:100%"), "the small frame fills the screen: {}", screen(&html, 1));
+
+    // A custom size is just a screen.
+    ex(&mut s, "proto.settings", json!({"device": "Custom size", "rotation": "portrait"}));
+    let html = device(&s);
+    assert!(html.contains("<div class=\"scr\"") && !html.contains("<path "), "no body for a custom size");
+}
+
+#[test]
+fn overlays_open_over_the_screen_where_they_say_and_close_as_the_player_closes_them() {
+    let mut s = Session::new();
+    let home = idv(&ex(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 100, "height": 100, "name": "Home"})));
+    let menu = idv(&ex(&mut s, "frame.create", json!({"x": 200, "y": 0, "width": 50, "height": 40, "name": "Menu"})));
+    let detail = idv(&ex(&mut s, "frame.create", json!({"x": 400, "y": 0, "width": 100, "height": 100, "name": "Detail"})));
+    let sheet = idv(&ex(&mut s, "frame.create", json!({"x": 600, "y": 0, "width": 80, "height": 20, "name": "Sheet"})));
+    let layer = |s: &mut Session, parent, x, name: &str| {
+        idv(&ex(s, "shape.rectangle", json!({"x": x, "y": 5, "width": 8, "height": 8, "parent": parent, "name": name})))
+    };
+    let open = layer(&mut s, home, 10, "Open");
+    let (close, go, swap, back) =
+        (layer(&mut s, menu, 2, "Close"), layer(&mut s, menu, 12, "Go"), layer(&mut s, menu, 22, "Swap"), layer(&mut s, menu, 32, "Back"));
+    let add = |s: &mut Session, id, action: Value| ex(s, "proto.interaction.add", json!({"id": id, "action": action}));
+    add(&mut s, open, json!({"type": "openOverlay", "dest": menu, "position": "bottomCenter", "background": "#00000080"}));
+    add(&mut s, close, json!({"type": "closeOverlay"}));
+    add(&mut s, go, json!({"type": "navigate", "dest": detail}));
+    add(&mut s, swap, json!({"type": "swapOverlay", "dest": sheet}));
+    add(&mut s, back, json!({"type": "back"}));
+    let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
+    assert!(!r["warnings"].to_string().contains("verlay"), "overlays play: {}", r["warnings"]);
+    let html = html_of(&r);
+    let scenario = "tap('s0', 'Open'); step(0, 'opened'); tap('s1', 'Close'); step(0, 'closed'); \
+                    tap('s0', 'Open'); outside(); step(0, 'outside'); \
+                    tap('s0', 'Open'); tap('s1', 'Back'); step(10, 'back'); \
+                    tap('s0', 'Open'); tap('s1', 'Swap'); step(10, 'swapped'); \
+                    tap('s0', 'Open'); tap('s1', 'Go'); step(10, 'went');";
+    let Some(r) = play(&html, scenario) else { return };
+
+    let opened = &r["opened"]["overlays"];
+    assert_eq!(opened[0]["id"], "s1", "{r}");
+    // At the bottom centre of the 100 × 100 screen, at its size, over its background.
+    assert_eq!((&opened[0]["left"], &opened[0]["top"], &opened[0]["width"]), (&json!("25px"), &json!("60px"), &json!("50px")), "{r}");
+    assert_eq!(opened[0]["background"], "#00000080");
+    assert_eq!(r["closed"]["overlays"], json!([]), "Close overlay closes it");
+    assert_eq!(r["outside"]["overlays"], json!([]), "a click outside closes it");
+    assert_eq!(r["back"]["overlays"], json!([]), "Back closes the overlay");
+    assert_eq!(r["back"]["visits"], json!([]), "and leaves the screen");
+    let swapped = &r["swapped"]["overlays"];
+    assert_eq!((swapped.as_array().map(Vec::len), &swapped[0]["id"]), (Some(1), &json!("s3")), "the sheet takes the menu's place: {r}");
+    assert_eq!((&swapped[0]["left"], &swapped[0]["top"]), (&json!("10px"), &json!("80px")), "placed as the menu was: {r}");
+    assert_eq!(r["went"]["hash"], "#s2", "{r}");
+    assert_eq!(r["went"]["overlays"], json!([]), "going to a screen closes the overlays");
 }

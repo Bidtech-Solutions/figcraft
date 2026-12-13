@@ -72,32 +72,10 @@ impl Layout {
     }
 }
 
-/// The width of a device's screen of `size` held upright (its short side when turned).
-pub(super) fn upright_w(size: Vec2, landscape: bool) -> f32 {
-    if landscape { size.y } else { size.x }
-}
-
-/// Bezel width around a device's screen of upright width `w`, and the screen's corner radius.
-pub(super) fn bezel(device: &str, w: f32) -> (f32, f32) {
-    match device {
-        "MacBook Air" => ((w * 0.025).max(6.0), 0.0),
-        "Desktop" => ((w * 0.02).max(6.0), 0.0),
-        d if d.starts_with("iPad") => ((w * 0.05).max(8.0), w * 0.04),
-        _ => ((w * 0.06).max(6.0), w * 0.13),
-    }
-}
-
-/// How far a device's body reaches past its screen of `size`: (each side, top, bottom). A phone
-/// turned to landscape has its side buttons above and below.
+/// How far a device's body reaches past its screen of `size`: (each side, top, bottom).
 fn body_outset(device: &str, size: Vec2, landscape: bool) -> (f32, f32, f32) {
-    let w = upright_w(size, landscape);
-    let (b, _) = bezel(device, w);
-    match device {
-        "MacBook Air" => (b + w * 0.08, b, b + (w * 0.022).max(6.0)),
-        "Desktop" => (b, b, b + w * 0.08 + 6.0),
-        _ if landscape => (b, b + 3.0, b + 3.0),
-        _ => (b + 3.0, b, b),
-    }
+    let (x, top, bottom) = figcraft_doc::device_body::outset(device, (f64::from(size.x), f64::from(size.y)), landscape);
+    (x as f32, top as f32, bottom as f32)
 }
 
 /// Place the presented frame in `area`: on its device's screen (the whole device sized by the

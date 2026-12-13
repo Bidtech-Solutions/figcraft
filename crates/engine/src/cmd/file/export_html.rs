@@ -17,7 +17,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use figcraft_doc::proto::{
-    Action, Device, Direction, Easing, Expr, Interaction, MAX_ACTION_DEPTH, MAX_EXPR_DEPTH, Overflow, ScrollPosition, Transition, Trigger,
+    Action, Device, Direction, Easing, Expr, Interaction, MAX_ACTION_DEPTH, MAX_EXPR_DEPTH, Overflow, OverlayAnchor, OverlayPosition,
+    PrototypeSettings, ScrollPosition, Transition, Trigger,
 };
 use figcraft_doc::{VariableType, VariableValue};
 use figcraft_geom::Rect;
@@ -96,6 +97,9 @@ pub enum Layout {
     Fit,
     /// The screen as wide as the window, all of its content, and the window scrolls: a web page.
     Fill,
+    /// On the page's device, its body drawn round the screen: a screen taller than the device
+    /// scrolls inside it (as [`Fit`](Layout::Fit) without a device).
+    Device,
 }
 
 /// Page `page` of `doc` as a prototype page whose pictures go to `assets`, drawing again only what
@@ -311,6 +315,9 @@ const VAR_SCRIPT: &str = include_str!("export_html/runtime/vars.js");
 /// What set variable and set variable mode can't change in the page.
 const BOUND: &str = "text, fills and other properties bound to variables (screens show their exported values)";
 const COLOURS: &str = "colour variables and colours in expressions (they give no value in the page)";
+const SHOWN_OVERLAYS: &str = "overlays opened or closed while hovering or pressing";
+/// Overlays: opened, swapped and closed by the page's script (`OV`, see the file).
+const OVERLAY_SCRIPT: &str = include_str!("export_html/runtime/overlay.js");
 const HOVER_LINKS: &str = "back and open link while hovering (it shows a frame)";
 const HOVER_MOTION: &str = "transitions while hovering (its frame shows at once)";
 const POINTER_TABS: &str = "new tabs from mouse enter or leave (where browsers block them as pop-ups, the link opens in the prototype's tab)";
@@ -399,6 +406,10 @@ enum Link {
         up: Option<usize>,
         click: Option<usize>,
     },
+    /// Open or swap overlay `OV[k]` of the page's script (see `runtime/overlay.js`).
+    Overlay(usize),
+    /// Close the top overlay.
+    Close,
 }
 
 /// What the page leaves out of a new tab trigger `on` opens: the script opens it without a click,
@@ -417,6 +428,8 @@ struct Programs<'a> {
     list: Vec<Value>,
     vars: BTreeSet<String>,
     colls: BTreeSet<String>,
+    /// The overlays the page opens or swaps in (`OV`).
+    overlays: Vec<Value>,
 }
 
 /// Whether actions set variables or branch (only the page's script can run them).
@@ -499,12 +512,17 @@ impl Programs<'_> {
                 Action::Back | Action::OpenUrl { .. } if on.is_some_and(On::shows) => {
                     left_out.insert(on.map_or(HOVER_LINKS, |o| o.shown_left_out().0).into());
                 }
+                Action::OpenOverlay { .. } | Action::SwapOverlay { .. } | Action::CloseOverlay if on.is_some_and(On::shows) => {
+                    left_out.insert(SHOWN_OVERLAYS.into());
+                }
                 // While hovering and while pressing show their frame at once.
                 Action::Navigate { .. } if on.is_some_and(On::shows) => {
                     if it.transition != Transition::Instant {
                         left_out.insert(on.map_or(HOVER_MOTION, |o| o.shown_left_out().1).into());
                     }
-                    if let Some(link) = action_link(doc, &Interaction { transition: Transition::Instant, ..it.clone() }, a, index, left_out) {
+                    if let Some(link) =
+                        action_link(doc, &Interaction { transition: Transition::Instant, ..it.clone() }, a, index, &mut self.overlays, left_out)
+                    {
                         out.push(self.link_op(&link, motions));
                     }
                 }
@@ -514,7 +532,7 @@ impl Programs<'_> {
                     {
                         left_out.insert(tabs.into());
                     }
-                    if let Some(link) = action_link(doc, it, a, index, left_out) {
+                    if let Some(link) = action_link(doc, it, a, index, &mut self.overlays, left_out) {
                         out.push(self.link_op(&link, motions));
                     }
                 }
@@ -546,6 +564,8 @@ impl Programs<'_> {
                 }
                 op
             }
+            Link::Overlay(k) => json!({"go": format!("ov:{k}")}),
+            Link::Close => json!({"go": "close"}),
             Link::Run(_) | Link::Press { .. } => Value::Null,
         }
     }
@@ -710,10 +730,22 @@ fn prototype_html(
         return Err(EngineError::Disabled(cmd.into(), "the page has no visible frames with a size".into()));
     }
     let index: HashMap<NodeId, usize> = frames.iter().enumerate().map(|(i, (f, _))| (*f, i)).collect();
-    let (background, flows, device) = match &doc.get(page)?.kind {
-        NodeKind::Page { prototype, flows, .. } => (prototype.background, flows.clone(), prototype.device()),
+    let (background, flows, device, settings) = match &doc.get(page)?.kind {
+        NodeKind::Page { prototype, flows, .. } => (prototype.background, flows.clone(), prototype.device(), prototype.clone()),
         _ => return Err(bad(cmd, "`page` is not a page")),
     };
+    // The device view needs a device; without one the page fits the window.
+    let layout = if layout == Layout::Device && device.is_none() { Layout::Fit } else { layout };
+    // A responsive prototype's screens take the device's screen size, as in the player.
+    if layout == Layout::Device
+        && settings.responsive
+        && let Some(d) = &device
+    {
+        for (f, _) in &frames {
+            crate::cmd::proto::respond(&mut doc, *f, (d.width, d.height));
+        }
+    }
+    let frames: Vec<(NodeId, Rect)> = frames.into_iter().map(|(f, b)| (f, doc.world_bounds(f).unwrap_or(b))).collect();
     let start = flows.iter().find_map(|f| doc.top_level_frame(f.start).and_then(|t| index.get(&t).copied())).unwrap_or(0);
     // The sections around each screen, numbered in the order they're met; the page's script keeps
     // the screen shown last in each of them.
@@ -738,7 +770,7 @@ fn prototype_html(
     let mut screens = Vec::with_capacity(frames.len());
     // Each transition the links play: the key that tells it apart, and its CSS rules.
     let mut motions: Vec<(String, String)> = Vec::new();
-    let mut programs = Programs { groups: &groups, list: Vec::new(), vars: BTreeSet::new(), colls: BTreeSet::new() };
+    let mut programs = Programs { groups: &groups, list: Vec::new(), vars: BTreeSet::new(), colls: BTreeSet::new(), overlays: Vec::new() };
     let mut kept: HashMap<(NodeId, u64), (Document, String)> = HashMap::new();
     cache.drawn = 0;
     for (i, &(frame, mut area)) in frames.iter().enumerate() {
@@ -754,7 +786,7 @@ fn prototype_html(
             area = doc.world_bounds(frame).unwrap_or(area);
         }
         // In the fill layout the window scrolls the whole content: no box of its own.
-        let scroll = scroll.filter(|_| layout == Layout::Fit);
+        let scroll = scroll.filter(|_| layout != Layout::Fill);
         // Fixed and sticky layers are drawn on their own, over a picture of the rest, and moved by
         // the page's script as the screen scrolls.
         let pinned = pinned_of(&doc, frame, area);
@@ -772,11 +804,17 @@ fn prototype_html(
             g => format!(" data-g=\"{}\"", g.iter().map(usize::to_string).collect::<Vec<_>>().join(" ")),
         };
         let mut s = format!(
-            "<section id=\"s{i}\" class=\"s{}\"{in_groups} aria-label=\"{name}\" style=\"{};aspect-ratio:{vw:.2}/{vh:.2}\">",
+            "<section id=\"s{i}\" class=\"s{}\"{in_groups} aria-label=\"{name}\" data-w=\"{}\" style=\"{};aspect-ratio:{vw:.2}/{vh:.2}\">",
             if i == start { " start" } else { "" },
+            num(vw),
             match layout {
                 Layout::Fit => format!("width:min({vw:.2}px,100vw,calc(100vh*{vw:.2}/{vh:.2}))"),
                 Layout::Fill => "width:100%".into(),
+                // A share of the device's screen, centred on it.
+                Layout::Device => {
+                    let sw = device.as_ref().map_or(vw, |d| d.width);
+                    format!("width:{}%", num(vw / sw * 100.0))
+                }
             },
         );
         any_pinned |= !pinned.is_empty();
@@ -857,8 +895,15 @@ fn prototype_html(
     // The start screen goes last: it shows until a screen before it is the URL's target.
     screens.sort_by_key(|(i, _)| *i == start);
     let body: String = screens.into_iter().map(|(_, s)| s).collect();
+    let body = match (layout, &device) {
+        (Layout::Device, Some(d)) => device_shell(d, &settings, background, &body),
+        _ => body,
+    };
     let motion_css: String = motions.into_iter().map(|(_, css)| css).collect();
-    let var_script = programs.script(&doc);
+    let mut var_script = programs.script(&doc);
+    if !programs.overlays.is_empty() {
+        let _ = write!(var_script, "const OV={};", Value::Array(programs.overlays.clone()));
+    }
     let html = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><style>\
          html,body{{margin:0;height:100%}}body{{display:flex;align-items:center;justify-content:center;overflow:hidden;background:{}}}\
@@ -869,11 +914,14 @@ fn prototype_html(
          padding:8px 12px;border-radius:6px;background:#fff;color:#000;box-shadow:0 1px 4px #0006;font:13px system-ui,sans-serif}}\
          .s.out{{display:block!important;position:absolute;pointer-events:none;clip-path:var(--clip,none)}}.s.in{{overflow:hidden;z-index:1}}\
          .s.in a,.s.out a{{visibility:hidden;pointer-events:none}}.p{{position:absolute;z-index:1}}.tx span{{position:absolute;color:transparent;white-space:pre;line-height:1;transform-origin:0 0;font-family:sans-serif;cursor:text}}.tx span::selection{{background:#0d99ff55}}.s.in .tx,.s.out .tx{{display:none}}\
-         body.fill{{display:block;overflow-x:hidden;overflow-y:auto}}body.fill .s{{overflow:hidden}}{motion_css}\
-         </style></head><body{}>{body}<script>{var_script}{NAV_SCRIPT}{}{}</script></body></html>",
+         body.fill{{display:block;overflow-x:hidden;overflow-y:auto}}body.fill .s{{overflow:hidden}}\
+         .dv{{position:relative;flex:none}}.dv>svg{{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}}.dv>svg.gl{{z-index:2}}\
+         .scr{{position:absolute;overflow:hidden;display:flex;align-items:center;justify-content:center}}{motion_css}\
+         .ovl{{position:fixed;inset:0;z-index:5}}.ovl>div{{position:absolute;overflow:hidden}}.ovl .bd{{position:absolute;inset:0}}.ovl .s{{display:block!important;position:absolute;margin:0}}         </style></head><body{}>{body}<script>{var_script}{NAV_SCRIPT}{}{}{}</script></body></html>",
         attr_escape(&doc.name),
         background.to_css_hex(),
         if layout == Layout::Fill { " class=\"fill\"" } else { "" },
+        if programs.overlays.is_empty() { "" } else { OVERLAY_SCRIPT },
         if any_pinned { PIN_SCRIPT } else { "" },
         if any_text { TEXT_SCRIPT } else { "" },
     );
@@ -894,6 +942,8 @@ fn hotspot_attrs(links: &[(On, Link)], drag_way: Option<Direction>, groups: &Has
             (_, Link::Run(k)) => write!(attrs, " data-{name}-run=\"{k}\""),
             // Only a click has a press.
             (_, Link::Press { .. }) => Ok(()),
+            (_, Link::Overlay(k)) => write!(attrs, " data-{name}=\"ov:{k}\""),
+            (_, Link::Close) => write!(attrs, " data-{name}=\"close\""),
             (_, Link::Url { url, new_tab }) => {
                 write!(attrs, " data-{name}=\"{}\"{}", attr_escape(url), if *new_tab { format!(" data-{name}-blank") } else { String::new() })
             }
@@ -944,6 +994,8 @@ fn link_attrs(link: &Link, groups: &HashMap<NodeId, usize>, motions: &mut Vec<(S
         Link::Url { url, new_tab: false } => format!("href=\"{}\"", attr_escape(url)),
         // A button the script runs; the link only makes it take clicks and focus.
         Link::Run(k) => format!("href=\"#\" role=\"button\" data-run=\"{k}\""),
+        Link::Overlay(k) => format!("href=\"#\" role=\"button\" data-go=\"ov:{k}\""),
+        Link::Close => "href=\"#\" role=\"button\" data-go=\"close\"".into(),
         Link::Press { down, up, click } => {
             let mut a = String::from("href=\"#\" role=\"button\"");
             for (name, k) in [("down-run", down), ("up-run", up), ("run", click)] {
@@ -965,6 +1017,71 @@ fn link_attrs(link: &Link, groups: &HashMap<NodeId, usize>, motions: &mut Vec<(S
         }
     }
     attrs
+}
+
+/// The outline of `p` as an SVG path (each corner its own radius).
+fn rounded_path(p: &figcraft_doc::device_body::Part) -> String {
+    let [a, b, c, e] = p.radius.map(|r| r.min(p.width() / 2.0).min(p.height() / 2.0).max(0.0));
+    let (x0, y0, x1, y1) = (p.x0, p.y0, p.x1, p.y1);
+    let arc = |r: f64, x: f64, y: f64| format!("A{} {} 0 0 1 {} {}", num(r), num(r), num(x), num(y));
+    format!(
+        "M{} {}H{}{}V{}{}H{}{}V{}{}Z",
+        num(x0 + a),
+        num(y0),
+        num(x1 - b),
+        arc(b, x1, y0 + b),
+        num(y1 - c),
+        arc(c, x1 - c, y1),
+        num(x0 + e),
+        arc(e, x0, y1 - e),
+        num(y0 + a),
+        arc(a, x0 + a, y0),
+    )
+}
+
+/// The device `d` round `screens`: its body (as the presenter draws it) under a screen box the
+/// screens sit in, centred, and the glass over it; the whole fitted to the window with the
+/// presenter's margin, and never larger than the device.
+fn device_shell(d: &Device, settings: &PrototypeSettings, background: figcraft_color::Color, screens: &str) -> String {
+    use figcraft_doc::device_body::{Part, body};
+    /// The room kept round the device (the presenter's).
+    const PAD: f64 = 64.0;
+    let (sw, sh) = (d.width, d.height);
+    // Custom sizes are just a screen: no body.
+    let shape = settings.device_color().map(|c| body(d.name, (sw, sh), settings.landscape(), c.rgb));
+    let (x, top, bottom) = shape.as_ref().map_or((0.0, 0.0, 0.0), |b| b.outset);
+    let (w, h) = (sw + 2.0 * x, sh + top + bottom);
+    let rgb = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}");
+    let svg = |parts: &[Part], class: &str| {
+        let mut out = format!("<svg{class} viewBox=\"{} {} {} {}\" aria-hidden=\"true\">", num(-x), num(-top), num(w), num(h));
+        for p in parts {
+            let _ = write!(out, "<path d=\"{}\" fill=\"{}\"/>", rounded_path(p), rgb(p.fill));
+            // An outline inside the edge: SVG centres a stroke on the path.
+            if let Some((width, col)) = p.stroke {
+                let k = width / 2.0;
+                let inner = Part { x0: p.x0 + k, y0: p.y0 + k, x1: p.x1 - k, y1: p.y1 - k, radius: p.radius.map(|r| (r - k).max(0.0)), ..*p };
+                let _ = write!(out, "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"/>", rounded_path(&inner), rgb(col), num(width));
+            }
+        }
+        out.push_str("</svg>");
+        out
+    };
+    let (under, over, r) =
+        shape.as_ref().map_or((String::new(), String::new(), 0.0), |b| (svg(&b.under, ""), svg(&b.over, " class=\"gl\""), b.screen_radius));
+    let pct = |v: f64, of: f64| num(v / of * 100.0);
+    format!(
+        "<div class=\"dv\" style=\"aspect-ratio:{w}/{h};width:min({w}px,calc(100vw - {PAD}px),calc((100vh - {PAD}px)*{w}/{h}))\">{under}\
+         <div class=\"scr\" style=\"left:{}%;top:{}%;width:{}%;height:{}%;border-radius:{}%/{}%;background:{}\">{screens}</div>{over}</div>",
+        pct(x, w),
+        pct(top, h),
+        pct(sw, w),
+        pct(sh, h),
+        pct(r, sw),
+        pct(r, sh),
+        background.to_css_hex(),
+        w = num(w),
+        h = num(h),
+    )
 }
 
 /// The part of top-level `frame` a screen shows and the content it scrolls through, `(view,
@@ -1075,18 +1192,22 @@ fn links_of(
                     left_out.insert(on.shown_left_out().0.into());
                     None
                 }
+                Action::OpenOverlay { .. } | Action::SwapOverlay { .. } | Action::CloseOverlay if on.shows() => {
+                    left_out.insert(SHOWN_OVERLAYS.into());
+                    None
+                }
                 // While hovering and while pressing show their frame at once.
                 Action::Navigate { .. } if on.shows() => {
                     if it.transition != Transition::Instant {
                         left_out.insert(on.shown_left_out().1.into());
                     }
-                    action_link(doc, &Interaction { transition: Transition::Instant, ..it.clone() }, a, index, left_out)
+                    action_link(doc, &Interaction { transition: Transition::Instant, ..it.clone() }, a, index, &mut programs.overlays, left_out)
                 }
                 Action::OpenUrl { url, new_tab: true } if is_web_link(url) && pointer_tabs(on).is_some() => {
                     left_out.extend(pointer_tabs(on).map(String::from));
-                    action_link(doc, it, a, index, left_out)
+                    action_link(doc, it, a, index, &mut programs.overlays, left_out)
                 }
-                _ => action_link(doc, it, a, index, left_out),
+                _ => action_link(doc, it, a, index, &mut programs.overlays, left_out),
             };
             let Some(found) = found else { continue };
             if links.iter().any(|(o, _)| *o == on) {
@@ -1133,7 +1254,7 @@ fn delayed_links(
             }
             let mut link = None;
             for a in &it.actions {
-                match (&link, action_link(doc, it, a, index, left_out)) {
+                match (&link, action_link(doc, it, a, index, &mut programs.overlays, left_out)) {
                     (None, found) => link = found,
                     (Some(_), Some(_)) => {
                         left_out.insert("a delay's links after its first".into());
@@ -1149,8 +1270,44 @@ fn delayed_links(
 
 /// The link one action of interaction `it` makes, a screen link with the interaction's transition;
 /// what the page can't play goes into `left_out`.
-fn action_link(doc: &Document, it: &Interaction, a: &Action, index: &HashMap<NodeId, usize>, left_out: &mut BTreeSet<String>) -> Option<Link> {
+fn action_link(
+    doc: &Document,
+    it: &Interaction,
+    a: &Action,
+    index: &HashMap<NodeId, usize>,
+    overlays: &mut Vec<Value>,
+    left_out: &mut BTreeSet<String>,
+) -> Option<Link> {
+    let screen_of = |dest: NodeId, left_out: &mut BTreeSet<String>| {
+        let found = index.get(&dest).copied();
+        if found.is_none() {
+            left_out.insert("overlays that aren't top-level frames on the page".into());
+        }
+        found
+    };
     match a {
+        Action::OpenOverlay { dest, position, close_on_outside, background, offset, anchor } => {
+            let j = screen_of(*dest, left_out)?;
+            let spec = json!({
+                "s": j,
+                "p": overlay_position(*position),
+                "a": match anchor {
+                    OverlayAnchor::Screen => "s",
+                    OverlayAnchor::TriggerInside => "ti",
+                    OverlayAnchor::TriggerOutside => "to",
+                },
+                "o": offset,
+                "c": u8::from(*close_on_outside),
+                "b": background.map(|c| c.to_css_hex()),
+                "t": overlay_motion(it),
+            });
+            Some(Link::Overlay(overlay_index(overlays, spec)))
+        }
+        Action::SwapOverlay { dest } => {
+            let j = screen_of(*dest, left_out)?;
+            Some(Link::Overlay(overlay_index(overlays, json!({"s": j, "sw": 1, "t": overlay_motion(it)}))))
+        }
+        Action::CloseOverlay => Some(Link::Close),
         Action::Navigate { dest, .. } => {
             let section = doc.node(*dest).is_some_and(|n| matches!(n.kind, NodeKind::Section { .. })).then_some(*dest);
             match crate::proto_run::navigate_target(doc, *dest, &HashMap::new()).and_then(|f| index.get(&f)) {
@@ -1180,6 +1337,54 @@ fn action_link(doc: &Document, it: &Interaction, a: &Action, index: &HashMap<Nod
             None
         }
     }
+}
+
+/// The number of overlay `spec` in `overlays`, adding it the first time.
+fn overlay_index(overlays: &mut Vec<Value>, spec: Value) -> usize {
+    overlays.iter().position(|o| *o == spec).unwrap_or_else(|| {
+        overlays.push(spec);
+        overlays.len() - 1
+    })
+}
+
+/// An overlay position as the page's script names it.
+fn overlay_position(p: OverlayPosition) -> &'static str {
+    match p {
+        OverlayPosition::Center => "c",
+        OverlayPosition::TopLeft => "tl",
+        OverlayPosition::TopCenter => "tc",
+        OverlayPosition::TopRight => "tr",
+        OverlayPosition::BottomLeft => "bl",
+        OverlayPosition::BottomCenter => "bc",
+        OverlayPosition::BottomRight => "br",
+        OverlayPosition::Manual => "m",
+    }
+}
+
+/// How an overlay opens with interaction `it`'s transition, as the player moves it: `[x, y, fade,
+/// ms, easing]`, where it starts as a fraction of its own size and whether it fades in; None
+/// when it shows at once.
+fn overlay_motion(it: &Interaction) -> Option<Value> {
+    let way = |d: Direction| match d {
+        Direction::Left => (-1.0, 0.0),
+        Direction::Right => (1.0, 0.0),
+        Direction::Top => (0.0, -1.0),
+        Direction::Bottom => (0.0, 1.0),
+    };
+    let ((x, y), fade): ((f64, f64), bool) = match it.transition {
+        Transition::Instant => return None,
+        Transition::Dissolve | Transition::SmartAnimate => ((0.0, 0.0), true),
+        Transition::MoveIn { direction } | Transition::Push { direction } | Transition::SlideIn { direction } => {
+            let (x, y) = way(direction);
+            ((-x, -y), false)
+        }
+        Transition::SlideOut { direction } => {
+            let (x, y) = way(direction);
+            ((-0.3 * x, -0.3 * y), false)
+        }
+        Transition::MoveOut { .. } => ((0.0, 0.0), false),
+    };
+    (it.duration_ms > 0).then(|| json!([x, y, u8::from(fade), it.duration_ms, easing_css(it.easing)]))
 }
 
 /// The index of the CSS class (`t{index}`) that plays `tr`, adding its rules the first time.
@@ -1316,7 +1521,13 @@ pub(super) fn export_prototype_html(s: &mut Session, p: &Value) -> Result<Value>
         Some(_) => return Err(bad("file.exportPrototypeHtml", "`page` is not a page")),
         None => s.page()?,
     };
-    let (html, frames, left_out) = prototype_html(doc, page, Layout::Fit, &mut Inline, &mut ScreenCache::default())?;
+    let layout = match string(p, "layout").as_deref() {
+        None | Some("fit") => Layout::Fit,
+        Some("fill") => Layout::Fill,
+        Some("device") => Layout::Device,
+        Some(_) => return Err(bad("file.exportPrototypeHtml", "`layout` is fit, fill or device")),
+    };
+    let (html, frames, left_out) = prototype_html(doc, page, layout, &mut Inline, &mut ScreenCache::default())?;
     let warnings: Vec<String> = left_out.iter().map(|w| format!("left out: {w}")).collect();
     match string(p, "path") {
         Some(path) => {

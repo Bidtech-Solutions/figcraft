@@ -32,9 +32,10 @@ pub const MAX_WAIT: Duration = Duration::from_secs(10);
 /// How long making a link's first page waits for its turn to join the file.
 const JOIN_WAIT: Duration = Duration::from_secs(60);
 
-/// The views built as HTML: fill (a web page as wide as the window) and fit. The device view still
-/// shows the presenter.
-pub const VIEWS: &[View] = &[View::Fill, View::Fit];
+/// The views built for every link as HTML: fill (a web page as wide as the window), fit, and on a
+/// device (the page's own, else one that suits it). A link opened on another device is built for
+/// it too from then on ([`Feed::want_view`]).
+pub const VIEWS: &[View] = &[View::Fill, View::Fit, View::Device(None)];
 
 /// What the builder is waiting to build: the files with prototype links and their latest
 /// documents. Shared by the hub (which feeds it) and the builder.
@@ -46,6 +47,8 @@ struct FeedState {
     /// Files with prototype links.
     watched: RwLock<HashSet<String>>,
     pending: Mutex<HashMap<String, Pending>>,
+    /// The devices other than the page's own each file's links were opened on.
+    devices: Mutex<HashMap<String, BTreeSet<String>>>,
     wake: Condvar,
 }
 
@@ -92,6 +95,20 @@ impl Feed {
         let p = pending.entry(file.to_string()).or_insert(Pending { doc: None, first: due, last: due });
         p.first = due;
         self.0.wake.notify_all();
+    }
+
+    /// Build `file`'s pages now, shown as `view` too.
+    pub fn want_view(&self, file: &str, view: &View) {
+        if let View::Device(Some(d)) = view {
+            self.0.devices.lock().unwrap_or_else(PoisonError::into_inner).entry(file.to_string()).or_default().insert(d.clone());
+        }
+        self.want(file);
+    }
+
+    /// The views `file`'s pages are built as.
+    fn views(&self, file: &str) -> Vec<View> {
+        let devices = self.0.devices.lock().unwrap_or_else(PoisonError::into_inner);
+        VIEWS.iter().cloned().chain(devices.get(file).into_iter().flatten().map(|d| View::Device(Some(d.clone())))).collect()
     }
 
     /// The files due to be built, waiting up to `wait` for one.
@@ -193,7 +210,7 @@ fn build_file(app: &App, caches: &mut HashMap<(String, String), ScreenCache>, fi
     };
     let mut n = 0;
     for link in &links {
-        for view in VIEWS {
+        for view in &app.hub.feed().views(file) {
             let cache = caches.entry((link.code.clone(), view.key())).or_default();
             if build_link(app, &doc, link, view, cache)? {
                 n += 1;
@@ -210,7 +227,11 @@ fn build_link(app: &App, doc: &Document, link: &ProtoLink, view: &View, cache: &
     let page = NodeId(link.page);
     let built = prototype::prepare(doc, page, view).map(|d| {
         let mut assets = BlobAssets { blobs: app.blobs.as_ref(), code: &link.code, known: None };
-        let layout = if *view == View::Fill { figcraft_engine::ProtoLayout::Fill } else { figcraft_engine::ProtoLayout::Fit };
+        let layout = match view {
+            View::Fill => figcraft_engine::ProtoLayout::Fill,
+            View::Fit => figcraft_engine::ProtoLayout::Fit,
+            View::Device(_) => figcraft_engine::ProtoLayout::Device,
+        };
         figcraft_engine::prototype_page_as(&d, page, layout, &mut assets, cache)
     });
     match built {

@@ -18,6 +18,7 @@ mod board_tape;
 pub mod colors;
 pub mod comments;
 pub mod design_review;
+pub mod device_body;
 pub mod facilitation;
 pub mod font_record;
 pub mod geometry;

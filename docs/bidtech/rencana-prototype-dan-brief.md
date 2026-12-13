@@ -60,14 +60,16 @@ Link `/e14e0abb/masterkos-dashboard-kos-melati/mastersewa`, Chrome 1400×900:
   - hook hub, thread builder, migrasi 11, blob, rute aset, cadangan wasm;
   - poster layar pertama saat wasm dimuat.
   - Selesai: `apps/bidtech-portal/src/proto_html.rs` (`Feed` diisi hub di `PortalBackend::changed`, thread `proto-html`, tenang 2 s / paling lama 10 s), migrasi 12 `proto_builds` (migrasi 11 dipakai B4), blob `protos/<code>/<hash>.png`, rute `/p/{code}/a/{name}` (immutable), sapu gambar yang tak dipakai. HTML disajikan hanya untuk tampilan yang ada di `VIEWS` (sekarang `fit`) dan bila `left_out` kosong; selain itu presenter wasm. Fill dan device menyusul di A3. Poster ditunda: layar memuat dari A0 sudah menggantikan dialog editor.
-- [ ] **A3 — Tampilan dan teks:**
+- [x] **A3 — Tampilan dan teks:**
   - mode penuhi lebar, muat layar, dan device dengan bingkai;
   - lapisan tertahan dan menempel;
   - teks bisa diseleksi (span transparan per baris dari `figcraft_text::layout_node`).
-- [ ] **A4 — Overlay:**
+  - Selesai 2026-12-13. Bingkai perangkat: geometrinya pindah ke `figcraft_doc::device_body` (bezel, outset, bagian badan, kaca, kamera), dipakai presenter egui (`present/device.rs`) dan ekspor HTML (`Layout::Device`: SVG badan di bawah kotak layar, kaca di atasnya; layar lebih tinggi dari perangkat menggulir di dalamnya; prototipe responsif mengikuti ukuran layar). `file.exportPrototypeHtml {layout: fit|fill|device}`. Portal membangun `?view=device` untuk tiap link; perangkat bernama (`&device=…`) dibangun sejak pertama dibuka.
+- [x] **A4 — Overlay:**
   - tumpukan overlay, posisi (termasuk Manual dan relatif ke pemicu), latar gelap, tutup saat klik di luar;
   - transisi terbalik saat ditutup;
   - Back menutup overlay teratas; navigate membersihkan semua overlay.
+  - Selesai 2026-12-13: `runtime/overlay.js`. Overlay dibuka, ditukar dan ditutup lewat `go()` yang sama dengan navigasi (`ov:k`, `close`), jadi bekerja dari klik, mouse enter/leave, drag, after delay dan program variabel. Hanya while hovering/pressing yang tetap dilaporkan. Posisi mengikuti `overlay_rect`/`anchored_overlay_rect` presenter, termasuk Manual dan relatif ke pemicu (di dalam/luar). Latar dan overlay dipotong ke layar dasar (layar perangkat di tampilan device). Transisi sama dengan presenter dan dibalik saat ditutup; after delay di overlay dihitung sejak overlay dibuka.
 - [ ] **A5 — Video:**
   - elemen `<video>` dengan autoplay, loop dan muted sesuai desain;
   - aksi play/pause/mute/skip;
