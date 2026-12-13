@@ -112,6 +112,136 @@ pub fn prototype_page_as(doc: &Document, page: NodeId, layout: Layout, assets: &
 
 /// The script that keeps fixed and sticky layers in place as their screen scrolls.
 const PIN_SCRIPT: &str = include_str!("export_html/runtime/pin.js");
+/// The script that sizes the selectable text over each screen.
+const TEXT_SCRIPT: &str = include_str!("export_html/runtime/text.js");
+/// The most text lines one screen gets as selectable text.
+const MAX_TEXT_LINES: usize = 4000;
+
+/// A screen's fixed or sticky child: its id, its box, and whether it is sticky.
+type Pinned = (NodeId, Rect, bool);
+
+/// The visible fixed and sticky children of `frame` that show in `area`.
+fn pinned_of(doc: &Document, frame: NodeId, area: Rect) -> Vec<Pinned> {
+    doc.node(frame)
+        .map(|n| n.children.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|c| doc.node(*c))
+        .filter(|c| c.visible && c.scroll_position != ScrollPosition::Scrolls)
+        .filter_map(|c| Some((c.id, doc.world_bounds(c.id)?, c.scroll_position == ScrollPosition::Sticky)))
+        .filter(|(_, r, _)| {
+            let seen = r.intersect(area);
+            seen.width() > 0.0 && seen.height() > 0.0
+        })
+        .collect()
+}
+
+/// Where one export's pictures come from and go.
+struct Pics<'a> {
+    cache: &'a mut ScreenCache,
+    kept: &'a mut HashMap<(NodeId, u64), (Document, String)>,
+    assets: &'a mut dyn Assets,
+}
+
+impl Pics<'_> {
+    fn of(&mut self, doc: &Document, id: NodeId, scale: f64) -> Result<String> {
+        self.cache.picture(self.kept, doc, id, scale, self.assets)
+    }
+
+    /// `frame`'s picture without its `pinned` layers (drawn on their own).
+    fn under(&mut self, doc: &Document, frame: NodeId, pinned: &[Pinned], scale: f64) -> Result<String> {
+        if pinned.is_empty() {
+            return self.of(doc, frame, scale);
+        }
+        let mut under = doc.clone();
+        for (c, ..) in pinned {
+            under.get_mut(*c)?.visible = false;
+        }
+        self.of(&under, frame, scale)
+    }
+}
+
+/// The pinned layers of a screen showing `area`, each a picture with its text and its `links`
+/// (placed in it), and whether any has text.
+fn pinned_html(
+    pics: &mut Pics,
+    doc: &Document,
+    pinned: &[Pinned],
+    links: Vec<String>,
+    area: Rect,
+    scale: f64,
+    budget: &mut usize,
+) -> Result<(String, bool)> {
+    let mut out = String::new();
+    let mut texts = false;
+    let pct = |v: f64, of: f64| v / of * 100.0;
+    for ((c, r, sticky), links) in pinned.iter().zip(links) {
+        let src = pics.of(doc, *c, scale)?;
+        let words = text_spans(doc, *c, &[], *r, budget);
+        texts |= !words.is_empty();
+        let _ = write!(
+            out,
+            "<div class=\"p\" data-pin=\"{}\" style=\"left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%\"><img alt=\"\" src=\"{}\">{words}{links}</div>",
+            if *sticky { "sticky" } else { "fixed" },
+            pct(r.x0 - area.x0, area.width()),
+            pct(r.y0 - area.y0, area.height()),
+            pct(r.width(), area.width()),
+            pct(r.height(), area.height()),
+            attr_escape(&src)
+        );
+    }
+    Ok((out, texts))
+}
+
+/// The lines of the visible text layers under `root` (but not under `skip`), as transparent spans
+/// placed in `base` (percentages of it), for people to select, copy and search. Text that is turned
+/// or on a path stays a picture only.
+fn text_spans(doc: &Document, root: NodeId, skip: &[NodeId], base: Rect, budget: &mut usize) -> String {
+    let mut out = String::new();
+    let mut stack: Vec<NodeId> = doc.node(root).map(|n| n.children.iter().rev().copied().collect()).unwrap_or_default();
+    let pct = |v: f64, of: f64| v / of * 100.0;
+    while let Some(id) = stack.pop() {
+        let Some(n) = doc.node(id) else { continue };
+        if !n.visible || n.opacity <= 0.001 || skip.contains(&id) {
+            continue;
+        }
+        stack.extend(n.children.iter().rev().copied());
+        let NodeKind::Text(t) = &n.kind else { continue };
+        let Some((layout, dy)) = figcraft_text::layout_node(n) else { continue };
+        let [a, b, c, d, e, f] = doc.world_transform(id).as_coeffs();
+        if t.path.is_some() || b.abs() > 1e-6 || c.abs() > 1e-6 || a <= 0.0 || d <= 0.0 {
+            continue;
+        }
+        let chars: Vec<char> = t.characters.chars().collect();
+        for line in &layout.lines {
+            if *budget == 0 {
+                return out;
+            }
+            let text: String = chars.get(line.char_start..line.char_end.min(chars.len())).unwrap_or_default().iter().collect();
+            let text = text.trim_end_matches(['\n', '\r', '\u{2028}', '\u{2029}']);
+            if text.trim().is_empty() || line.height <= 0.0 || line.width <= 0.0 {
+                continue;
+            }
+            let r = Rect::new(a * line.x + e, d * (line.top + dy) + f, a * (line.x + line.width) + e, d * (line.top + dy + line.height) + f);
+            let seen = r.intersect(base);
+            if seen.width() <= 0.0 || seen.height() <= 0.0 {
+                continue;
+            }
+            *budget -= 1;
+            let _ = write!(
+                out,
+                "<span data-k=\"{:.3}\" style=\"left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%\">{}</span>",
+                (t.style.font_size / line.height).clamp(0.3, 1.5),
+                pct(r.x0 - base.x0, base.width()),
+                pct(r.y0 - base.y0, base.height()),
+                pct(r.width(), base.width()),
+                pct(r.height(), base.height()),
+                attr_escape(text)
+            );
+        }
+    }
+    if out.is_empty() { out } else { format!("<div class=\"tx\">{out}</div>") }
+}
 
 /// Longest image side: big desktop frames export below 2x rather than as huge files.
 const MAX_SIDE: f64 = 8192.0;
@@ -603,6 +733,8 @@ fn prototype_html(
         .collect();
     let mut left_out = BTreeSet::new();
     let mut any_pinned = false;
+    let mut any_text = false;
+    let mut budget = MAX_TEXT_LINES;
     let mut screens = Vec::with_capacity(frames.len());
     // Each transition the links play: the key that tells it apart, and its CSS rules.
     let mut motions: Vec<(String, String)> = Vec::new();
@@ -625,30 +757,12 @@ fn prototype_html(
         let scroll = scroll.filter(|_| layout == Layout::Fit);
         // Fixed and sticky layers are drawn on their own, over a picture of the rest, and moved by
         // the page's script as the screen scrolls.
-        let pinned: Vec<(NodeId, Rect, bool)> = doc
-            .get(frame)?
-            .children
-            .iter()
-            .filter_map(|c| doc.node(*c))
-            .filter(|c| c.visible && c.scroll_position != ScrollPosition::Scrolls)
-            .filter_map(|c| Some((c.id, doc.world_bounds(c.id)?, c.scroll_position == ScrollPosition::Sticky)))
-            .filter(|(_, r, _)| {
-                let seen = r.intersect(area);
-                seen.width() > 0.0 && seen.height() > 0.0
-            })
-            .collect();
+        let pinned = pinned_of(&doc, frame, area);
         // The links on each pinned layer, placed in it so they move with it.
         let mut pin_links = vec![String::new(); pinned.len()];
         let scale = (MAX_SIDE / area.width().max(area.height())).min(2.0);
-        let src = if pinned.is_empty() {
-            cache.picture(&mut kept, &doc, frame, scale, assets)?
-        } else {
-            let mut under = doc.clone();
-            for (c, ..) in &pinned {
-                under.get_mut(*c)?.visible = false;
-            }
-            cache.picture(&mut kept, &under, frame, scale, assets)?
-        };
+        let mut pics = Pics { cache: &mut *cache, kept: &mut kept, assets: &mut *assets };
+        let src = pics.under(&doc, frame, &pinned, scale)?;
         let name = attr_escape(&doc.get(frame)?.name);
         let (w, h) = (area.width(), area.height());
         let (vw, vh) = scroll.map_or((w, h), |(view, _)| view);
@@ -684,6 +798,8 @@ fn prototype_html(
         } else {
             let _ = write!(s, "{img} class=\"m\">");
         }
+        // The screen's text goes here, over the picture and under the links.
+        let words_at = s.len();
         for (node, r) in crate::proto_run::hotspots(&doc, frame) {
             // Layers past the image (a frame that doesn't clip its content) have nothing drawn
             // there: their links stay inside the image, so they don't stretch what scrolls.
@@ -695,39 +811,7 @@ fn prototype_html(
             if links.is_empty() {
                 continue;
             }
-            let mut attrs = drag_way_attr(drag_way);
-            for (on, link) in &links {
-                let name = on.attr();
-                let _ = match (on, link) {
-                    // A click is a link, with its transition classes.
-                    (On::Click, link) => write!(attrs, " {}", link_attrs(link, &groups, &mut motions)),
-                    (_, Link::Screen(j, ..)) => write!(attrs, " data-{name}=\"#s{j}\""),
-                    (_, Link::Back) => write!(attrs, " data-{name}=\"back\""),
-                    (_, Link::Run(k)) => write!(attrs, " data-{name}-run=\"{k}\""),
-                    // Only a click has a press.
-                    (_, Link::Press { .. }) => Ok(()),
-                    (_, Link::Url { url, new_tab }) => {
-                        write!(attrs, " data-{name}=\"{}\"{}", attr_escape(url), if *new_tab { format!(" data-{name}-blank") } else { String::new() })
-                    }
-                };
-                // A pointer link's transition and its reverse: `data-enter-t` and so on. While
-                // hovering and while pressing show at once.
-                if let Link::Screen(_, (tr, ms, easing), section) = *link
-                    && *on != On::Click
-                {
-                    if matches!(on, On::Enter | On::Leave | On::Drag) {
-                        for (attr, tr) in [("t", tr), ("r", tr.reversed())] {
-                            if tr != Transition::Instant {
-                                let _ = write!(attrs, " data-{name}-{attr}=\"{}\"", motion_class(&mut motions, tr, ms, easing));
-                            }
-                        }
-                    }
-                    // The section it goes to, as a click's `data-g`.
-                    if let Some(g) = section.and_then(|g| groups.get(&g)) {
-                        let _ = write!(attrs, " data-{name}-g=\"{g}\"");
-                    }
-                }
-            }
+            let attrs = hotspot_attrs(&links, drag_way, &groups, &mut motions);
             let pct = |v: f64, of: f64| v / of * 100.0;
             let holder = pinned.iter().position(|(c, ..)| node == *c || doc.ancestors(node).contains(c));
             let (into, base) = match holder {
@@ -744,20 +828,14 @@ fn prototype_html(
                 pct(r.height(), base.height())
             );
         }
-        for ((c, r, sticky), links) in pinned.iter().zip(pin_links) {
-            let src = cache.picture(&mut kept, &doc, *c, scale, assets)?;
-            let pct = |v: f64, of: f64| v / of * 100.0;
-            let _ = write!(
-                s,
-                "<div class=\"p\" data-pin=\"{}\" style=\"left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%\"><img alt=\"\" src=\"{}\">{links}</div>",
-                if *sticky { "sticky" } else { "fixed" },
-                pct(r.x0 - area.x0, w),
-                pct(r.y0 - area.y0, h),
-                pct(r.width(), w),
-                pct(r.height(), h),
-                attr_escape(&src)
-            );
-        }
+        // Its text, selectable: under the links, so a click still follows them.
+        let pinned_ids: Vec<NodeId> = pinned.iter().map(|(c, ..)| *c).collect();
+        let words = text_spans(&doc, frame, &pinned_ids, area, &mut budget);
+        any_text |= !words.is_empty();
+        s.insert_str(words_at, &words);
+        let (layers, texts) = pinned_html(&mut pics, &doc, &pinned, pin_links, area, scale, &mut budget)?;
+        any_text |= texts;
+        s.push_str(&layers);
         if scroll.is_some() {
             s.push_str("</div></div>");
         }
@@ -790,15 +868,55 @@ fn prototype_html(
          .s a.late{{left:50%;bottom:12px;transform:translateX(-50%);max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;\
          padding:8px 12px;border-radius:6px;background:#fff;color:#000;box-shadow:0 1px 4px #0006;font:13px system-ui,sans-serif}}\
          .s.out{{display:block!important;position:absolute;pointer-events:none;clip-path:var(--clip,none)}}.s.in{{overflow:hidden;z-index:1}}\
-         .s.in a,.s.out a{{visibility:hidden;pointer-events:none}}.p{{position:absolute;z-index:1}}\
+         .s.in a,.s.out a{{visibility:hidden;pointer-events:none}}.p{{position:absolute;z-index:1}}.tx span{{position:absolute;color:transparent;white-space:pre;line-height:1;transform-origin:0 0;font-family:sans-serif;cursor:text}}.tx span::selection{{background:#0d99ff55}}.s.in .tx,.s.out .tx{{display:none}}\
          body.fill{{display:block;overflow-x:hidden;overflow-y:auto}}body.fill .s{{overflow:hidden}}{motion_css}\
-         </style></head><body{}>{body}<script>{var_script}{NAV_SCRIPT}{}</script></body></html>",
+         </style></head><body{}>{body}<script>{var_script}{NAV_SCRIPT}{}{}</script></body></html>",
         attr_escape(&doc.name),
         background.to_css_hex(),
         if layout == Layout::Fill { " class=\"fill\"" } else { "" },
         if any_pinned { PIN_SCRIPT } else { "" },
+        if any_text { TEXT_SCRIPT } else { "" },
     );
     Ok((html, frames.len(), left_out.into_iter().collect()))
+}
+
+/// The attributes of a hotspot's link element for its `links` (one per trigger), its drag way
+/// and their transitions and sections.
+fn hotspot_attrs(links: &[(On, Link)], drag_way: Option<Direction>, groups: &HashMap<NodeId, usize>, motions: &mut Vec<(String, String)>) -> String {
+    let mut attrs = drag_way_attr(drag_way);
+    for (on, link) in links {
+        let name = on.attr();
+        let _ = match (on, link) {
+            // A click is a link, with its transition classes.
+            (On::Click, link) => write!(attrs, " {}", link_attrs(link, groups, motions)),
+            (_, Link::Screen(j, ..)) => write!(attrs, " data-{name}=\"#s{j}\""),
+            (_, Link::Back) => write!(attrs, " data-{name}=\"back\""),
+            (_, Link::Run(k)) => write!(attrs, " data-{name}-run=\"{k}\""),
+            // Only a click has a press.
+            (_, Link::Press { .. }) => Ok(()),
+            (_, Link::Url { url, new_tab }) => {
+                write!(attrs, " data-{name}=\"{}\"{}", attr_escape(url), if *new_tab { format!(" data-{name}-blank") } else { String::new() })
+            }
+        };
+        // A pointer link's transition and its reverse: `data-enter-t` and so on. While
+        // hovering and while pressing show at once.
+        if let Link::Screen(_, (tr, ms, easing), section) = *link
+            && *on != On::Click
+        {
+            if matches!(on, On::Enter | On::Leave | On::Drag) {
+                for (attr, tr) in [("t", tr), ("r", tr.reversed())] {
+                    if tr != Transition::Instant {
+                        let _ = write!(attrs, " data-{name}-{attr}=\"{}\"", motion_class(motions, tr, ms, easing));
+                    }
+                }
+            }
+            // The section it goes to, as a click's `data-g`.
+            if let Some(g) = section.and_then(|g| groups.get(&g)) {
+                let _ = write!(attrs, " data-{name}-g=\"{g}\"");
+            }
+        }
+    }
+    attrs
 }
 
 /// The way an on drag must go to start its directional transition, `data-drag-d` (mostly left,

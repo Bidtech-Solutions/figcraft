@@ -1692,3 +1692,27 @@ fn a_page_exported_again_draws_only_the_screens_that_changed() {
     assert_eq!(cache.drawn, 1, "only the screen with the new layer");
     assert_ne!(edited.html, first.html);
 }
+
+#[test]
+fn a_screens_text_is_there_to_select_line_by_line_over_its_picture() {
+    let mut s = Session::new();
+    let a = idv(&ex(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 200, "height": 200, "name": "Home"})));
+    ex(&mut s, "text.create", json!({"text": "Tagihan & <bulan> ini", "parent": a, "x": 20, "y": 30, "props": {"fontSize": 20}}));
+    let wrapped = idv(&ex(
+        &mut s,
+        "text.create",
+        json!({"text": "Kamar 101 Kamar 102 Kamar 103 Kamar 104", "parent": a, "x": 20, "y": 100, "props": {"fontSize": 16}}),
+    ));
+    ex(&mut s, "node.set", json!({"ids": [wrapped], "props": {"textAutoResize": "height", "width": 80}}));
+    let hidden = idv(&ex(&mut s, "text.create", json!({"text": "Rahasia", "parent": a, "x": 20, "y": 160})));
+    ex(&mut s, "node.set", json!({"ids": [hidden], "props": {"visible": false}}));
+    let html = html_of(&ex(&mut s, "file.exportPrototypeHtml", json!({})));
+    let home = screen(&html, 0);
+    let words = &home[home.find("<div class=\"tx\">").expect("the screen's text")..];
+    assert!(words.contains(">Tagihan &amp; &lt;bulan&gt; ini</span>"), "escaped: {words}");
+    let spans = words.matches("<span").count();
+    assert!(spans >= 3, "a line each, the wrapped text on more than one: {words}");
+    assert!(!words.contains("Rahasia"), "hidden text stays hidden");
+    assert!(home.find("<div class=\"tx\">").unwrap() > home.find("class=\"m\"").unwrap(), "over the picture");
+    assert!(html.contains("s.dataset.k"), "the script that sizes it");
+}
