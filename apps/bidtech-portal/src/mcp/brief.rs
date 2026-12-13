@@ -7,7 +7,7 @@ use figcraft_engine::doc::StyleKind;
 use serde_json::{Value, json};
 
 use super::Worker;
-use crate::brief::{Brief, DesignSystem, FIELDS, MAX_EXTRA, Mode, Source, Via, layer};
+use crate::brief::{Brief, DesignSystem, FIELDS, MAX_EXTRA, Mode, Source, Tier, Via, layer};
 use crate::roles::Role;
 
 /// The tools that build: the first of them in a session is reminded of an empty brief.
@@ -18,13 +18,12 @@ pub(super) const FIRST: &str = "For a new design request, call design_brief firs
 
 /// The tool, as `tools/list` offers it.
 pub(super) fn tools() -> Vec<Value> {
-    let fields: Vec<String> = FIELDS.iter().map(|f| format!("{} ({})", f.key, f.tier.id())).collect();
     vec![json!({
         "name": "design_brief",
         "title": "Design brief",
-        "description": format!("The open file's design brief: what the design is for and looks like, kept on the portal for later sessions and other agents. Call it first for any new design request, then follow `next`. Each field remembers its source: user (the person said it), chosen (the person picked one of your options) or assumed (you decided), and `via`: elicitation or form (the person's own answer in a form) or agent (you saved it), or editor (the person edited the \"Design brief\" layer on the design system page, which the portal keeps in step with the brief). `readiness` lists what is missing by tier and whether the file has a design system (the page \"00 · Design System\" that `design.system` makes, or variables, or an older \"Design System\" frame). Modes: guided (default: ask first), autopilot (the person won't be asked: decide, mark it assumed), systematic (they gave a detailed spec: ask only for what is missing; minimal neutral defaults, marked assumed, for the rest). `next.step` goes ask → design-system → build → check → review → done. Pass back `version` from the last answer when you change it: a change from an older version is refused. Fields: {}. Guide: bidtech://guide/design-brief.\n\nExamples: `design_brief {{}}` reads it; `design_brief {{\"set\": {{\"purpose\": \"Kelola kos: kamar, penyewa, tagihan\", \"platform\": \"web\", \"pages\": [\"Beranda\", \"Kamar\", \"Tagihan\"]}}, \"source\": \"user\"}}`; `design_brief {{\"set\": {{\"palette\": {{\"value\": \"Teal tenang: #0F766E, #F0FDFA, aksen #F59E0B\", \"source\": \"chosen\"}}}}, \"asked\": true}}`; `design_brief {{\"mode\": \"autopilot\"}}` when the person says skip or \"terserah\".", fields.join(", ")),
+        "description": description(),
         "inputSchema": {"type": "object", "properties": {
-            "set": {"type": "object", "description": "fields to set: a value, {value, source?, note?}, or null to clear (lists: features, pages, references, rules, decisions; text by name: pageContents, components (by page), flows (by flow name: its steps); platform: web|mobile|responsive; designSystem: {status: none|exists|made, frame?}; system: the spec for design.system; built: frame ids by page; review: [{stage check|ux, severity, finding, case?, page?, frame?, status open|fixed|accepted}]; stages: [check, review]). Placeholders (-, tbd, terserah, none) are refused: decide and mark it assumed instead"},
+            "set": {"type": "object", "description": "fields to set, each a value in the field's format (the tool's description lists them), {value, source?, note?}, or null to clear it. Placeholders (-, tbd, terserah, none) are refused: decide and mark it assumed instead"},
             "source": {"type": "string", "enum": ["user", "chosen", "assumed"], "description": "where the values in `set` came from (default user)"},
             "mode": {"type": "string", "enum": ["guided", "autopilot", "systematic"]},
             "asked": {"type": "boolean", "description": "you asked the person a round of questions"},
@@ -33,6 +32,32 @@ pub(super) fn tools() -> Vec<Value> {
         }, "additionalProperties": false},
         "annotations": super::annotations("Design brief", false, false),
     })]
+}
+
+/// The tool's description: the cycle, every field by tier with its format (from [`FIELDS`]),
+/// what an answer holds, and examples.
+fn description() -> String {
+    let tiers: Vec<String> = [Tier::Core, Tier::Identity, Tier::Detail, Tier::Lifecycle]
+        .iter()
+        .map(|t| {
+            let fields: Vec<String> = FIELDS.iter().filter(|f| f.tier == *t).map(|f| format!("{}: {}", f.key, f.shape())).collect();
+            format!("- {}: {}", t.id(), fields.join("; "))
+        })
+        .collect();
+    format!(
+        "The open file's design brief: what the design is for and looks like, kept on the portal for later sessions, other agents and the people in the file. Call it first for any new design request, then do what `next` says.\n\n\
+Cycle (`next.step`): ask (gather the fields in `next.ask`: ask_user, or ask in the chat) → design-system (design.system with the brief's `system` spec, then design.components) → build (make each page's frames; save their ids in `built`, what you assumed in the detail fields as assumed, and your own calls in `decisions`) → check (design.audit and proto.check on the built frames: save each finding in `review` with stage check, fix them, then `stages`: [check]) → review (go through each page and flow for the cases empty, error, loading, long text, first use, no permission, slow network: findings with stage ux, then `stages`: [check, review]) → done (no open high finding left).\n\n\
+Fields by tier, with the format `set` takes (any field also takes {{value, source?, note?}}, and null clears it); lifecycle fields are yours to keep as you work and are never asked:\n{}\n\n\
+Each field keeps its `source`: user (the person said it), chosen (they picked one of your options) or assumed (you decided), and `via`: elicitation or form (their answer in a form, saved by the portal), agent (you saved it) or editor (they edited the brief's layer). Modes: guided (default: ask first), autopilot (the person won't be asked: decide, mark it assumed), systematic (they gave a detailed spec: ask only what is missing; minimal neutral defaults, marked assumed, for the rest). Placeholders (-, tbd, todo, terserah, bebas, whatever, none, one character) don't fill a field and are refused; none is an answer only for logo, references and rules. If the person left it to you, decide and save it with source assumed.\n\n\
+The answer: mode, `version`, rounds, `brief` by tier, `readiness` (missing by tier, assumed, the file's design system: the page \"00 · Design System\", variables, styles, components, or an older \"Design System\" frame), `next`, and `layer`: the id of the \"Design brief\" text layer the portal writes on the design system page for people to read and edit. Their edits come back on your next call as source user via editor, named in `notes`. Pass `version` back with each change: when someone saved the brief since you read it, nothing is saved and the answer has `refused` (why) and the brief as it is now: redo your change on it with its version. Guide: bidtech://guide/design-brief; a file that has a system already: bidtech://guide/design-system.\n\n\
+Examples:\n\
+- read: `design_brief {{}}`\n\
+- save what the person said: `design_brief {{\"version\": 3, \"set\": {{\"purpose\": \"Kelola kos: kamar, penyewa, tagihan\", \"platform\": \"web\", \"pages\": [\"Beranda\", \"Kamar\", \"Tagihan\"], \"palette\": {{\"value\": \"Teal tenang: #0F766E, aksen #F59E0B\", \"source\": \"chosen\"}}}}, \"source\": \"user\", \"asked\": true}}`\n\
+- mark what is built: `design_brief {{\"version\": 7, \"set\": {{\"built\": {{\"Beranda\": [120], \"Tagihan\": [188]}}, \"decisions\": [\"Tagihan sorted by due date\"]}}, \"source\": \"assumed\"}}`\n\
+- save the check's findings: `design_brief {{\"version\": 8, \"set\": {{\"review\": [{{\"stage\": \"check\", \"severity\": \"high\", \"finding\": \"Pay button text fails contrast (2.9:1)\", \"page\": \"Tagihan\", \"frame\": 188, \"status\": \"fixed\"}}], \"stages\": [\"check\"]}}, \"source\": \"assumed\"}}`\n\
+- the person says skip or \"terserah\": `design_brief {{\"mode\": \"autopilot\"}}`",
+        tiers.join("\n")
+    )
 }
 
 /// What the document has of a design system: the page `00 · Design System` (what `design.system`

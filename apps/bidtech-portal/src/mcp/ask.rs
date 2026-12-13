@@ -72,6 +72,7 @@ impl Caps {
 
 /// The tools, as `tools/list` offers them to this client.
 pub(super) fn tools(caps: &Caps) -> Vec<Value> {
+    let askable: Vec<&str> = crate::brief::FIELDS.iter().filter(|f| f.askable()).map(|f| f.key).collect();
     let option = json!({"type": "object", "properties": {
         "label": {"type": "string", "description": "short, e.g. \"Teal tenang\""},
         "description": {"type": "string", "description": "what it means, e.g. \"rapi, terpercaya\""},
@@ -80,7 +81,7 @@ pub(super) fn tools(caps: &Caps) -> Vec<Value> {
     let mut ask = json!({
         "name": "ask_user",
         "title": "Ask the person",
-        "description": "Put a round of design questions to the person (at most 5, up to 4 options each, always with room for their own answer) in the best way this client allows: a form the client draws (the answers come back in this call), the portal's form in the chat (palettes as swatches, fonts as samples; the answers arrive later as a message from the person and in design_brief), or numbered text for you to paste into the chat. The answer's `via` says which: elicitation, form or text. Use it only when you have no question form of your own; ask in the person's language (`lang`). Give a question a brief `field` to save its answer there (source chosen, or user for their own words). Each way of asking offers the person \"skip, decide for me\" and \"ask me more\". Only their skip switches the brief to autopilot; a form they close or decline is not a skip: this call then gives you `text` to ask in the chat instead.\n\nExample: `ask_user {\"lang\": \"id\", \"questions\": [{\"id\": \"palette\", \"field\": \"palette\", \"question\": \"Warna apa yang cocok untuk aplikasi kos Anda?\", \"options\": [{\"label\": \"Teal tenang\", \"description\": \"rapi, terpercaya\", \"preview\": {\"type\": \"palette\", \"colors\": [\"#0F766E\", \"#F0FDFA\", \"#F59E0B\"]}}, {\"label\": \"Biru profesional\", \"description\": \"formal, jelas\", \"preview\": {\"type\": \"palette\", \"colors\": [\"#1D4ED8\", \"#EFF6FF\", \"#F97316\"]}}]}, {\"id\": \"pages\", \"field\": \"pages\", \"kind\": \"multi\", \"question\": \"Halaman apa saja?\", \"options\": [{\"label\": \"Beranda\"}, {\"label\": \"Kamar\"}, {\"label\": \"Penyewa\"}, {\"label\": \"Tagihan\"}]}]}`.",
+        "description": "Put a round of design questions to the person (at most 5, up to 4 options each, always with room for their own answer) in the best way this client allows: a form the client draws (the answers come back in this call), the portal's form in the chat (palettes as swatches, fonts as samples; the answers arrive later as a message from the person and in design_brief), or numbered text for you to paste into the chat. The answer's `via` says which: elicitation, form or text. Use it only when you have no question form of your own; ask in the person's language (`lang`). Give a question a brief `field` to save its answer there (source chosen, or user for their own words). Each way of asking offers the person \"skip, decide for me\" and \"ask me more\". Only their skip switches the brief to autopilot; a form they close or decline is not a skip: this call then gives you `text` to ask in the chat instead.\n\nWith the brief: an answer to a question with a `field` is saved into the brief by the portal as soon as it arrives (source chosen when they picked an option, user for their own words; via elicitation or form) and counts as a round asked: don't save it again with design_brief, read it to go on. An answer without a field comes back only to you. Declined or closed: nothing is saved and the mode stays; ask the same in the chat from `text` and save what they say with design_brief (source user). Skipped: the brief goes to autopilot (systematic stays systematic) and nothing more is asked. \"Ask me more\" allows one more round past the usual two.\n\nExample: `ask_user {\"lang\": \"id\", \"questions\": [{\"id\": \"palette\", \"field\": \"palette\", \"question\": \"Warna apa yang cocok untuk aplikasi kos Anda?\", \"options\": [{\"label\": \"Teal tenang\", \"description\": \"rapi, terpercaya\", \"preview\": {\"type\": \"palette\", \"colors\": [\"#0F766E\", \"#F0FDFA\", \"#F59E0B\"]}}, {\"label\": \"Biru profesional\", \"description\": \"formal, jelas\", \"preview\": {\"type\": \"palette\", \"colors\": [\"#1D4ED8\", \"#EFF6FF\", \"#F97316\"]}}]}, {\"id\": \"pages\", \"field\": \"pages\", \"kind\": \"multi\", \"question\": \"Halaman apa saja?\", \"options\": [{\"label\": \"Beranda\"}, {\"label\": \"Kamar\"}, {\"label\": \"Penyewa\"}, {\"label\": \"Tagihan\"}]}]}`.",
         "inputSchema": {"type": "object", "properties": {
             "lang": {"type": "string", "description": "the person's language: id, en, … (the form's own words are Indonesian or English)"},
             "questions": {"type": "array", "maxItems": MAX_QUESTIONS, "items": {"type": "object", "properties": {
@@ -89,7 +90,7 @@ pub(super) fn tools(caps: &Caps) -> Vec<Value> {
                 "kind": {"type": "string", "enum": ["single", "multi", "text"], "description": "pick one (default), pick several, or write"},
                 "options": {"type": "array", "maxItems": MAX_OPTIONS, "items": option},
                 "allowCustom": {"type": "boolean", "description": "room for their own answer (default true)"},
-                "field": {"type": "string", "description": "a design_brief field the answer goes into (purpose, audience, platform, pages, appName, logo, palette, fonts, style, references, layouts, features)"},
+                "field": {"type": "string", "description": format!("a design_brief field the answer is saved into: {}", askable.join(", "))},
             }, "required": ["id", "question"]}},
         }, "required": ["questions"], "additionalProperties": false},
         "annotations": super::annotations("Ask the person", false, false),
@@ -101,7 +102,7 @@ pub(super) fn tools(caps: &Caps) -> Vec<Value> {
         out.push(json!({
             "name": "brief_answers",
             "title": "Save form answers",
-            "description": "The portal's question form sends the person's answers with this; agents don't call it.",
+            "description": "The portal's question form sends the person's answers with this; agents don't call it. Answers go into the brief fields their questions name (source chosen or user, via form) and count as a round; skipped puts the brief in autopilot; more allows another round. A form is answered once and expires.",
             "inputSchema": {"type": "object", "properties": {
                 "ask": {"type": "string"},
                 "answers": {"type": "object", "description": "by question id: {choices: [labels], other: text}"},

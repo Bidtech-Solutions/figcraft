@@ -1705,6 +1705,10 @@ async fn the_first_build_with_an_empty_brief_is_reminded_once_and_a_systematic_b
     assert!(got["result"]["messages"][0]["content"]["text"].as_str().unwrap_or_default().contains("aplikasi kos"), "{got}");
     let tools = rpc(&w, &ada, &s, "tools/list", json!({})).await;
     assert!(tool_named(&tools, "batch").unwrap()["description"].as_str().unwrap().contains("design_brief"));
+    // An agent learns the brief's fields from this text: a field added to FIELDS shows in it.
+    let described = tool_named(&tools, "design_brief").unwrap()["description"].as_str().unwrap().to_string();
+    let missing: Vec<&str> = bidtech_portal::brief::FIELDS.iter().map(|f| f.key).filter(|k| !described.contains(&format!("{k}: "))).collect();
+    assert!(missing.is_empty(), "design_brief's description leaves out {missing:?}");
 }
 
 const ROUND: &str = r##"{"lang": "id", "questions": [

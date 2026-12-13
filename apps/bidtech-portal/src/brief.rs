@@ -159,6 +159,24 @@ impl Field {
         self.kind == Kind::List
     }
 
+    /// The value `set` takes for the field, as the tool's description shows it.
+    pub fn shape(&self) -> &'static str {
+        match (self.kind, self.key) {
+            (Kind::Text, _) => "text",
+            (Kind::Platform, _) => "web|mobile|responsive",
+            (Kind::List, _) => "[text]",
+            (Kind::Map, "flows") => "{flow name: \"Screen → Screen → …\"}",
+            (Kind::Map, _) => "{page name: text}",
+            (Kind::DesignSystem, _) => "{status: none|exists|made, frame?: id}",
+            (Kind::Object, _) => "{the spec design.system takes: primary, accent, neutral, headingFont, bodyFont, radius, spacing, modes, …}",
+            (Kind::Built, _) => "{page name: [frame id]}",
+            (Kind::Review, _) => {
+                "[{stage: check|ux, severity: high|medium|low, finding: text, case?: text, page?: name, frame?: id, status?: open|fixed|accepted}]"
+            }
+            (Kind::Stages, _) => "[check|review]",
+        }
+    }
+
     /// Whether a question can fill the field (text, a list, or the platform).
     pub fn askable(&self) -> bool {
         self.tier != Tier::Lifecycle && matches!(self.kind, Kind::Text | Kind::List | Kind::Platform)
