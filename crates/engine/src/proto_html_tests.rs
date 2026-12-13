@@ -567,7 +567,7 @@ fn a_vertically_scrolling_frame_scrolls_in_a_box_with_its_links() {
     assert!(style(&html).contains(&format!("{push} .out .m{{transform:translate(-100%,0%)}}")), "{}", style(&html));
     assert!(style(&html).contains(".v{width:100%;height:100%}") && style(&html).contains(".v:focus-visible{outline:"), "{}", style(&html));
     assert!(!style(&html).contains("scrollbar"), "the browser's scrollbars stay: {}", style(&html));
-    assert!(screen(&html, 1).contains("<img alt=\"Frame") && screen(&html, 1).contains("\" class=\"m\">"), "{}", screen(&html, 1));
+    assert!(screen(&html, 1).contains("<img loading=\"lazy\" alt=\"Frame") && screen(&html, 1).contains("\" class=\"m\">"), "{}", screen(&html, 1));
     let warnings = r["warnings"].to_string();
     assert!(!warnings.contains("fixed and sticky") && !warnings.contains("scrolling"), "{warnings}");
 }
@@ -604,6 +604,17 @@ fn a_sticky_layer_and_its_links_move_together() {
     let pin = &feed[feed.find("data-pin=\"sticky\"").expect("the sticky bar on its own")..];
     let link = &pin[pin.find("<a href=\"#s1\"").expect("its link inside it")..];
     assert!(link.contains("left:50.000%;top:0.000%;width:50.000%;height:100.000%"), "placed in the bar: {link}");
+}
+
+#[test]
+fn only_the_start_screens_pictures_load_with_the_page() {
+    let mut s = Session::new();
+    tall_content(&mut s);
+    let html = html_of(&ex(&mut s, "file.exportPrototypeHtml", json!({})));
+    let (start, other) = (screen(&html, 0), screen(&html, 1));
+    assert!(start.contains("<img ") && !start.contains("loading=\"lazy\""), "{start}");
+    assert!(other.contains("<img loading=\"lazy\""), "{other}");
+    assert!(html.contains("i.loading='eager'"), "the page fetches the screens the one shown links to");
 }
 
 #[test]

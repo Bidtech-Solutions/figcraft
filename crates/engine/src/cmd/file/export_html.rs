@@ -1020,7 +1020,9 @@ fn prototype_html(
     cache.screens = kept;
     // The start screen goes last: it shows until a screen before it is the URL's target.
     screens.sort_by_key(|(i, _)| *i == start);
-    let body: String = screens.into_iter().map(|(_, s)| s).collect();
+    // Only the start screen's pictures load with the page: the others load as their screen shows,
+    // or before, as the page's script fetches those of the screens the one shown links to.
+    let body: String = screens.into_iter().map(|(i, s)| if i == start { s } else { s.replace("<img ", "<img loading=\"lazy\" ") }).collect();
     let body = match (layout, &device) {
         (Layout::Device, Some(d)) => device_shell(d, &settings, background, &body),
         _ => body,
