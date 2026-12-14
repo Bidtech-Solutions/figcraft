@@ -1405,17 +1405,59 @@ fn text_bound_to_a_variable_the_prototype_changes_shows_it_as_text_out_of_the_pi
     let warnings = r["warnings"].to_string();
     assert!(!warnings.contains("bound to variables"), "{warnings}");
 
-    // A fill bound to a colour the prototype sets keeps its look, and says so.
+    // A size bound to a variable the prototype changes keeps its look, and says so.
     let dot = idv(&ex(&mut s, "shape.rectangle", json!({"x": 100, "y": 60, "width": 10, "height": 10, "parent": home})));
-    ex(&mut s, "variable.bind", json!({"ids": [dot], "field": "fill", "variable": "brand"}));
-    let state = s.doc().unwrap().variables.collections[0].clone();
-    ex(
-        &mut s,
-        "proto.interaction.add",
-        json!({"id": plus, "action": {"type": "setVariableMode", "collection": state.id, "mode": state.modes[0].id}}),
-    );
+    ex(&mut s, "variable.bind", json!({"ids": [dot], "field": "width", "variable": "count"}));
+    ex(&mut s, "proto.interaction.add", json!({"id": plus, "action": {"type": "setVariable", "variable": "count", "expression": "count + 1"}}));
     let warnings = ex(&mut s, "file.exportPrototypeHtml", json!({}))["warnings"].to_string();
     assert!(warnings.contains("bound to variables the prototype changes"), "{warnings}");
+}
+
+#[test]
+fn layers_whose_look_follows_a_variable_are_drawn_once_per_value_and_shown_by_it() {
+    let mut s = Session::new();
+    let home = idv(&ex(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 200, "height": 100, "name": "Home"})));
+    ex(&mut s, "variable.createCollection", json!({"name": "State"}));
+    ex(&mut s, "variable.create", json!({"collection": "State", "name": "open", "type": "boolean", "value": false}));
+    ex(&mut s, "variable.create", json!({"collection": "State", "name": "tint", "type": "color", "value": "#ff0000"}));
+    ex(&mut s, "variable.create", json!({"collection": "State", "name": "label", "type": "string", "value": "Hi"}));
+    let badge = idv(&ex(&mut s, "shape.rectangle", json!({"x": 10, "y": 10, "width": 20, "height": 20, "parent": home, "name": "Badge"})));
+    ex(&mut s, "variable.bind", json!({"ids": [badge], "field": "visible", "variable": "open"}));
+    let swatch = idv(&ex(&mut s, "shape.rectangle", json!({"x": 50, "y": 10, "width": 20, "height": 20, "parent": home, "name": "Swatch"})));
+    ex(&mut s, "variable.bind", json!({"ids": [swatch], "field": "fills/0/color", "variable": "tint"}));
+    let text = idv(&ex(&mut s, "text.create", json!({"x": 20, "y": 60, "text": "Hi", "parent": home, "name": "Label"})));
+    ex(&mut s, "variable.bind", json!({"ids": [text], "field": "characters", "variable": "label"}));
+    ex(&mut s, "variable.bind", json!({"ids": [text], "field": "fills/0/color", "variable": "tint"}));
+    let go = idv(&ex(&mut s, "shape.rectangle", json!({"x": 150, "y": 10, "width": 20, "height": 20, "parent": home, "name": "Go"})));
+    let actions = json!([
+        {"type": "setVariable", "variable": "open", "expression": "not open"},
+        {"type": "setVariable", "variable": "tint", "value": "#0000ff"},
+        {"type": "setVariable", "variable": "label", "value": "Bye"},
+    ]);
+    ex(&mut s, "proto.interaction.add", json!({"id": go, "actions": actions}));
+    let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
+    let warnings = r["warnings"].to_string();
+    assert!(!warnings.contains("bound to variables") && !warnings.contains("colour"), "{warnings}");
+    let html = html_of(&r);
+    let home_html = screen(&html, 0);
+    let vars = &s.doc().unwrap().variables.variables;
+    let (open, tint) = (&vars[0].id, &vars[1].id);
+    let looks = |var: &str| home_html.matches(&format!("data-x=\"{var}\"")).count();
+    // Shown only when open: one picture, off at first; the swatch in red (shown) and in blue.
+    assert_eq!(looks(open), 1, "{home_html}");
+    assert!(home_html.contains(&format!("<img class=\"vl\" alt=\"\" data-x=\"{open}\" data-k=\"true\"")), "{home_html}");
+    assert_eq!(looks(tint), 2, "{home_html}");
+    assert!(home_html.contains(&format!("<img class=\"vl on\" alt=\"\" data-x=\"{tint}\" data-k=\"&quot;#FF0000&quot;\"")), "{home_html}");
+    assert!(home_html.contains("data-k=\"&quot;#0000FF&quot;\""), "{home_html}");
+    // The text's colour follows the colour variable; the script sets colours as values.
+    assert!(home_html.contains(&format!("data-c=\"{tint}\"")), "{home_html}");
+    assert!(html.contains("\"#0000FF\""), "the colour the button sets is in the page's program");
+    // The pictures of the screen leave the layers out: with nothing changing them, it differs.
+    let without = img_src(home_html);
+    ex(&mut s, "proto.interaction.remove", json!({"id": go, "index": 0}));
+    let html = html_of(&ex(&mut s, "file.exportPrototypeHtml", json!({})));
+    assert!(!screen(&html, 0).contains("class=\"vl"), "{}", screen(&html, 0));
+    assert_ne!(img_src(screen(&html, 0)), without);
 }
 
 #[test]
@@ -1465,7 +1507,7 @@ fn variables_start_in_the_frames_modes_and_set_variable_mode_switches_them() {
 }
 
 #[test]
-fn mouse_enter_and_delays_run_their_variables_and_colours_are_reported() {
+fn mouse_enter_and_delays_run_their_variables_and_set_colours() {
     let mut s = Session::new();
     let (home, [.., go]) = if_else_prototype(&mut s);
     let hot = idv(&ex(&mut s, "shape.rectangle", json!({"x": 10, "y": 60, "width": 20, "height": 20, "parent": home, "name": "Hot"})));
@@ -1482,7 +1524,7 @@ fn mouse_enter_and_delays_run_their_variables_and_colours_are_reported() {
     let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
     let html = html_of(&r);
     assert!(screen(&html, 0).contains("<a hidden data-after=\"1000\" href=\"#\" role=\"button\" data-run=\""), "{html}");
-    assert!(r["warnings"].to_string().contains("colour variables"), "{}", r["warnings"]);
+    assert!(!r["warnings"].to_string().contains("colour"), "colour variables play: {}", r["warnings"]);
 
     let Some(r) = play(&html, "point('s0', 'Hot'); step(1000, 'delayed');") else { return };
     assert_eq!(r["delayed"]["hash"], "#s1", "mouse enter set the variable the delay's conditional reads: {r}");

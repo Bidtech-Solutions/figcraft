@@ -468,7 +468,7 @@ const NAV_SCRIPT: &str = include_str!("export_html/runtime/nav.js");
 const VAR_SCRIPT: &str = include_str!("export_html/runtime/vars.js");
 
 /// What set variable and set variable mode can't change in the page.
-const COLOURS: &str = "colour variables and colours in expressions (they give no value in the page)";
+const COLOURS: &str = "colours mixed or made see-through in variables and expressions (they give no value in the page)";
 const SHOWN_OVERLAYS: &str = "overlays opened or closed while hovering or pressing";
 const SHOWN_VIDEOS: &str = "video actions while hovering or pressing";
 /// Overlays: opened, swapped and closed by the page's script (`OV`, see the file).
@@ -657,10 +657,6 @@ impl Programs<'_> {
             match a {
                 Action::SetVariable { variable, value, expr } => {
                     let Some(v) = doc.variables.get_by_id(variable) else { continue };
-                    if v.kind == VariableType::Color {
-                        left_out.insert(COLOURS.into());
-                        continue;
-                    }
                     let (id, kind) = (v.id.clone(), v.kind);
                     let step = match expr {
                         Some(e) => json!({"set": id, "e": self.expr(doc, e, left_out, 0)}),
@@ -766,7 +762,9 @@ impl Programs<'_> {
                 self.read(doc, id, left_out);
                 json!({"r": id})
             }
-            Expr::Value(v @ (VariableValue::Number(_) | VariableValue::String(_) | VariableValue::Boolean(_))) => json!({"v": plain(v)}),
+            Expr::Value(v @ (VariableValue::Number(_) | VariableValue::String(_) | VariableValue::Boolean(_) | VariableValue::Color(_))) => {
+                json!({"v": plain(v)})
+            }
             Expr::Value(_) => {
                 left_out.insert(COLOURS.into());
                 json!({"v": null})
@@ -788,7 +786,11 @@ impl Programs<'_> {
 
     /// Note that an expression reads variable `id`.
     fn read(&mut self, doc: &Document, id: &str, left_out: &mut BTreeSet<String>) {
-        if doc.variables.get_by_id(id).is_some_and(|v| v.kind == VariableType::Color) {
+        if doc
+            .variables
+            .get_by_id(id)
+            .is_some_and(|v| v.values.values().any(|x| matches!(x, VariableValue::ColorAlpha { .. } | VariableValue::ColorMix { .. })))
+        {
             left_out.insert(COLOURS.into());
         }
         self.vars.insert(id.to_string());
@@ -839,10 +841,11 @@ impl Programs<'_> {
     }
 }
 
-/// A value the script holds: numbers, text and booleans as they are, an alias as `{a}`, a colour
-/// as null.
+/// A value the script holds: numbers, text and booleans as they are, a colour as its hex, an alias
+/// as `{a}`, a colour mixed or made see-through as null.
 fn plain(v: &VariableValue) -> Value {
     match v {
+        VariableValue::Color(c) => json!(c.to_css_hex()),
         VariableValue::Number(n) if n.is_finite() => json!(n),
         VariableValue::String(s) => json!(s),
         VariableValue::Boolean(b) => json!(b),
@@ -934,7 +937,7 @@ fn prototype_html(
     let frames: Vec<(NodeId, Rect)> = frames.into_iter().map(|(f, b)| (f, doc.world_bounds(f).unwrap_or(b))).collect();
     let mut left_out = BTreeSet::new();
     // Text that shows variables the prototype changes is HTML text, out of the pictures.
-    let live = live::live_text(&mut doc, &frames.iter().map(|(f, _)| *f).collect::<Vec<_>>(), &mut left_out);
+    let (live, var_layers) = live::live_text(&mut doc, &frames.iter().map(|(f, _)| *f).collect::<Vec<_>>(), &mut left_out);
     let start = flows.iter().find_map(|f| doc.top_level_frame(f.start).and_then(|t| index.get(&t).copied())).unwrap_or(0);
     // The sections around each screen, numbered in the order they're met; the page's script keeps
     // the screen shown last in each of them.
@@ -959,8 +962,17 @@ fn prototype_html(
     // Each transition the links play: the key that tells it apart, and its CSS rules.
     let mut motions: Vec<(String, String)> = Vec::new();
     let media = Media { videos: video::video_ids(&doc, &frames), ..Media::default() };
-    let mut programs =
-        Programs { groups: &groups, list: Vec::new(), vars: live.values().map(|t| t.var.clone()).collect(), colls: BTreeSet::new(), media };
+    let mut programs = Programs {
+        groups: &groups,
+        list: Vec::new(),
+        vars: live
+            .values()
+            .flat_map(|t| std::iter::once(t.var.clone()).chain(t.colour.clone()))
+            .chain(var_layers.values().map(|l| l.var.clone()))
+            .collect(),
+        colls: BTreeSet::new(),
+        media,
+    };
     let mut any_video = false;
     let mut any_states = false;
     // How each screen was drawn, for the smart animate sprites.
@@ -997,7 +1009,22 @@ fn prototype_html(
         // screen's picture (smart animate's pictures keep it).
         let boxes = boxes::scroll_boxes(&doc, frame, &pinned, &regions, &programs.media.videos, &mut box_count, &mut left_out);
         programs.media.boxes.extend(boxes.iter().map(|b| (b.id, (b.name.clone(), b.content))));
-        let box_kids: Vec<NodeId> = boxes.iter().flat_map(|b| doc.node(b.id).map(|n| n.children.clone()).unwrap_or_default()).collect();
+        let mut box_kids: Vec<NodeId> = boxes.iter().flat_map(|b| doc.node(b.id).map(|n| n.children.clone()).unwrap_or_default()).collect();
+        // Layers whose look follows a variable: drawn on their own, once per value, unless they are
+        // in a layer that is drawn on its own already (they then keep their exported look).
+        let apart: Vec<NodeId> = pinned.iter().map(|(c, ..)| *c).chain(regions.iter().copied()).chain(boxes.iter().map(|b| b.id)).collect();
+        let mut looks: Vec<NodeId> = Vec::new();
+        for id in doc.subtree(frame) {
+            if !var_layers.contains_key(&id) {
+                continue;
+            }
+            if apart.iter().any(|a| *a == id || doc.ancestors(id).contains(a)) {
+                left_out.insert(live::BOUND_LEFT.into());
+            } else {
+                looks.push(id);
+            }
+        }
+        box_kids.extend(&looks);
         let mut pics = Pics { cache: &mut *cache, kept: &mut kept, assets: &mut *assets };
         let shot = smart::Shot { area, scale, pinned: pinned.iter().map(|(c, ..)| *c).collect(), hide: playing, blank: regions.clone() };
         let src = pics.shot(&doc, frame, &shot, &box_kids, 0)?;
@@ -1047,9 +1074,12 @@ fn prototype_html(
             let _ = write!(s, "{img} class=\"m\">");
         }
         s.push_str(&video_tags);
+        for id in &looks {
+            s.push_str(&live::layer_html(&mut pics, &doc, *id, &var_layers[id], area, scale)?);
+        }
         // Its text, selectable: over the picture and its videos and under the links, so a click
         // still follows them.
-        let pinned_ids: Vec<NodeId> = pinned.iter().map(|(c, ..)| *c).chain(regions.iter().copied()).chain(boxes.iter().map(|b| b.id)).collect();
+        let pinned_ids: Vec<NodeId> = apart.iter().chain(&looks).copied().collect();
         let words = text_spans(&doc, frame, &pinned_ids, area, &mut budget);
         any_text |= !words.is_empty();
         s.push_str(&words);
@@ -1127,7 +1157,7 @@ fn prototype_html(
          .s a.late{{left:50%;bottom:12px;transform:translateX(-50%);max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;\
          padding:8px 12px;border-radius:6px;background:#fff;color:#000;box-shadow:0 1px 4px #0006;font:13px system-ui,sans-serif}}\
          .s.out{{display:block!important;position:absolute;pointer-events:none;clip-path:var(--clip,none)}}.s.in{{overflow:hidden;overflow:clip;z-index:1}}\
-         .s.in a,.s.out a{{visibility:hidden;pointer-events:none}}.pw{{position:absolute;z-index:1;pointer-events:none}}.p{{position:sticky;pointer-events:auto}}.c{{overflow:hidden;overflow:clip}}.sb{{position:absolute;scrollbar-width:none;overscroll-behavior:contain}}.sb::-webkit-scrollbar{{display:none}}.sb:focus-visible{{outline:2px solid #0d99ff;outline-offset:-2px}}.sc{{position:relative}}.tx span{{position:absolute;color:transparent;white-space:pre;line-height:1;transform-origin:0 0;font-family:sans-serif;cursor:text}}.tx span::selection{{background:#0d99ff55}}.s.in .tx,.s.out .tx{{display:none}}.vx span{{position:absolute;display:flex;flex-direction:column;white-space:pre;pointer-events:none}}\
+         .s.in a,.s.out a{{visibility:hidden;pointer-events:none}}.pw{{position:absolute;z-index:1;pointer-events:none}}.p{{position:sticky;pointer-events:auto}}.c{{overflow:hidden;overflow:clip}}.sb{{position:absolute;scrollbar-width:none;overscroll-behavior:contain}}.sb::-webkit-scrollbar{{display:none}}.sb:focus-visible{{outline:2px solid #0d99ff;outline-offset:-2px}}.sc{{position:relative}}.tx span{{position:absolute;color:transparent;white-space:pre;line-height:1;transform-origin:0 0;font-family:sans-serif;cursor:text}}.tx span::selection{{background:#0d99ff55}}.s.in .tx,.s.out .tx{{display:none}}.vx span{{position:absolute;display:flex;flex-direction:column;white-space:pre;pointer-events:none}}.s img.vl{{position:absolute;display:none;pointer-events:none}}.s img.vl.on{{display:block}}\
          body.fill{{display:block;overflow-x:hidden;overflow-y:auto}}body.fill .s{{overflow:hidden;overflow:clip}}\
          {shell_css}{motion_css}\
          .ovl{{position:fixed;inset:0;z-index:5}}.ovl>div{{position:absolute;overflow:hidden}}.ovl .bd{{position:absolute;inset:0}}.ovl .s{{display:block!important;position:absolute;margin:0}}.s video{{position:absolute;display:block;pointer-events:none}}.ci{{position:absolute}}.sm{{position:fixed;inset:0;z-index:4;pointer-events:none}}.sm img{{position:absolute;display:block}}</style></head><body{}>{body}<script>{script}</script></body></html>",
