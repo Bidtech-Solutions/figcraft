@@ -282,11 +282,11 @@ fn screen_links(doc: &Document, placed: &Placed, cx: &mut states::Linking) -> Re
         if !(r.width() > 0.0 && r.height() > 0.0) {
             continue;
         }
-        let (links, drag_way) = links_of(doc, node, cx.index, cx.programs, cx.motions, cx.left_out);
+        let (links, drag_way, waits) = links_of(doc, node, cx.index, cx.programs, cx.motions, cx.left_out);
         if links.is_empty() {
             continue;
         }
-        let attrs = hotspot_attrs(&links, drag_way, cx.programs.groups, cx.motions);
+        let attrs = hotspot_attrs(&links, drag_way, cx.programs.groups, cx.motions) + &waits;
         let pct = |v: f64, of: f64| v / of * 100.0;
         let _ = write!(
             into,
@@ -478,10 +478,8 @@ const OVERLAY_SCRIPT: &str = include_str!("export_html/runtime/overlay.js");
 /// Videos: started, stopped and acted on by the page's script (see the file).
 const VIDEO_SCRIPT: &str = include_str!("export_html/runtime/video.js");
 const HOVER_LINKS: &str = "back and open link while hovering (it shows a frame)";
-const HOVER_MOTION: &str = "transitions while hovering (its frame shows at once)";
 const POINTER_TABS: &str = "new tabs from mouse enter or leave (where browsers block them as pop-ups, the link opens in the prototype's tab)";
 const PRESS_LINKS: &str = "back and open link while pressing (it shows a frame)";
-const PRESS_MOTION: &str = "transitions while pressing (its frame shows at once)";
 const DRAG_TABS: &str = "new tabs from a drag (where browsers block them as pop-ups, the link opens in the prototype's tab)";
 
 /// The trigger a hotspot's link answers to in the exported page.
@@ -537,10 +535,9 @@ impl On {
         matches!(self, On::Hover | On::Press)
     }
 
-    /// What the page leaves out of a trigger that shows a screen: back and open link, and
-    /// transitions.
-    fn shown_left_out(self) -> (&'static str, &'static str) {
-        if self == On::Press { (PRESS_LINKS, PRESS_MOTION) } else { (HOVER_LINKS, HOVER_MOTION) }
+    /// What the page leaves out of a trigger that shows a screen: back and open link.
+    fn shown_left_out(self) -> &'static str {
+        if self == On::Press { PRESS_LINKS } else { HOVER_LINKS }
     }
 }
 
@@ -687,7 +684,7 @@ impl Programs<'_> {
                     out.push(json!({"if": list}));
                 }
                 Action::Back | Action::OpenUrl { .. } if on.is_some_and(On::shows) => {
-                    left_out.insert(on.map_or(HOVER_LINKS, |o| o.shown_left_out().0).into());
+                    left_out.insert(on.map_or(HOVER_LINKS, On::shown_left_out).into());
                 }
                 Action::OpenOverlay { .. } | Action::SwapOverlay { .. } | Action::CloseOverlay if on.is_some_and(On::shows) => {
                     left_out.insert(SHOWN_OVERLAYS.into());
@@ -698,14 +695,10 @@ impl Programs<'_> {
                 Action::ChangeTo { .. } if on.is_some_and(On::shows) => {
                     left_out.insert("change to while hovering or pressing in a trigger that sets variables".into());
                 }
-                // While hovering and while pressing show their frame at once.
+                // While hovering and while pressing show their frame, with its transition (and
+                // the reverse as they end).
                 Action::Navigate { .. } if on.is_some_and(On::shows) => {
-                    if it.transition != Transition::Instant {
-                        left_out.insert(on.map_or(HOVER_MOTION, |o| o.shown_left_out().1).into());
-                    }
-                    if let Some(link) =
-                        action_link(doc, &Interaction { transition: Transition::Instant, ..it.clone() }, a, index, &mut self.media, left_out)
-                    {
+                    if let Some(link) = action_link(doc, it, a, index, &mut self.media, left_out) {
                         out.push(self.link_op(&link, motions));
                     }
                 }
@@ -1226,16 +1219,14 @@ fn hotspot_attrs(links: &[(On, Link)], drag_way: Option<Direction>, groups: &Has
                 write!(attrs, " data-{name}=\"{}\"{}", attr_escape(url), if *new_tab { format!(" data-{name}-blank") } else { String::new() })
             }
         };
-        // A pointer link's transition and its reverse: `data-enter-t` and so on. While
-        // hovering and while pressing show at once.
+        // A pointer link's transition and its reverse: `data-enter-t` and so on (while hovering
+        // and while pressing play the reverse as they end).
         if let Link::Screen(_, (tr, ms, easing), section) = *link
             && *on != On::Click
         {
-            if matches!(on, On::Enter | On::Leave | On::Drag) {
-                for (attr, tr) in [("t", tr), ("r", tr.reversed())] {
-                    if tr != Transition::Instant {
-                        let _ = write!(attrs, " data-{name}-{attr}=\"{}\"", motion_class(motions, tr, ms, easing));
-                    }
+            for (attr, tr) in [("t", tr), ("r", tr.reversed())] {
+                if tr != Transition::Instant {
+                    let _ = write!(attrs, " data-{name}-{attr}=\"{}\"", motion_class(motions, tr, ms, easing));
                 }
             }
             // The section it goes to, as a click's `data-g`.
@@ -1360,10 +1351,11 @@ fn links_of(
     programs: &mut Programs,
     motions: &mut Vec<(String, String)>,
     left_out: &mut BTreeSet<String>,
-) -> (Vec<(On, Link)>, Option<Direction>) {
+) -> (Vec<(On, Link)>, Option<Direction>, String) {
     let mut links: Vec<(On, Link)> = Vec::new();
     let mut drag_way = None;
-    let Some(n) = doc.node(node) else { return (links, drag_way) };
+    let mut waits = String::new();
+    let Some(n) = doc.node(node) else { return (links, drag_way, waits) };
     programs.media.from = Some(node);
     // The interactions the player runs for each trigger: the first of its kind (a click's mouse
     // down, mouse up and click each), when any of them sets variables or branches.
@@ -1374,10 +1366,25 @@ fn links_of(
         };
         kinds.iter().filter_map(|k| n.interactions.iter().find(|it| On::of(&it.trigger) == Some(on) && k(&it.trigger))).collect()
     };
+    // A mouse down or up that waits runs as a program, timed by the page's script.
     let run: Vec<On> = [On::Click, On::Enter, On::Leave, On::Hover, On::Drag, On::Press]
         .into_iter()
-        .filter(|on| firsts(*on).iter().any(|it| has_vars(&it.actions)))
+        .filter(|on| firsts(*on).iter().any(|it| runs(it) || (*on == On::Click && it.trigger != Trigger::OnClick && it.delay_secs() > 0.0)))
         .collect();
+    // How long a mouse enter, leave, down or up waits before its actions run.
+    for it in [On::Click, On::Enter, On::Leave].into_iter().flat_map(&firsts) {
+        let ms = (it.delay_secs() * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32;
+        let name = match it.trigger {
+            Trigger::MouseEnter => "enter",
+            Trigger::MouseLeave => "leave",
+            Trigger::MouseDown => "down",
+            Trigger::MouseUp => "up",
+            _ => continue,
+        };
+        if ms > 0 {
+            let _ = write!(waits, " data-{name}-w=\"{ms}\"");
+        }
+    }
     for it in &n.interactions {
         if matches!(it.trigger, Trigger::AfterDelay { .. } | Trigger::KeyPress { .. } | Trigger::KeyRelease { .. }) {
             continue;
@@ -1390,9 +1397,6 @@ fn links_of(
             left_out.insert(format!("\u{201c}{}\u{201d} interactions", trigger_kind(&it.trigger)));
             continue;
         };
-        if it.delay_secs() > 0.0 {
-            left_out.insert("delays (links act at once)".into());
-        }
         if !it.bound.is_empty() {
             left_out.insert("timing from variables (each animation keeps the timing of the file's current modes)".into());
         }
@@ -1411,7 +1415,8 @@ fn links_of(
                     };
                     ks[slot] = Some(k);
                 }
-                if count > 1 {
+                // While hovering and while pressing show the screen of their first navigate.
+                if count > 1 && on.shows() {
                     left_out.insert(format!("{}'s links after its first", on.name()));
                 }
                 let link = match ks {
@@ -1441,7 +1446,7 @@ fn links_of(
             }
         }
     }
-    (links, drag_way)
+    (links, drag_way, waits)
 }
 
 /// The link action `a` of interaction `it` makes on a hotspot for trigger `on`, if the page plays it.
@@ -1456,7 +1461,7 @@ fn hotspot_link(
 ) -> Option<Link> {
     match a {
         Action::Back | Action::OpenUrl { .. } if on.shows() => {
-            left_out.insert(on.shown_left_out().0.into());
+            left_out.insert(on.shown_left_out().into());
             None
         }
         Action::OpenOverlay { .. } | Action::SwapOverlay { .. } | Action::CloseOverlay if on.shows() => {
@@ -1467,13 +1472,7 @@ fn hotspot_link(
             left_out.insert(SHOWN_VIDEOS.into());
             None
         }
-        // While hovering and while pressing show their frame at once.
-        Action::Navigate { .. } if on.shows() => {
-            if it.transition != Transition::Instant {
-                left_out.insert(on.shown_left_out().1.into());
-            }
-            action_link(doc, &Interaction { transition: Transition::Instant, ..it.clone() }, a, index, media, left_out)
-        }
+        Action::Navigate { .. } if on.shows() => action_link(doc, it, a, index, media, left_out),
         Action::OpenUrl { url, new_tab: true } if is_web_link(url) && pointer_tabs(on).is_some() => {
             left_out.extend(pointer_tabs(on).map(String::from));
             action_link(doc, it, a, index, media, left_out)
@@ -1503,22 +1502,15 @@ fn delayed_links(
         programs.media.from = Some(node);
         for it in &n.interactions {
             let Trigger::AfterDelay { ms } = it.trigger else { continue };
-            // A delay changes screens instantly; a variant change keeps its transition.
-            let changes = !it.actions.is_empty() && it.actions.iter().all(|a| matches!(a, Action::ChangeTo { .. }));
-            if it.transition != Transition::Instant && !changes {
-                left_out.insert("transitions after a delay (screens change instantly)".into());
-            }
-            let it = &if changes { it.clone() } else { Interaction { transition: Transition::Instant, ..it.clone() } };
-            out.extend(interaction_link(doc, node, it, index, programs, motions, left_out, "a delay's links after its first").map(|l| (ms, l)));
+            out.extend(interaction_link(doc, node, it, index, programs, motions, left_out).map(|l| (ms, l)));
         }
     }
     out
 }
 
 /// The link interaction `it` of layer `node` follows by itself (not where the pointer is): a
-/// program when it sets variables or branches, else its first link (the others in `left_out` as
-/// `more`).
-#[allow(clippy::too_many_arguments)]
+/// program when it sets variables, branches or has more than one action (the program runs them
+/// all, in order, as the player does), else its link.
 fn interaction_link(
     doc: &Document,
     node: NodeId,
@@ -1527,26 +1519,17 @@ fn interaction_link(
     programs: &mut Programs,
     motions: &mut Vec<(String, String)>,
     left_out: &mut BTreeSet<String>,
-    more: &str,
 ) -> Option<Link> {
-    if has_vars(&it.actions) {
-        let (k, links) = programs.add(doc, node, it, None, index, motions, left_out);
-        if links > 1 {
-            left_out.insert(more.into());
-        }
-        return Some(Link::Run(k));
+    if runs(it) {
+        return Some(Link::Run(programs.add(doc, node, it, None, index, motions, left_out).0));
     }
-    let mut link = None;
-    for a in &it.actions {
-        match (&link, action_link(doc, it, a, index, &mut programs.media, left_out)) {
-            (None, found) => link = found,
-            (Some(_), Some(_)) => {
-                left_out.insert(more.into());
-            }
-            (Some(_), None) => {}
-        }
-    }
-    link
+    it.actions.iter().find_map(|a| action_link(doc, it, a, index, &mut programs.media, left_out))
+}
+
+/// Whether interaction `it` plays as a program of the page's script: it sets variables, branches
+/// or has more than one action.
+fn runs(it: &Interaction) -> bool {
+    has_vars(&it.actions) || it.actions.len() > 1
 }
 
 /// A key trigger's key as the page's script names keys: its modifiers (`c`trl, `a`lt, `s`hift,
@@ -1617,7 +1600,7 @@ fn key_links(
                 _ => continue,
             };
             let hold = (it.hold_secs() * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32;
-            let link = interaction_link(doc, node, it, index, programs, motions, left_out, "a key's links after its first");
+            let link = interaction_link(doc, node, it, index, programs, motions, left_out);
             out.extend(link.map(|l| (key_name(key), release, hold, l)));
         }
     }

@@ -48,8 +48,34 @@ fn clicks_become_links_between_screens_and_the_rest_is_reported() {
     assert!(html.find("id=\"s1\"").unwrap() > html.find("id=\"s0\"").unwrap(), "the start screen comes last, after the screens that hide it");
     assert!(home.contains("data:image/png;base64,"), "the screen's image is inside the file");
     let warnings = r["warnings"].to_string();
-    assert!(!warnings.contains("Key/Gamepad") && warnings.contains("http") && warnings.contains("after its first"), "{warnings}");
+    assert!(!warnings.contains("Key/Gamepad") && warnings.contains("http") && !warnings.contains("after its first"), "{warnings}");
+    assert!(home.contains("Go &lt;on&gt;") && html.contains("\"go\":\"https://example.com\""), "both of a click's links play, in order");
     assert!(home.contains("<a hidden data-key=\":SPACE\" href=\"#s1\""), "the space key goes to the other screen: {home}");
+}
+
+#[test]
+fn every_action_of_an_interaction_plays_in_order_and_pointer_triggers_wait_their_delay() {
+    let mut s = Session::new();
+    let home = idv(&ex(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 100, "height": 100, "name": "Home"})));
+    let next = idv(&ex(&mut s, "frame.create", json!({"x": 200, "y": 0, "width": 100, "height": 100, "name": "Next"})));
+    let menu = idv(&ex(&mut s, "frame.create", json!({"x": 400, "y": 0, "width": 50, "height": 40, "name": "Menu"})));
+    let layer = |s: &mut Session, y: i64, name: &str| {
+        idv(&ex(s, "shape.rectangle", json!({"x": 10, "y": y, "width": 20, "height": 20, "parent": home, "name": name})))
+    };
+    let (both, late, peek) = (layer(&mut s, 5, "Both"), layer(&mut s, 35, "Late"), layer(&mut s, 65, "Peek"));
+    ex(&mut s, "proto.interaction.add", json!({"id": both, "actions": [{"type": "navigate", "dest": next}, {"type": "openOverlay", "dest": menu}]}));
+    ex(&mut s, "proto.interaction.add", json!({"id": late, "trigger": {"type": "mouseEnter"}, "delayMs": 400, "dest": next}));
+    ex(&mut s, "proto.interaction.add", json!({"id": peek, "trigger": {"type": "onHover"}, "dest": next, "transition": {"type": "dissolve"}}));
+    let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
+    let warnings = r["warnings"].to_string();
+    for w in ["after its first", "delays", "transitions while hovering"] {
+        assert!(!warnings.contains(w), "{w}: {warnings}");
+    }
+    let html = html_of(&r);
+    let home_html = screen(&html, 0);
+    assert!(html.contains("[{\"go\":\"#s1\"},{\"go\":\"ov:0\"}]"), "the click goes to Next, then opens the menu over it");
+    assert!(home_html.contains("<a data-enter=\"#s1\" data-enter-w=\"400\""), "{home_html}");
+    assert!(home_html.contains("<a data-hover=\"#s1\" data-hover-t=\"0\" data-hover-r=\"0\""), "{home_html}");
 }
 
 #[test]
@@ -409,11 +435,17 @@ fn hover_triggers_report_what_they_cannot_play() {
     let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
     let home = screen(&html_of(&r), 0).to_string();
     assert!(!home.contains("data-hover"), "while hovering only shows frames");
-    assert!(home.contains("<a data-leave=\"#s1\""), "a delayed mouse leave acts at once");
+    assert!(
+        home.contains("data-leave-run=") && home.contains("data-leave-w=\"300\""),
+        "a delayed mouse leave runs both its actions after its delay: {home}"
+    );
     assert!(home.contains("data-enter=\"https://example.com\" data-enter-blank"), "a new tab stays a new tab");
     let warnings = r["warnings"].to_string();
-    for w in ["while hovering (it shows a frame)", "delays", "a mouse leave's links after its first", "pop-ups"] {
+    for w in ["while hovering (it shows a frame)", "pop-ups"] {
         assert!(warnings.contains(w), "{w}: {warnings}");
+    }
+    for w in ["delays", "after its first"] {
+        assert!(!warnings.contains(w), "{w}: {warnings}");
     }
 }
 
@@ -474,10 +506,11 @@ fn hidden_sections_hide_their_frames_and_unplayed_link_details_are_reported() {
     assert_eq!(r["frames"], 2, "the frame in the hidden section is not a screen");
     let html = html_of(&r);
     assert!(screen(&html, 0).contains("class=\"s start\""), "a flow starting in a hidden section falls back to the first screen");
-    assert!(screen(&html, 0).contains("href=\"#s1\""), "the section link opens its frame");
+    assert!(html.contains("{\"g\":\"0\",\"go\":\"#s1\"}") || html.contains("\"go\":\"#s1\""), "the section link opens its frame");
+    assert!(screen(&html, 0).contains("data-down-w=\"500\""), "a mouse down waits its delay");
     let warnings = r["warnings"].to_string();
     for w in ["after its first", "delays"] {
-        assert!(warnings.contains(w), "{w}: {warnings}");
+        assert!(!warnings.contains(w), "{w}: {warnings}");
     }
     assert!(!warnings.contains("section"), "section links are played: {warnings}");
 }
@@ -826,15 +859,18 @@ fn after_delays_follow_their_link_once_the_screen_has_shown() {
     let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
     let html = html_of(&r);
     let (splash, home) = (screen(&html, 0), screen(&html, 1));
-    assert!(splash.contains("<a hidden data-after=\"1500\" href=\"#s1\">"), "the delay's link changes screens instantly: {splash}");
-    assert!(r["warnings"].to_string().contains("transitions after a delay"), "{}", r["warnings"]);
-    assert!(home.contains("<a hidden data-after=\"3000\" href=\"javascript:if(history.state)history.back()\">"), "a layer's delay counts too");
+    assert!(splash.contains("<a hidden data-after=\"1500\" href=\"#s1\" data-t="), "the delay's link plays its transition: {splash}");
+    assert!(!r["warnings"].to_string().contains("transitions after a delay"), "{}", r["warnings"]);
+    assert!(
+        home.contains("<a hidden data-after=\"3000\" href=\"#\" role=\"button\" data-run=\""),
+        "a layer's delay counts too, both its actions in order"
+    );
     assert!(home.contains("data-after=\"9000\" href=\"https://example.com/x\" target=\"_blank\""), "open link in a new tab");
     assert_eq!(splash.matches("<a ").count(), 1, "a delay alone makes no click area");
     assert!(!html.contains("http://") && !html.contains("@font-face") && !html.contains(" src=\"http"), "no network or fonts");
     let warnings = r["warnings"].to_string();
     assert!(!warnings.contains("After delay"), "{warnings}");
-    assert!(warnings.contains("a delay's links after its first"), "{warnings}");
+    assert!(!warnings.contains("after its first"), "{warnings}");
 }
 
 /// Plays an exported page's script against a small stand-in for a browser on a clock of its own:
@@ -1277,7 +1313,7 @@ fn springs_play_sampled_over_their_settle_time_and_repeats_share_a_class() {
 }
 
 #[test]
-fn pointer_links_play_their_transitions_and_hovering_shows_at_once() {
+fn pointer_links_play_their_transitions_and_hovering_its_reverse_as_it_ends() {
     let mut s = Session::new();
     let a = idv(&ex(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 100, "height": 200})));
     let b = idv(&ex(&mut s, "frame.create", json!({"x": 200, "y": 0, "width": 100, "height": 200})));
@@ -1290,15 +1326,15 @@ fn pointer_links_play_their_transitions_and_hovering_shows_at_once() {
     let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
     let home = screen(&html_of(&r), 0).to_string();
     assert!(home.contains("<a data-enter=\"#s1\" data-enter-t=\"0\" data-enter-r=\"1\""), "{home}");
-    assert!(home.contains("<a data-hover=\"#s1\" aria-label"), "while hovering carries no transition: {home}");
-    assert!(r["warnings"].to_string().contains("transitions while hovering"), "{}", r["warnings"]);
+    assert!(home.contains("<a data-hover=\"#s1\" data-hover-t=\"0\" data-hover-r=\"1\""), "while hovering plays it, and its reverse: {home}");
+    assert!(!r["warnings"].to_string().contains("transitions while hovering"), "{}", r["warnings"]);
 
-    // Smart animate on while hovering shows at once too: it is not said to play as a dissolve.
+    // Smart animate on while hovering plays too.
     ex(&mut s, "proto.interaction.remove", json!({"id": enter, "index": 0}));
     ex(&mut s, "proto.interaction.remove", json!({"id": hover, "index": 0}));
     ex(&mut s, "proto.interaction.add", json!({"id": hover, "trigger": {"type": "onHover"}, "dest": b, "transition": {"type": "smartAnimate"}}));
     let warnings = ex(&mut s, "file.exportPrototypeHtml", json!({}))["warnings"].to_string();
-    assert!(warnings.contains("transitions while hovering") && !warnings.contains("smart animate"), "{warnings}");
+    assert!(!warnings.contains("transitions while hovering") && !warnings.contains("smart animate"), "{warnings}");
 }
 
 #[test]
@@ -1769,7 +1805,7 @@ fn on_drag_and_while_pressing_become_handlers_of_the_page_script() {
         "addEventListener('pointerdown'",
         "act(a,'drag')",
         "Math.hypot(x,y)<=6",
-        "h={a,p:1,s,v:sv}",
+        "h={a,p:1,s,v:sv,b:d.pressR}",
         "'pointercancel',lift",
         "{passive:false}",
     ] {

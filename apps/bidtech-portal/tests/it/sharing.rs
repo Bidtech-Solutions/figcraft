@@ -266,12 +266,9 @@ async fn a_prototype_link_is_built_as_html_while_people_design_and_falls_back_to
     assert_ne!(picture(&again, 1), picture(&built, 1), "the one that changed is drawn again");
 
     // Something the HTML page can't play yet: the link shows the player instead.
-    s.execute(
-        "proto.interaction.add",
-        &serde_json::json!({"id": home, "trigger": {"type": "mouseEnter"}, "delayMs": 300, "action": {"type": "navigate", "dest": next}}),
-    )
-    .unwrap();
-    pump(&mut [&mut s], "the delay sent", |s| live(s[0]));
+    let bad = id(s.execute("shape.rectangle", &serde_json::json!({"x": 10, "y": 200, "width": 20, "height": 20, "parent": home})).unwrap());
+    s.execute("proto.interaction.add", &serde_json::json!({"id": bad, "action": {"type": "openUrl", "url": "javascript:alert(1)"}})).unwrap();
+    pump(&mut [&mut s], "the link sent", |s| live(s[0]));
     page_when(&w, &proto, "the player", |h| h.contains("<base href=\"/app/\">")).await;
 }
 

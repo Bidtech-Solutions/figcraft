@@ -235,11 +235,11 @@ pub(super) fn states_html(
                 if !(b.width() > 0.0 && b.height() > 0.0) {
                     continue;
                 }
-                let (found, way) = links_of(d, node, index, programs, motions, left_out);
+                let (found, way, waits) = links_of(d, node, index, programs, motions, left_out);
                 if found.is_empty() {
                     continue;
                 }
-                let attrs = hotspot_attrs(&found, way, programs.groups, motions);
+                let attrs = hotspot_attrs(&found, way, programs.groups, motions) + &waits;
                 let _ = write!(
                     links,
                     "<a{attrs} aria-label=\"{}\" style=\"left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%\"></a>",

@@ -364,7 +364,7 @@ mod tests {
         let dead = build(&s);
         assert!(!dead.left_out.is_empty(), "the export says the link goes nowhere");
         assert!(served(&dead), "{:?}", dead.left_out);
-        s.execute("proto.interaction.add", &json!({"id": button, "trigger": {"type": "mouseEnter"}, "delayMs": 300, "dest": a})).unwrap();
+        s.execute("proto.interaction.add", &json!({"id": button, "action": {"type": "openUrl", "url": "javascript:alert(1)"}})).unwrap();
         let lacking = build(&s);
         assert!(!served(&lacking), "{:?}", lacking.left_out);
     }
