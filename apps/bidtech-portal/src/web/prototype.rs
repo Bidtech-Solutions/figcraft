@@ -7,9 +7,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use figcraft_engine::doc::NodeId;
 use serde::Deserialize;
 
@@ -57,6 +57,32 @@ fn find(app: &App, code: &str) -> Result<Option<(ProtoLink, String)>, String> {
     }
     let Some(file) = app.db.file(&link.file)? else { return Ok(None) };
     Ok(Some((link, file.name)))
+}
+
+/// `GET /{code}`: the link's code alone leads to its whole address, with the file's and the page's
+/// names as they are now (the query, such as `?view=device`, kept). A path that names no link is
+/// the portal's usual missing page.
+pub async fn short(State(app): State<Shared>, lang: Lang, Path(code): Path<String>, RawQuery(q): RawQuery) -> Result<Response, Problem> {
+    to_whole(app, lang, code, q).await
+}
+
+/// `GET /{code}/{file}`: as [`short`], for an address cut after the file's name.
+pub async fn short_named(
+    State(app): State<Shared>,
+    lang: Lang,
+    Path((code, _)): Path<(String, String)>,
+    RawQuery(q): RawQuery,
+) -> Result<Response, Problem> {
+    to_whole(app, lang, code, q).await
+}
+
+async fn to_whole(app: Shared, lang: Lang, code: String, q: Option<String>) -> Result<Response, Problem> {
+    let a = app.clone();
+    let found = blocking(move || find(&a, &code)).await?.map_err(internal)?;
+    let Some((link, name)) = found else { return Err(Problem::new(StatusCode::NOT_FOUND, lang.t("Page not found."))) };
+    let to = format!("/{}/{}/{}", link.code, prototype::slug(&name), prototype::slug(&link.page_name));
+    // Temporary: the names follow the file and the page when they are renamed.
+    Ok(Redirect::temporary(&q.map_or(to.clone(), |q| format!("{to}?{q}"))).into_response())
 }
 
 /// `GET /{code}/{file}/{page}`: the prototype, full-window. The names in the address are only for

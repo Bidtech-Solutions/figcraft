@@ -191,6 +191,13 @@ async fn a_page_s_prototype_link_shows_it_to_anyone_and_only_editors_see_it() {
     let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
     let (doc, _) = figcraft_format::load_bytes(&bytes).expect("a FigCraft file");
     assert_eq!(doc.current_page.map(|p| p.0), Some(page));
+    // The code alone, or cut after the file's name, leads to the whole address, its query kept.
+    for short in [format!("/{code}"), format!("/{code}/old-name")] {
+        let r = w.get(&format!("{short}?view=device"), None).await;
+        assert!(r.status().is_redirection(), "{short}: {}", r.status());
+        assert_eq!(r.headers()[axum::http::header::LOCATION], format!("{proto}?view=device").as_str());
+    }
+    assert_eq!(w.get("/0000000a", None).await.status(), StatusCode::NOT_FOUND);
     // A code that names nothing, or a file in the trash, shows nothing.
     assert_eq!(w.get("/0000000a/x/y", None).await.status(), StatusCode::NOT_FOUND);
     w.f.db.set_file_trashed(&file, true).unwrap();
