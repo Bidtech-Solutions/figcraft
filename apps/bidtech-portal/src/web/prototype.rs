@@ -89,7 +89,9 @@ pub async fn page(
     if let Some(html) = built {
         let mut r = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();
         let h = r.headers_mut();
-        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        // `no-transform`: a proxy in front (Cloudflare) leaves the page as made; else it rewrites
+        // the email addresses in the screens' selectable text and adds scripts the policy blocks.
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache, no-transform"));
         h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
         // The page's own script and style, its pictures from here; links leave it as links do.
         h.insert(
