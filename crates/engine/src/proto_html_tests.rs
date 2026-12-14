@@ -1073,6 +1073,12 @@ fn coming_back_from_a_link_in_the_same_tab_counts_the_delay_again() {
 }
 
 /// The `<style>` of the page.
+/// The source of a screen's first picture.
+fn img_src(screen: &str) -> &str {
+    let at = &screen[screen.find(" src=\"").expect("a picture") + 6..];
+    &at[..at.find('"').unwrap()]
+}
+
 fn style(html: &str) -> &str {
     let at = html.find("<style>").unwrap();
     &html[at..at + html[at..].find("</style>").unwrap()]
@@ -1349,7 +1355,7 @@ fn set_variable_and_conditionals_run_in_the_page_script() {
     assert!(!html.contains("http://") && !html.contains("https://") && !html.contains("@font-face"), "no network or fonts");
     let warnings = r["warnings"].to_string();
     assert!(!warnings.contains("variables and conditionals"), "{warnings}");
-    assert!(warnings.contains("bound to variables"), "bound layers keep their exported values: {warnings}");
+    assert!(!warnings.contains("bound to variables"), "no layer shows the variable: {warnings}");
 
     let scenario = "tap('s0', 'Go'); step(10, 'elseBranch'); tap('s2', 'Back'); advance(20); \
                     tap('s0', 'Toggle'); tap('s0', 'Go'); step(30, 'toggledOn'); tap('s1', 'Back'); advance(40); \
@@ -1363,6 +1369,53 @@ fn set_variable_and_conditionals_run_in_the_page_script() {
     assert_eq!(r["set"]["visits"], json!(["#s2", "", "#s1", "", "#s2", "", "#s1"]), "one screen change a click: {r}");
     let page: Vec<Value> = ["elseBranch", "toggledOn", "toggledOff", "set"].iter().map(|k| r[*k]["hash"].clone()).collect();
     assert_eq!(page, seen.iter().map(|h| json!(h)).collect::<Vec<_>>(), "the page takes the presenter's branches");
+}
+
+#[test]
+fn text_bound_to_a_variable_the_prototype_changes_shows_it_as_text_out_of_the_picture() {
+    let mut s = Session::new();
+    let home = idv(&ex(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 200, "height": 100, "name": "Home"})));
+    ex(&mut s, "variable.createCollection", json!({"name": "State"}));
+    ex(&mut s, "variable.create", json!({"collection": "State", "name": "count", "type": "number", "value": 0}));
+    ex(&mut s, "variable.create", json!({"collection": "State", "name": "brand", "type": "color", "value": "#ff0000"}));
+    ex(&mut s, "variable.create", json!({"collection": "State", "name": "still", "type": "string", "value": "Same"}));
+    let count = idv(&ex(&mut s, "text.create", json!({"x": 20, "y": 30, "text": "0", "parent": home, "name": "Count"})));
+    let still = idv(&ex(&mut s, "text.create", json!({"x": 20, "y": 60, "text": "Same", "parent": home, "name": "Still"})));
+    ex(&mut s, "variable.bind", json!({"ids": [count], "field": "characters", "variable": "count"}));
+    ex(&mut s, "variable.bind", json!({"ids": [still], "field": "characters", "variable": "still"}));
+    let plus = idv(&ex(&mut s, "shape.rectangle", json!({"x": 150, "y": 10, "width": 20, "height": 20, "parent": home, "name": "Plus"})));
+    ex(&mut s, "proto.interaction.add", json!({"id": plus, "action": {"type": "setVariable", "variable": "count", "expression": "count + 1"}}));
+    let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
+    let html = html_of(&r);
+    let home_html = screen(&html, 0);
+    let shows = &home_html[home_html.find("<div class=\"vx\">").expect("the counter as text of its own")..];
+    let id = &s.doc().unwrap().variables.variables[0].id;
+    assert!(shows.starts_with(&format!("<div class=\"vx\"><span data-v=\"{id}\" data-f=\"")), "{shows}");
+    assert!(shows.contains("left:10.000%;top:30.000%") && shows.contains(">0</span>"), "in the layer's box, showing its value: {shows}");
+    // Text bound to a variable nothing changes stays in the picture, selectable as before.
+    assert!(home_html.contains(">Same</span>") && !shows.contains("Same"), "{home_html}");
+    assert!(html.contains(".vx span{"), "{}", style(&html));
+    assert!(html.contains("querySelectorAll('.vx span[data-v]')"), "the page's script shows the value when variables change");
+    // The picture leaves the counter out: drawn without the text, it differs from one drawn with it.
+    let without = img_src(home_html);
+    ex(&mut s, "proto.interaction.remove", json!({"id": plus, "index": 0}));
+    let html = html_of(&ex(&mut s, "file.exportPrototypeHtml", json!({})));
+    assert!(!screen(&html, 0).contains("class=\"vx\""), "nothing changes the counter now: {}", screen(&html, 0));
+    assert_ne!(img_src(screen(&html, 0)), without, "the counter is in the picture again");
+    let warnings = r["warnings"].to_string();
+    assert!(!warnings.contains("bound to variables"), "{warnings}");
+
+    // A fill bound to a colour the prototype sets keeps its look, and says so.
+    let dot = idv(&ex(&mut s, "shape.rectangle", json!({"x": 100, "y": 60, "width": 10, "height": 10, "parent": home})));
+    ex(&mut s, "variable.bind", json!({"ids": [dot], "field": "fill", "variable": "brand"}));
+    let state = s.doc().unwrap().variables.collections[0].clone();
+    ex(
+        &mut s,
+        "proto.interaction.add",
+        json!({"id": plus, "action": {"type": "setVariableMode", "collection": state.id, "mode": state.modes[0].id}}),
+    );
+    let warnings = ex(&mut s, "file.exportPrototypeHtml", json!({}))["warnings"].to_string();
+    assert!(warnings.contains("bound to variables the prototype changes"), "{warnings}");
 }
 
 #[test]

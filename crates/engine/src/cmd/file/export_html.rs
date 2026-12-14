@@ -27,6 +27,7 @@ use super::*;
 use crate::dev::codegen::html::attr_escape;
 
 mod boxes;
+mod live;
 mod smart;
 mod states;
 mod video;
@@ -306,7 +307,7 @@ fn pinned_html(
     links: Vec<String>,
     area: Rect,
     scale: f64,
-    budget: &mut usize,
+    budget: &mut Words,
 ) -> Result<(String, bool)> {
     let mut out = String::new();
     let mut texts = false;
@@ -339,8 +340,16 @@ fn pinned_html(
 /// The lines of the visible text layers under `root` (but not under `skip`), as transparent spans
 /// placed in `base` (percentages of it), for people to select, copy and search. Text that is turned
 /// or on a path stays a picture only.
-fn text_spans(doc: &Document, root: NodeId, skip: &[NodeId], base: Rect, budget: &mut usize) -> String {
+/// What a page's text may still hold: the lines of selectable text left, and the text layers that
+/// show variables the prototype changes.
+struct Words<'a> {
+    left: usize,
+    live: &'a live::Live,
+}
+
+fn text_spans(doc: &Document, root: NodeId, skip: &[NodeId], base: Rect, budget: &mut Words) -> String {
     let mut out = String::new();
+    let mut shows = String::new();
     let mut stack: Vec<NodeId> = doc.node(root).map(|n| n.children.iter().rev().copied().collect()).unwrap_or_default();
     let pct = |v: f64, of: f64| v / of * 100.0;
     while let Some(id) = stack.pop() {
@@ -350,6 +359,10 @@ fn text_spans(doc: &Document, root: NodeId, skip: &[NodeId], base: Rect, budget:
         }
         stack.extend(n.children.iter().rev().copied());
         let NodeKind::Text(t) = &n.kind else { continue };
+        if let Some(v) = budget.live.get(&id) {
+            shows.extend(live::span(doc, id, v, base));
+            continue;
+        }
         let Some((layout, dy)) = figcraft_text::layout_node(n) else { continue };
         let [a, b, c, d, e, f] = doc.world_transform(id).as_coeffs();
         if t.path.is_some() || b.abs() > 1e-6 || c.abs() > 1e-6 || a <= 0.0 || d <= 0.0 {
@@ -357,8 +370,8 @@ fn text_spans(doc: &Document, root: NodeId, skip: &[NodeId], base: Rect, budget:
         }
         let chars: Vec<char> = t.characters.chars().collect();
         for line in &layout.lines {
-            if *budget == 0 {
-                return out;
+            if budget.left == 0 {
+                break;
             }
             let text: String = chars.get(line.char_start..line.char_end.min(chars.len())).unwrap_or_default().iter().collect();
             let text = text.trim_end_matches(['\n', '\r', '\u{2028}', '\u{2029}']);
@@ -370,7 +383,7 @@ fn text_spans(doc: &Document, root: NodeId, skip: &[NodeId], base: Rect, budget:
             if seen.width() <= 0.0 || seen.height() <= 0.0 {
                 continue;
             }
-            *budget -= 1;
+            budget.left -= 1;
             let _ = write!(
                 out,
                 "<span data-k=\"{:.3}\" style=\"left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%\">{}</span>",
@@ -383,7 +396,9 @@ fn text_spans(doc: &Document, root: NodeId, skip: &[NodeId], base: Rect, budget:
             );
         }
     }
-    if out.is_empty() { out } else { format!("<div class=\"tx\">{out}</div>") }
+    // Text that shows variables stays through screen changes, as the pictures do.
+    let shows = if shows.is_empty() { shows } else { format!("<div class=\"vx\">{shows}</div>") };
+    if out.is_empty() { shows } else { format!("<div class=\"tx\">{out}</div>{shows}") }
 }
 
 /// Longest image side: big desktop frames export below 2x rather than as huge files.
@@ -452,7 +467,6 @@ const NAV_SCRIPT: &str = include_str!("export_html/runtime/nav.js");
 const VAR_SCRIPT: &str = include_str!("export_html/runtime/vars.js");
 
 /// What set variable and set variable mode can't change in the page.
-const BOUND: &str = "text, fills and other properties bound to variables (screens show their exported values)";
 const COLOURS: &str = "colour variables and colours in expressions (they give no value in the page)";
 const SHOWN_OVERLAYS: &str = "overlays opened or closed while hovering or pressing";
 const SHOWN_VIDEOS: &str = "video actions while hovering or pressing";
@@ -655,13 +669,11 @@ impl Programs<'_> {
                         },
                     };
                     self.vars.insert(id);
-                    left_out.insert(BOUND.into());
                     out.push(step);
                 }
                 Action::SetVariableMode { collection, mode } => {
                     let Some(c) = doc.variables.collection_by_id(collection).filter(|c| c.mode_by_id(mode).is_some()) else { continue };
                     self.colls.insert(c.id.clone());
-                    left_out.insert(BOUND.into());
                     out.push(json!({"mode": [c.id, mode]}));
                 }
                 Action::Conditional { blocks } => {
@@ -919,6 +931,9 @@ fn prototype_html(
         }
     }
     let frames: Vec<(NodeId, Rect)> = frames.into_iter().map(|(f, b)| (f, doc.world_bounds(f).unwrap_or(b))).collect();
+    let mut left_out = BTreeSet::new();
+    // Text that shows variables the prototype changes is HTML text, out of the pictures.
+    let live = live::live_text(&mut doc, &frames.iter().map(|(f, _)| *f).collect::<Vec<_>>(), &mut left_out);
     let start = flows.iter().find_map(|f| doc.top_level_frame(f.start).and_then(|t| index.get(&t).copied())).unwrap_or(0);
     // The sections around each screen, numbered in the order they're met; the page's script keeps
     // the screen shown last in each of them.
@@ -936,15 +951,15 @@ fn prototype_html(
                 .collect()
         })
         .collect();
-    let mut left_out = BTreeSet::new();
     let mut any_pinned = false;
     let mut any_text = false;
-    let mut budget = MAX_TEXT_LINES;
+    let mut budget = Words { left: MAX_TEXT_LINES, live: &live };
     let mut screens = Vec::with_capacity(frames.len());
     // Each transition the links play: the key that tells it apart, and its CSS rules.
     let mut motions: Vec<(String, String)> = Vec::new();
     let media = Media { videos: video::video_ids(&doc, &frames), ..Media::default() };
-    let mut programs = Programs { groups: &groups, list: Vec::new(), vars: BTreeSet::new(), colls: BTreeSet::new(), media };
+    let mut programs =
+        Programs { groups: &groups, list: Vec::new(), vars: live.values().map(|t| t.var.clone()).collect(), colls: BTreeSet::new(), media };
     let mut any_video = false;
     let mut any_states = false;
     // How each screen was drawn, for the smart animate sprites.
@@ -1102,7 +1117,7 @@ fn prototype_html(
          .s a.late{{left:50%;bottom:12px;transform:translateX(-50%);max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;\
          padding:8px 12px;border-radius:6px;background:#fff;color:#000;box-shadow:0 1px 4px #0006;font:13px system-ui,sans-serif}}\
          .s.out{{display:block!important;position:absolute;pointer-events:none;clip-path:var(--clip,none)}}.s.in{{overflow:hidden;overflow:clip;z-index:1}}\
-         .s.in a,.s.out a{{visibility:hidden;pointer-events:none}}.pw{{position:absolute;z-index:1;pointer-events:none}}.p{{position:sticky;pointer-events:auto}}.c{{overflow:hidden;overflow:clip}}.sb{{position:absolute;scrollbar-width:none;overscroll-behavior:contain}}.sb::-webkit-scrollbar{{display:none}}.sb:focus-visible{{outline:2px solid #0d99ff;outline-offset:-2px}}.sc{{position:relative}}.tx span{{position:absolute;color:transparent;white-space:pre;line-height:1;transform-origin:0 0;font-family:sans-serif;cursor:text}}.tx span::selection{{background:#0d99ff55}}.s.in .tx,.s.out .tx{{display:none}}\
+         .s.in a,.s.out a{{visibility:hidden;pointer-events:none}}.pw{{position:absolute;z-index:1;pointer-events:none}}.p{{position:sticky;pointer-events:auto}}.c{{overflow:hidden;overflow:clip}}.sb{{position:absolute;scrollbar-width:none;overscroll-behavior:contain}}.sb::-webkit-scrollbar{{display:none}}.sb:focus-visible{{outline:2px solid #0d99ff;outline-offset:-2px}}.sc{{position:relative}}.tx span{{position:absolute;color:transparent;white-space:pre;line-height:1;transform-origin:0 0;font-family:sans-serif;cursor:text}}.tx span::selection{{background:#0d99ff55}}.s.in .tx,.s.out .tx{{display:none}}.vx span{{position:absolute;display:flex;flex-direction:column;white-space:pre;pointer-events:none}}\
          body.fill{{display:block;overflow-x:hidden;overflow-y:auto}}body.fill .s{{overflow:hidden;overflow:clip}}\
          .dv{{position:relative;flex:none}}.dv>svg{{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}}.dv>svg.gl{{z-index:2}}\
          .scr{{position:absolute;overflow:hidden;display:flex;align-items:center;justify-content:center}}{motion_css}\

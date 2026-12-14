@@ -104,7 +104,7 @@ pub(super) fn box_html(
     links: &str,
     area: Rect,
     scale: f64,
-    budget: &mut usize,
+    budget: &mut super::Words,
 ) -> Result<(String, bool)> {
     // The content on its own: the frame grown to all of it, without its own background (that
     // stays in the screen's picture, under the box).

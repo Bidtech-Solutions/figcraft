@@ -210,7 +210,14 @@ pub(super) struct Linking<'a, 'p> {
 
 /// The pictures of each holder's variants, placed in `area`, each with its text, links and After
 /// delay links; the first variant shows.
-pub(super) fn states_html(pics: &mut Pics, holders: &[Holder], area: Rect, scale: f64, budget: &mut usize, cx: Linking) -> Result<(String, bool)> {
+pub(super) fn states_html(
+    pics: &mut Pics,
+    holders: &[Holder],
+    area: Rect,
+    scale: f64,
+    budget: &mut super::Words,
+    cx: Linking,
+) -> Result<(String, bool)> {
     let Linking { index, programs, motions, left_out } = cx;
     let mut out = String::new();
     let mut texts = false;
