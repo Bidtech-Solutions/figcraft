@@ -566,7 +566,12 @@ fn a_vertically_scrolling_frame_scrolls_in_a_box_with_its_links() {
     let push = class_of(feed, "t").unwrap();
     assert!(style(&html).contains(&format!("{push} .out .m{{transform:translate(-100%,0%)}}")), "{}", style(&html));
     assert!(style(&html).contains(".v{width:100%;height:100%}") && style(&html).contains(".v:focus-visible{outline:"), "{}", style(&html));
-    assert!(!style(&html).contains("scrollbar"), "the browser's scrollbars stay: {}", style(&html));
+    // (Only frames that scroll inside a screen, `.sb`, hide theirs, as the player draws none.)
+    assert!(
+        !style(&html).contains(".v{scrollbar") && !style(&html).contains(".v::-webkit-scrollbar"),
+        "the browser's scrollbars stay: {}",
+        style(&html)
+    );
     assert!(screen(&html, 1).contains("<img loading=\"lazy\" alt=\"Frame") && screen(&html, 1).contains("\" class=\"m\">"), "{}", screen(&html, 1));
     let warnings = r["warnings"].to_string();
     assert!(!warnings.contains("fixed and sticky") && !warnings.contains("scrolling"), "{warnings}");
@@ -604,6 +609,39 @@ fn a_sticky_layer_and_its_links_move_together() {
     let pin = &feed[feed.find("data-pin=\"sticky\"").expect("the sticky bar on its own")..];
     let link = &pin[pin.find("<a href=\"#s1\"").expect("its link inside it")..];
     assert!(link.contains("left:50.000%;top:0.000%;width:50.000%;height:100.000%"), "placed in the bar: {link}");
+}
+
+#[test]
+fn a_frame_that_scrolls_inside_a_screen_scrolls_in_a_box_with_its_links_and_text() {
+    let mut s = Session::new();
+    let a = idv(&ex(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 100, "height": 100, "name": "Home"})));
+    let b = idv(&ex(&mut s, "frame.create", json!({"x": 200, "y": 0, "width": 100, "height": 100})));
+    let list = idv(&ex(&mut s, "frame.create", json!({"x": 10, "y": 20, "width": 80, "height": 50, "parent": a, "name": "List"})));
+    ex(&mut s, "shape.rectangle", json!({"x": 0, "y": 0, "width": 80, "height": 200, "parent": list}));
+    let row = idv(&ex(&mut s, "shape.rectangle", json!({"x": 0, "y": 150, "width": 80, "height": 20, "parent": list, "name": "Row"})));
+    ex(&mut s, "proto.interaction.add", json!({"id": row, "dest": b}));
+    ex(&mut s, "text.create", json!({"x": 4, "y": 100, "text": "Deep in the list", "parent": list}));
+    ex(&mut s, "node.set", json!({"ids": [list], "props": {"overflow": "vertical"}}));
+    let jump = idv(&ex(&mut s, "shape.rectangle", json!({"x": 10, "y": 80, "width": 20, "height": 10, "parent": a})));
+    ex(&mut s, "proto.interaction.add", json!({"id": jump, "action": {"type": "scrollTo", "dest": row}}));
+    let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
+    let html = html_of(&r);
+    let home = screen(&html, 0);
+    let bx = &home[home.find("<div class=\"sb\"").expect("the list scrolls in a box of its own")..];
+    assert!(
+        bx.starts_with("<div class=\"sb\" id=\"b1\" tabindex=\"0\" role=\"region\" aria-label=\"List\" style=\"left:10.000%;top:20.000%;width:80.000%;height:50.000%;overflow:hidden auto\"><div class=\"sc\" style=\"width:100.000%;aspect-ratio:80.00/200.00\"><img"),
+        "the box is the frame's size, its content all of what scrolls: {bx}"
+    );
+    // The row's link and the text sit in the content, so they scroll with it.
+    let content = &bx[..bx.find("</div></div>").unwrap()];
+    assert!(content.contains("<a href=\"#s1\" aria-label=\"Row\" style=\"left:0.000%;top:75.000%;width:100.000%;height:10.000%\">"), "{content}");
+    assert!(content.contains(">Deep in the list</span>"), "{content}");
+    assert_eq!(home.matches("Deep in the list").count(), 1, "the text is in the box only: {home}");
+    // Scroll to: the box to the row, and the screen to the box.
+    assert!(home.contains("data-go=\"sc:0.10000:0.20000:0:b1:0.00000:0.75000\""), "{home}");
+    assert!(html.contains("a.closest('.sb')"), "the page's script hits links only where the box shows them");
+    let warnings = r["warnings"].to_string();
+    assert!(!warnings.contains("scrolling inside screens") && !warnings.contains("scroll to"), "{warnings}");
 }
 
 #[test]
@@ -716,12 +754,12 @@ fn a_frame_bigger_than_the_device_scrolls_through_its_whole_size() {
     assert!(feed.contains("<div class=\"c\" style=\"width:100%;aspect-ratio:393.00/1704.00\">"), "{feed}");
     assert!(!r["warnings"].to_string().contains("scrolling"), "{}", r["warnings"]);
 
-    // A frame that fits the screen doesn't scroll; one that scrolls inside a screen is reported.
+    // A frame that fits the screen doesn't scroll, nor does one inside it with nothing past its edges.
     ex(&mut s, "node.set", json!({"ids": [a], "props": {"height": 800}}));
     ex(&mut s, "node.set", json!({"ids": [inner], "props": {"overflow": "both"}}));
     let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
-    assert!(!html_of(&r).contains("class=\"v"));
-    assert!(r["warnings"].to_string().contains("scrolling inside screens"), "{}", r["warnings"]);
+    assert!(!html_of(&r).contains("class=\"v") && !html_of(&r).contains("class=\"sb"), "{}", html_of(&r));
+    assert!(!r["warnings"].to_string().contains("scrolling"), "{}", r["warnings"]);
 }
 
 #[test]

@@ -86,6 +86,22 @@ Link `/e14e0abb/masterkos-dashboard-kos-melati/mastersewa`, Chrome 1400×900:
   - berlaku untuk layar ke layar dan varian ke varian.
   - Bagian 1 selesai 2026-12-13 (layar ke layar): `export_html/smart.rs` dan `runtime/smart.js`. Pasangan layer paling dangkal yang berbeda (posisi, ukuran, putaran, opasitas, fill, stroke, sudut) menjadi sprite: gambar layer di layar asal dan tujuan, digerakkan dari kotak ke kotak dengan easing tautan sambil di-crossfade; sisa layar memudar dari gambar layar tanpa sprite itu. Back memutar animasi terbalik. Layer di layer fixed/sticky, komponen interaktif dan video ikut memudar bersama layarnya. Lebih dari 48 sprite: dissolve, dilaporkan. Putaran dan warna didekati dengan crossfade gambar kotak pembatas. Bagian 2 selesai 2026-12-13 (varian ke varian): change to dengan smart animate dari dalam komponen memakai sprite yang sama di antara dokumen kedua varian, dalam kotak gambar varian (`SV`, diputar `state.js` lewat `SM.flip`); change to smart animate yang dipicu dari luar komponen tetap dissolve dan dilaporkan. Overlay tetap mengikuti aturan presenter (smart animate = dissolve).
 
+- [x] **A8 — Scroll di dalam layar** (keputusan operator 2026-12-14, jalan B: tutup celah utama dulu, baru cabut WASM; pemicu: Page 1 Masterkos kembali ke presenter karena dua frame "Content Container" yang menggulir di dalam "Main Area"):
+  - frame di dalam layar yang menggulir (overflow horizontal/vertikal/keduanya) digambar sebagai kotak gulir sendiri di tempatnya: gambar layar tanpa isinya, isinya dalam kotak `overflow:auto` seukuran frame;
+  - tautan, teks, video, komponen interaktif dan layer fixed/sticky di dalamnya ikut kotak itu;
+  - scroll to ke layer di dalamnya menggulir kotak itu (lalu layarnya), seperti presenter.
+  - Selesai 2026-12-14 (`export_html/boxes.rs`): kotak `.sb` dengan gambar isi (frame dibesarkan ke seluruh isinya, latar frame tetap di gambar layar), teks dan tautannya (diambil dari frame yang dibesarkan, sehingga tautan di luar pandangan tetap ada); scroll to `sc:x:y:ms:bN:ix:iy`; scrollbar kotak disembunyikan seperti presenter, scrollbar layar tetap. Masih dilaporkan (frame tampil apa adanya): frame menggulir di dalam frame menggulir, di dalam layer fixed/sticky, yang bersinggungan dengan komponen interaktif atau berisi video, yang diputar; layer fixed/sticky di dalam kotak ikut menggulir (dilaporkan). Tes: `a_frame_that_scrolls_inside_a_screen_scrolls_in_a_box_with_its_links_and_text`. Page 1 Masterkos diekspor lokal: hanya peringatan frame tersembunyi tersisa; di Chromium kotak "Content Container" menggulir 408 px tanpa menggeser jendela, tombol "Lihat kamar" yang terlihat setelah digulir pindah ke #s5, tanpa error.
+- [ ] **A9 — Variabel di layar:**
+  - teks yang terikat variabel string/number digambar sebagai teks HTML (font, ukuran, warna, perataan sesuai desain) dan diperbarui skrip saat variabelnya berubah;
+  - fill/stroke yang terikat variabel warna, dan variabel warna di ekspresi, dihitung skrip;
+  - properti lain yang terikat variabel (ukuran, visibilitas): visibilitas dihidupkan, sisanya dilaporkan.
+- [ ] **A10 — Pemicu keyboard/gamepad:** key press dan key release (kombinasi tombol, tahan sekian lama) lewat `keydown`/`keyup`; tombol gamepad lewat Gamepad API; aturan presenter (layar yang tampil, overlay teratas).
+- [ ] **A11 — Jeda dan transisi yang masih hilang:** jeda pada mouse enter/leave/down/up; transisi pada after delay, while hovering dan while pressing; tautan kedua dan seterusnya dalam satu interaksi.
+- [ ] **A12 — WASM dicabut dari link prototipe:**
+  - link prototipe selalu HTML; yang masih belum diputar diberitahukan di halaman (bukan diam-diam);
+  - saat build ulang setelah deploy, build sebelumnya tetap disajikan; link baru tanpa build menampilkan halaman "sedang disiapkan" yang memuat ulang sendiri;
+  - presenter WASM tetap untuk editor (Present di editor), hanya link publik yang berubah.
+
 Target: layar pertama HTML < 2 detik, scroll ≥ 55 FPS, scroll cadangan wasm ≥ 50 FPS. Tampilan HTML dibandingkan dengan presenter wasm (tangkapan layar Playwright) memakai file uji dengan satu contoh tiap fitur.
 
 ## Jalur B: brief desain digabung dengan design system dan review upstream
@@ -148,7 +164,7 @@ Setiap langkah melalui fmt, clippy dan tes, lalu commit, push ke main, satu `gh 
 - [x] 4. B1–B2: `design.system` dan `design.components`, allowlist, deteksi lewat page, guide.
 - [x] 5. B3, B5, B6: brief diperluas, cek isi, siklus cek/review, aturan audit baru, `proto.check`.
 - [x] 6. B7: brief di editor dengan suntingan dua arah.
-- [ ] 7. A3–A7: tampilan dan teks, overlay, video, change to, smart animate.
+- [x] 7. A3–A7: tampilan dan teks, overlay, video, change to, smart animate.
 - [x] 8. Dokumentasi MCP design system dan brief (permintaan operator 2026-12-13; dikerjakan sebelum sisa A3–A7). Selesai 2026-12-13; catatan dan hasil production di `progres.md`:
   - [x] 8.1 Label dan deskripsi perintah engine: `design.system` (semua field `SystemSpec`, perilaku, hasil, contoh), `design.components`, `proto.check` (arti tiap kind, keparahan, perbaikan), rule baru `design.audit` (kapan aktif, perbaikan); tes bahwa deskripsi `design.system` menyebut setiap field `SystemSpec`.
   - [x] 8.2 Deskripsi tool portal: `design_brief` (siklus, field per tier dibangkitkan dari `FIELDS` dengan format field khusus, version/refused, layer, via, aturan placeholder, 3–4 contoh), `ask_user`/`brief_answers` (jawaban tersimpan ke field, form ditolak); tes bahwa deskripsi menyebut semua key `FIELDS`.
@@ -156,6 +172,8 @@ Setiap langkah melalui fmt, clippy dan tes, lalu commit, push ke main, satu `gh 
   - [x] 8.4 Contoh yang dijalankan tes (`tests/it/mcp_remote.rs`): KosKu guided lengkap sampai `done`, autopilot, systematic, frame lama → page, dua agen dengan version basi.
   - [x] 8.5 Panduan manusia `docs/bidtech/panduan-design-brief.md` (bahasa Indonesia), dirujuk dari `AGENT-HANDOFF.md`.
   - [x] 8.6 Terjemahan: teks portal yang dilihat orang di `i18n.rs`; isi layer "Design brief" mengikuti bahasa brief dengan label Indonesia di samping nama field (diabaikan parser, dites).
+
+- [ ] 9. A8–A12: celah utama HTML ditutup (scroll di dalam layar, variabel, keyboard/gamepad, jeda dan transisi), lalu WASM dicabut dari link prototipe (keputusan operator 2026-12-14).
 
 Perkiraan kasar: 7–9 minggu.
 

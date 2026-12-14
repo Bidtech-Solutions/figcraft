@@ -96,7 +96,7 @@ fn settled(a: &Document, b: &Document, frame: NodeId, region: NodeId) -> bool {
 }
 
 /// Whether a visible layer drawn after `region`, outside it, covers part of it.
-fn covered(doc: &Document, frame: NodeId, region: NodeId) -> bool {
+pub(super) fn covered(doc: &Document, frame: NodeId, region: NodeId) -> bool {
     let Some(r) = doc.world_bounds(region) else { return false };
     let mut child = region;
     while child != frame {

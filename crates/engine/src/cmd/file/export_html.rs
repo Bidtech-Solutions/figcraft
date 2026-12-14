@@ -26,6 +26,7 @@ use figcraft_geom::Rect;
 use super::*;
 use crate::dev::codegen::html::attr_escape;
 
+mod boxes;
 mod smart;
 mod states;
 mod video;
@@ -219,6 +220,81 @@ impl Pics<'_> {
         }
         self.tagged(&under, frame, shot.scale, tag)
     }
+}
+
+/// Where a screen's layers go: its frame and area, its pinned layers, the frames that scroll in
+/// it and its interactive components.
+struct Placed<'a> {
+    frame: NodeId,
+    area: Rect,
+    pinned: &'a [Pinned],
+    boxes: &'a [boxes::ScrollBox],
+    holders: &'a [states::Holder],
+}
+
+/// A screen's hotspot links: on the screen, under its boxes that scroll (the layers round them),
+/// and in each pinned layer and each box that scrolls.
+struct ScreenLinks {
+    screen: String,
+    under: String,
+    pinned: Vec<String>,
+    boxed: Vec<String>,
+}
+
+/// The hotspot links of a screen, each placed where its layer is drawn: in a pinned layer, in a
+/// box that scrolls (cut to its content) or on the screen (cut to its picture).
+fn screen_links(doc: &Document, placed: &Placed, cx: &mut states::Linking) -> Result<ScreenLinks> {
+    let mut out = ScreenLinks {
+        screen: String::new(),
+        under: String::new(),
+        pinned: vec![String::new(); placed.pinned.len()],
+        boxed: vec![String::new(); placed.boxes.len()],
+    };
+    // A frame that scrolls clips its content to what it shows: its layers' links come from the
+    // frame grown to all of its content, so the ones scrolled out of view are there too.
+    let mut spots: Vec<(NodeId, Rect, Option<usize>)> = crate::proto_run::hotspots(doc, placed.frame)
+        .into_iter()
+        .filter(|(node, _)| !placed.boxes.iter().any(|b| doc.is_ancestor(b.id, *node)))
+        .map(|(node, r)| (node, r, None))
+        .collect();
+    for (k, b) in placed.boxes.iter().enumerate() {
+        let grown = boxes::grown(doc, b)?;
+        spots.extend(crate::proto_run::hotspots(&grown, b.id).into_iter().filter(|(node, _)| *node != b.id).map(|(node, r)| (node, r, Some(k))));
+    }
+    for (node, r, boxed) in spots {
+        if states::in_holder(doc, placed.holders, node) {
+            continue;
+        }
+        let pin = placed.pinned.iter().position(|(c, ..)| node == *c || doc.is_ancestor(*c, node));
+        let (into, base) = match (pin, boxed) {
+            (Some(k), _) => (&mut out.pinned[k], placed.pinned[k].1),
+            (None, Some(k)) => (&mut out.boxed[k], placed.boxes[k].content),
+            (None, None) if placed.boxes.iter().any(|b| b.id == node || doc.is_ancestor(node, b.id)) => (&mut out.under, placed.area),
+            (None, None) => (&mut out.screen, placed.area),
+        };
+        // Layers past what's drawn (a frame that doesn't clip its content) have nothing there:
+        // their links stay inside it, so they don't stretch what scrolls.
+        let r = r.intersect(if boxed.is_some() && pin.is_none() { base } else { placed.area });
+        if !(r.width() > 0.0 && r.height() > 0.0) {
+            continue;
+        }
+        let (links, drag_way) = links_of(doc, node, cx.index, cx.programs, cx.motions, cx.left_out);
+        if links.is_empty() {
+            continue;
+        }
+        let attrs = hotspot_attrs(&links, drag_way, cx.programs.groups, cx.motions);
+        let pct = |v: f64, of: f64| v / of * 100.0;
+        let _ = write!(
+            into,
+            "<a{attrs} aria-label=\"{}\" style=\"left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%\"></a>",
+            attr_escape(&doc.get(node)?.name),
+            pct(r.x0 - base.x0, base.width()),
+            pct(r.y0 - base.y0, base.height()),
+            pct(r.width(), base.width()),
+            pct(r.height(), base.height())
+        );
+    }
+    Ok(out)
 }
 
 /// The pinned layers of a screen showing `area`, each a picture with its text and its `links`
@@ -517,6 +593,8 @@ struct Media {
     variant_smart: Vec<(String, usize, usize, u32, Easing)>,
     /// Their sprites, keyed `<component>:<from>><to>` (the script's `SV`).
     sv: serde_json::Map<String, Value>,
+    /// The frames that scroll inside screens: each one's element id and content (see `boxes.rs`).
+    boxes: HashMap<NodeId, (String, Rect)>,
 }
 
 /// Whether actions set variables or branch (only the page's script can run them).
@@ -872,12 +950,10 @@ fn prototype_html(
     // How each screen was drawn, for the smart animate sprites.
     let mut shots: Vec<smart::Shot> = Vec::with_capacity(frames.len());
     let mut holder_count = 0;
+    let mut box_count = 0;
     let mut kept: HashMap<PicKey, (Document, String)> = HashMap::new();
     cache.drawn = 0;
     for (i, &(frame, mut area)) in frames.iter().enumerate() {
-        if doc.subtree(frame).iter().any(|n| *n != frame && doc.node(*n).is_some_and(|n| n.overflow != Overflow::None)) {
-            left_out.insert("scrolling inside screens (those frames show as they are)".into());
-        }
         // A scrolling screen shows `view` of its content: the frame grows to the content, so its
         // image and hotspots cover all of it, and the box it scrolls in has the size of `view`.
         let scroll = scroll_area(&doc, frame, device.as_ref());
@@ -892,7 +968,6 @@ fn prototype_html(
         // the page's script as the screen scrolls.
         let pinned = pinned_of(&doc, frame, area);
         // The links on each pinned layer, placed in it so they move with it.
-        let mut pin_links = vec![String::new(); pinned.len()];
         let scale = (MAX_SIDE / area.width().max(area.height())).min(2.0);
         // Video fills play in elements over the picture, which is drawn without them.
         let (video_tags, playing) = video::screen_videos(&doc, frame, &pinned, area, &programs.media.videos, &mut *assets, &mut left_out)?;
@@ -902,9 +977,14 @@ fn prototype_html(
         let holders = states::holders(&doc, frame, &pinned, &programs.media.videos, &mut holder_count, &mut left_out);
         programs.media.states.extend(states::tokens(&holders));
         let regions: Vec<NodeId> = holders.iter().map(|h| h.region).collect();
+        // Frames that scroll inside the screen: each a box of its own, its content out of the
+        // screen's picture (smart animate's pictures keep it).
+        let boxes = boxes::scroll_boxes(&doc, frame, &pinned, &regions, &programs.media.videos, &mut box_count, &mut left_out);
+        programs.media.boxes.extend(boxes.iter().map(|b| (b.id, (b.name.clone(), b.content))));
+        let box_kids: Vec<NodeId> = boxes.iter().flat_map(|b| doc.node(b.id).map(|n| n.children.clone()).unwrap_or_default()).collect();
         let mut pics = Pics { cache: &mut *cache, kept: &mut kept, assets: &mut *assets };
         let shot = smart::Shot { area, scale, pinned: pinned.iter().map(|(c, ..)| *c).collect(), hide: playing, blank: regions.clone() };
-        let src = pics.shot(&doc, frame, &shot, &[], 0)?;
+        let src = pics.shot(&doc, frame, &shot, &box_kids, 0)?;
         shots.push(shot);
         let name = attr_escape(&doc.get(frame)?.name);
         let (w, h) = (area.width(), area.height());
@@ -950,41 +1030,25 @@ fn prototype_html(
             let _ = write!(s, "{img} class=\"m\">");
         }
         s.push_str(&video_tags);
-        // The screen's text goes here, over the picture and its videos and under the links.
-        let words_at = s.len();
-        for (node, r) in crate::proto_run::hotspots(&doc, frame) {
-            // Layers past the image (a frame that doesn't clip its content) have nothing drawn
-            // there: their links stay inside the image, so they don't stretch what scrolls.
-            let r = r.intersect(area);
-            if !(r.width() > 0.0 && r.height() > 0.0) || states::in_holder(&doc, &holders, node) {
-                continue;
-            }
-            let (links, drag_way) = links_of(&doc, node, &index, &mut programs, &mut motions, &mut left_out);
-            if links.is_empty() {
-                continue;
-            }
-            let attrs = hotspot_attrs(&links, drag_way, &groups, &mut motions);
-            let pct = |v: f64, of: f64| v / of * 100.0;
-            let holder = pinned.iter().position(|(c, ..)| node == *c || doc.ancestors(node).contains(c));
-            let (into, base) = match holder {
-                Some(k) => (&mut pin_links[k], pinned[k].1),
-                None => (&mut s, area),
-            };
-            let _ = write!(
-                into,
-                "<a{attrs} aria-label=\"{}\" style=\"left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%\"></a>",
-                attr_escape(&doc.get(node)?.name),
-                pct(r.x0 - base.x0, base.width()),
-                pct(r.y0 - base.y0, base.height()),
-                pct(r.width(), base.width()),
-                pct(r.height(), base.height())
-            );
-        }
-        // Its text, selectable: under the links, so a click still follows them.
-        let pinned_ids: Vec<NodeId> = pinned.iter().map(|(c, ..)| *c).chain(regions.iter().copied()).collect();
+        // Its text, selectable: over the picture and its videos and under the links, so a click
+        // still follows them.
+        let pinned_ids: Vec<NodeId> = pinned.iter().map(|(c, ..)| *c).chain(regions.iter().copied()).chain(boxes.iter().map(|b| b.id)).collect();
         let words = text_spans(&doc, frame, &pinned_ids, area, &mut budget);
         any_text |= !words.is_empty();
-        s.insert_str(words_at, &words);
+        s.push_str(&words);
+        let placed = Placed { frame, area, pinned: &pinned, boxes: &boxes, holders: &holders };
+        let mut cx = states::Linking { index: &index, programs: &mut programs, motions: &mut motions, left_out: &mut left_out };
+        let links = screen_links(&doc, &placed, &mut cx)?;
+        // The links of layers round a box that scrolls go under it, so the layers in it take the
+        // pointer first, as in the player.
+        s.push_str(&links.under);
+        for (b, l) in boxes.iter().zip(&links.boxed) {
+            let (html, texts) = boxes::box_html(&mut pics, &doc, b, l, area, scale, &mut budget)?;
+            any_text |= texts;
+            s.push_str(&html);
+        }
+        s.push_str(&links.screen);
+        let pin_links = links.pinned;
         // Over the screen's links: a component's links come before those of layers around it.
         let cx = states::Linking { index: &index, programs: &mut programs, motions: &mut motions, left_out: &mut left_out };
         let (variants, texts) = states::states_html(&mut pics, &holders, area, scale, &mut budget, cx)?;
@@ -1038,7 +1102,7 @@ fn prototype_html(
          .s a.late{{left:50%;bottom:12px;transform:translateX(-50%);max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;\
          padding:8px 12px;border-radius:6px;background:#fff;color:#000;box-shadow:0 1px 4px #0006;font:13px system-ui,sans-serif}}\
          .s.out{{display:block!important;position:absolute;pointer-events:none;clip-path:var(--clip,none)}}.s.in{{overflow:hidden;overflow:clip;z-index:1}}\
-         .s.in a,.s.out a{{visibility:hidden;pointer-events:none}}.pw{{position:absolute;z-index:1;pointer-events:none}}.p{{position:sticky;pointer-events:auto}}.c{{overflow:hidden;overflow:clip}}.tx span{{position:absolute;color:transparent;white-space:pre;line-height:1;transform-origin:0 0;font-family:sans-serif;cursor:text}}.tx span::selection{{background:#0d99ff55}}.s.in .tx,.s.out .tx{{display:none}}\
+         .s.in a,.s.out a{{visibility:hidden;pointer-events:none}}.pw{{position:absolute;z-index:1;pointer-events:none}}.p{{position:sticky;pointer-events:auto}}.c{{overflow:hidden;overflow:clip}}.sb{{position:absolute;scrollbar-width:none;overscroll-behavior:contain}}.sb::-webkit-scrollbar{{display:none}}.sb:focus-visible{{outline:2px solid #0d99ff;outline-offset:-2px}}.sc{{position:relative}}.tx span{{position:absolute;color:transparent;white-space:pre;line-height:1;transform-origin:0 0;font-family:sans-serif;cursor:text}}.tx span::selection{{background:#0d99ff55}}.s.in .tx,.s.out .tx{{display:none}}\
          body.fill{{display:block;overflow-x:hidden;overflow-y:auto}}body.fill .s{{overflow:hidden;overflow:clip}}\
          .dv{{position:relative;flex:none}}.dv>svg{{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}}.dv>svg.gl{{z-index:2}}\
          .scr{{position:absolute;overflow:hidden;display:flex;align-items:center;justify-content:center}}{motion_css}\
@@ -1508,8 +1572,8 @@ fn action_link(
             }
         },
         Action::CloseOverlay => Some(Link::Close),
-        Action::ScrollTo { dest, offset } => scroll_link(doc, it, *dest, *offset, index).or_else(|| {
-            left_out.insert("scroll to a layer inside a frame that scrolls in its screen".into());
+        Action::ScrollTo { dest, offset } => scroll_link(doc, it, (*dest, *offset), index, &media.boxes).or_else(|| {
+            left_out.insert("scroll to a layer in frames that scroll inside each other".into());
             None
         }),
         Action::ChangeTo { dest } => {
@@ -1589,24 +1653,50 @@ fn action_link(
 
 /// Scroll to `dest` (leaving `offset` before it) as the page's script plays it: where it is in its
 /// screen's content, as fractions of the content's size, and how long the scroll takes
-/// (`sc:<x>:<y>:<ms>`). The screen scrolls, its box or in the fill layout the window, as the player
-/// scrolls the frame; None when the layer isn't in a screen, or sits in a frame inside it that
-/// scrolls (the page doesn't scroll those).
-fn scroll_link(doc: &Document, it: &Interaction, dest: NodeId, offset: [f64; 2], index: &HashMap<NodeId, usize>) -> Option<Link> {
+/// (`sc:<x>:<y>:<ms>`); in a frame that scrolls inside the screen, that frame's box also scrolls to
+/// it, and the screen to the frame, as the player scrolls each frame round it
+/// (`sc:<x>:<y>:<ms>:<box>:<x in it>:<y in it>`). The screen scrolls its box, or in the fill
+/// layout the window. None when the layer isn't in a screen, or sits in a frame that scrolls that
+/// the page doesn't draw as a box (see `boxes.rs`).
+fn scroll_link(
+    doc: &Document,
+    it: &Interaction,
+    (dest, offset): (NodeId, [f64; 2]),
+    index: &HashMap<NodeId, usize>,
+    boxes: &HashMap<NodeId, (String, Rect)>,
+) -> Option<Link> {
     let frame = doc.top_level_frame(dest).filter(|f| index.contains_key(f))?;
-    if doc.ancestors(dest).into_iter().take_while(|a| *a != frame).any(|a| doc.node(a).is_some_and(|n| n.overflow != Overflow::None)) {
-        return None;
-    }
+    // The frames round it, inside the screen, that scroll.
+    let scrolls: Vec<NodeId> = doc
+        .ancestors(dest)
+        .into_iter()
+        .take_while(|a| *a != frame)
+        .filter(|a| boxes.contains_key(a) || (doc.node(*a).is_some_and(|n| n.overflow != Overflow::None) && scroll_area(doc, *a, None).is_some()))
+        .collect();
+    let inner = match scrolls.as_slice() {
+        [] => None,
+        [b] => Some((*b, boxes.get(b)?)),
+        _ => return None,
+    };
     // The screen's frame has grown to its content (see `scroll_area`).
     let area = doc.world_bounds(frame)?;
-    let b = doc.world_bounds(dest)?;
     let off = offset.map(|v| if v.is_finite() { v } else { 0.0 });
     let frac = |v: f64, of: f64| if of > 0.0 { (v / of).clamp(0.0, 1.0) } else { 0.0 };
     let ms = match it.transition {
         Transition::Instant => 0,
         _ => it.duration_ms,
     };
-    Some(Link::Go(format!("sc:{:.5}:{:.5}:{ms}", frac(b.x0 - off[0] - area.x0, area.width()), frac(b.y0 - off[1] - area.y0, area.height()))))
+    let b = doc.world_bounds(dest)?;
+    Some(Link::Go(match inner {
+        None => format!("sc:{:.5}:{:.5}:{ms}", frac(b.x0 - off[0] - area.x0, area.width()), frac(b.y0 - off[1] - area.y0, area.height())),
+        Some((_, (name, content))) => format!(
+            "sc:{:.5}:{:.5}:{ms}:{name}:{:.5}:{:.5}",
+            frac(content.x0 - area.x0, area.width()),
+            frac(content.y0 - area.y0, area.height()),
+            frac(b.x0 - off[0] - content.x0, content.width()),
+            frac(b.y0 - off[1] - content.y0, content.height())
+        ),
+    }))
 }
 
 /// The number of overlay `spec` in `overlays`, adding it the first time.
