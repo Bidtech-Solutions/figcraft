@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use craft_video::frame::{ColorFamily, Plane, Samples, Subsampling, VideoFrame};
 
-use crate::video::{Clip, LivePlayer, Player, SoftwareSource, poster, rgba, test_clip, test_clip_keyed, test_mkv, test_vp8_webm, test_vp9_webm, test_webm};
+use crate::video::{
+    Clip, LivePlayer, Player, SoftwareSource, poster, rgba, test_clip, test_clip_keyed, test_mkv, test_vp8_webm, test_vp9_webm, test_webm,
+};
 use crate::video_backend::{DecodedFrame, FrameSource};
 
 const SIDE: u32 = 32;
