@@ -1902,7 +1902,7 @@ fn the_device_layout_draws_the_device_round_a_screen_its_frames_scroll_in() {
             .html
     };
     let html = device(&s);
-    let shell = &html[html.find("<div class=\"dv\"").expect("the device round the screens")..];
+    let shell = &html[html.find("<div class=\"dv").expect("the device round the screens")..];
     let body = &shell[shell.find("<svg class=\"b0\"").expect("its body")..shell.find("<svg class=\"b1\"").unwrap()];
     assert!(body.matches("<path ").count() >= 3, "a body, its glass and its buttons: {body}");
     // The screen sits inside the body (its place is the shell's, without and with the bars).
@@ -1923,7 +1923,7 @@ fn the_device_layout_draws_the_device_round_a_screen_its_frames_scroll_in() {
     // the screen's size.
     ex(&mut s, "proto.settings", json!({"rotation": "landscape", "responsive": true}));
     let html = device(&s);
-    let shell = &html[html.find("<div class=\"dv\"").unwrap()..];
+    let shell = &html[html.find("<div class=\"dv").unwrap()..];
     let ratio = &shell[shell.find("--ar0:").unwrap() + 6..];
     let (dw, dh): (f64, f64) = {
         let (a, b) = ratio[..ratio.find(';').unwrap()].split_once('/').unwrap();
@@ -1950,7 +1950,7 @@ fn a_devices_system_bars_lie_over_a_phones_screen_and_round_a_desktops_which_a_b
             .unwrap()
             .html
     };
-    let state = |html: &str, key: &str| number_after(&html[html.find("<div class=\"dv\"").unwrap()..], key);
+    let state = |html: &str, key: &str| number_after(&html[html.find("<div class=\"dv").unwrap()..], key);
     let svg = |html: &str, class: &str| {
         let at = &html[html.find(&format!("<svg class=\"{class}\"")).unwrap()..];
         at[..at.find("</svg>").unwrap()].to_string()
@@ -1962,15 +1962,17 @@ fn a_devices_system_bars_lie_over_a_phones_screen_and_round_a_desktops_which_a_b
     assert!(html.contains("<button type=\"button\" class=\"bt\" aria-pressed=\"false\">Safe area</button>"));
     assert!(!html.contains("<body class=\"bars\""), "off until asked for");
     assert!(html.contains("data-ink=\"#"), "the bars' ink follows each screen");
-    // A desktop: the browser above the screen and the task bar under it take room of their own.
+    // A desktop: the browser at the top of the screen and the task bar at its bottom take part of
+    // it from the page, and the device keeps its size.
     let r = ex(&mut s, "proto.settings", json!({"device": "Desktop", "systemBars": true}));
     assert_eq!(r["bars"], "browser preview", "{r}");
     let html = device(&s);
     assert!(html.contains("<body class=\"bars\""), "on as the file says");
     assert!(html.contains(">Browser preview</button>"));
-    assert!(state(&html, "--st1:") > state(&html, "--st0:"), "the screen sits under the browser's bars");
-    assert!(state(&html, "--sh1:") < state(&html, "--sh0:"), "and takes less of a taller display");
-    assert!(svg(&html, "b1").contains("class=\"ad\""), "the address the page shows");
+    assert_eq!(state(&html, "--ar0:"), state(&html, "--ar1:"), "the device keeps its size");
+    assert!(state(&html, "--st1:") > state(&html, "--st0:"), "the page sits under the browser's bars");
+    assert!(state(&html, "--sh1:") < state(&html, "--sh0:"), "and is shorter than the screen");
+    assert!(svg(&html, "gl b1").contains("class=\"ad\""), "the address the page shows");
     assert!(html.contains("get('bars')"), "a link may turn them on or off");
 }
 

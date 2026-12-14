@@ -53,7 +53,7 @@ fn device_presets_show_their_screen_at_the_real_resolution_in_their_body() {
     let area = Rect::from_min_max(pos2(0.0, 40.0), pos2(1440.0, 860.0));
 
     for (name, width, height) in
-        [("iPad mini", 744.0, 1133.0), ("MacBook Air", 1280.0, 832.0), ("Desktop", 1440.0, 1024.0), ("iPhone 17", 402.0, 874.0)]
+        [("iPad mini", 744.0, 1133.0), ("MacBook Air", 1280.0, 832.0), ("Desktop", 1920.0, 1080.0), ("iPhone 17", 402.0, 874.0)]
     {
         let mut presenter = ui.app.ui.present.take().unwrap();
         choose_device(&mut ui.app, &mut presenter, name);

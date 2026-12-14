@@ -32,7 +32,7 @@ pub const FRAME_PRESETS: &[(&str, &str, f64, f64)] = &[
     ("Desktop", "MacBook Air", 1280.0, 832.0),
     ("Desktop", "MacBook Pro 14\"", 1512.0, 982.0),
     ("Desktop", "MacBook Pro 16\"", 1728.0, 1117.0),
-    ("Desktop", "Desktop", 1440.0, 1024.0),
+    ("Desktop", "Desktop", 1920.0, 1080.0),
     ("Desktop", "Wireframe", 1440.0, 1024.0),
     ("Desktop", "TV", 1280.0, 720.0),
     ("Presentation", "Slide 16:9", 1920.0, 1080.0),

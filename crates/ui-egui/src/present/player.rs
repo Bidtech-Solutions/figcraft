@@ -87,7 +87,7 @@ pub(super) fn player(p: &mut Presenter, ui: &mut Ui, rect: Rect, now: f64, chrom
         if let Some((d, c)) = body {
             device_body(&painter, d.name, l.display, l.landscape, c);
         }
-        painter.rect_filled(l.screen, CornerRadius::ZERO, bg);
+        painter.rect_filled(l.display, CornerRadius::ZERO, bg);
     }
     draw(p, &painter, &ctx, &l, now);
     if crate::a11y::active(&ctx) {
@@ -97,7 +97,7 @@ pub(super) fn player(p: &mut Presenter, ui: &mut Ui, rect: Rect, now: f64, chrom
         inspect_hover(p, &painter, &ctx, &l, area);
     }
     if let Some(bars) = &l.bars {
-        device_bars(&painter, bars, l.screen, l.scale, frame_ink(&l.disp, p.current, bg));
+        device_bars(&painter, bars, l.display, l.scale, frame_ink(&l.disp, p.current, bg));
     }
     if let Some((d, _)) = body {
         device_glass(&painter, d.name, l.display, l.landscape);

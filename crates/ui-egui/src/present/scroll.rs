@@ -76,10 +76,11 @@ impl Presenter {
         true
     }
 
-    /// What of the presented frame shows (page units): its device's screen, else the window when
-    /// the frame is bigger than it. None: the frame shows whole.
+    /// What of the presented frame shows (page units): the page under a browser's bars, else its
+    /// device's screen, else the window when the frame is bigger than it. None: the frame shows
+    /// whole.
     pub(super) fn screen(&self, doc: &Document) -> Option<(f64, f64)> {
-        viewport(doc, self.current).or(self.window)
+        self.window.or_else(|| viewport(doc, self.current))
     }
 
     /// How far `frame` scrolls (in `doc`, without scroll offsets): the presented frame within its

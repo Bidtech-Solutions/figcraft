@@ -7,10 +7,10 @@
 //! operator asked (the desktop's start button), as this internal fork allows
 //! (packaging/bidtech/README.md).
 //!
-//! Everything is in screen points with the screen's top-left corner at (0, 0). A browser's bars
-//! lie outside the screen (above it, `y < 0`, and below it, `y > height`): the display round the
-//! screen grows by [`Bars::top`] and [`Bars::bottom`], so the prototype keeps its size. A phone's
-//! and a tablet's lie over the screen, as on the device.
+//! Everything is in screen points with the screen's top-left corner at (0, 0), and every mark lies
+//! on the screen, as on the device. A browser's bars take the top [`Bars::top`] and the bottom
+//! [`Bars::bottom`] points of the screen: the page shows in the rest, a shorter viewport, while
+//! the device keeps its size. A phone's and a tablet's lie over the page.
 
 /// What paints a mark: the ink that reads on the screen's own colour (black or white, see [`ink`])
 /// at an opacity, or a colour of its own.
@@ -67,6 +67,19 @@ pub enum Mark {
 }
 
 impl Mark {
+    /// The mark moved down by `dy`.
+    fn lowered(mut self, dy: f64) -> Mark {
+        match &mut self {
+            Mark::Rect(s) => {
+                s.y0 += dy;
+                s.y1 += dy;
+            }
+            Mark::Wedge { cy, .. } => *cy += dy,
+            Mark::Text { y, .. } => *y += dy,
+        }
+        self
+    }
+
     /// A wedge's outline: its centre, then points along its arc (none for other marks).
     pub fn points(&self) -> Vec<(f64, f64)> {
         let Mark::Wedge { cx, cy, r, from, to, .. } = *self else { return Vec::new() };
@@ -80,8 +93,8 @@ impl Mark {
     }
 }
 
-/// The bars round a device's screen: the room they take above and below it (a browser's) and
-/// their marks.
+/// The bars on a device's screen: how much of its top and bottom they take from the page (a
+/// browser's; a phone's lie over the page and take none) and their marks.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Bars {
     pub top: f64,
@@ -94,7 +107,7 @@ pub struct Bars {
 pub enum Kind {
     /// A phone's or a tablet's status bar (and a phone's home bar) over the screen.
     SafeArea,
-    /// A browser window round the screen, with the system's bar.
+    /// A browser window on the screen, with the system's bar, round a shorter page.
     Browser,
 }
 
@@ -197,8 +210,8 @@ fn safe_area(device: &str, (w, h): (f64, f64), landscape: bool) -> Bars {
     Bars { top: 0.0, bottom: 0.0, marks }
 }
 
-/// A laptop's browser under its menu bar, round its screen of width `w`, showing `title` at
-/// `address`.
+/// A laptop's browser under its menu bar at the top of its screen of width `w`, showing `title`
+/// at `address`. Drawn above `y = 0`, then lowered onto the screen.
 fn laptop(w: f64, title: &str, address: &str) -> Bars {
     let (menu, tools) = (24.0, 52.0);
     let top = menu + tools;
@@ -235,14 +248,16 @@ fn laptop(w: f64, title: &str, address: &str) -> Bars {
     if w - 70.0 > w / 2.0 + field / 2.0 + 40.0 {
         marks.push(text(w - 20.0, ty, 12.0, false, title, grey, Align::End));
     }
-    Bars { top, bottom: 0.0, marks }
+    Bars { top, bottom: 0.0, marks: marks.into_iter().map(|m| m.lowered(top)).collect() }
 }
 
-/// A desktop's browser round its screen of `(w, h)`, showing `title` at `address`, over the
-/// system's task bar.
-fn desktop((w, h): (f64, f64), title: &str, address: &str) -> Bars {
+/// A desktop's browser at the top of its screen of `(w, h)`, showing `title` at `address`, and the
+/// system's task bar at the bottom. Drawn round a page from `y = 0` to `h` less the bars, then
+/// lowered onto the screen.
+fn desktop((w, full): (f64, f64), title: &str, address: &str) -> Bars {
     let (tabs, tools, task) = (34.0, 40.0, 48.0);
     let top = tabs + tools;
+    let h = full - top - task;
     let dark = Paint::Rgb([0x20, 0x21, 0x24]);
     let grey = Paint::Rgb([0x5F, 0x63, 0x68]);
     let mut marks =
@@ -326,10 +341,10 @@ fn desktop((w, h): (f64, f64), title: &str, address: &str) -> Bars {
     t -= 34.0;
     // More: a chevron pointing up.
     marks.push(text(t - 8.0, cy + 2.0, 16.0, false, "^", muted, Align::Middle));
-    Bars { top, bottom: task, marks }
+    Bars { top, bottom: task, marks: marks.into_iter().map(|m| m.lowered(top)).collect() }
 }
 
-/// The bars of `device` round its screen of `size` (turned to landscape or not); a browser shows
+/// The bars of `device` on its screen of `size` (turned to landscape or not); a browser shows
 /// `title` at `address`.
 pub fn bars(device: &str, size: (f64, f64), landscape: bool, title: &str, address: &str) -> Bars {
     match (kind(device), device) {
@@ -360,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn every_devices_bars_lie_on_its_screen_or_in_the_room_they_take_round_it() {
+    fn every_devices_bars_lie_on_its_screen_and_a_browsers_leave_a_page_between_them() {
         for d in PrototypeSettings::DEVICES {
             for landscape in [false, true].into_iter().filter(|l| !l || d.rotates) {
                 let size = if landscape { (d.height, d.width) } else { (d.width, d.height) };
@@ -368,11 +383,19 @@ mod tests {
                 assert!(!b.marks.is_empty(), "{} shows bars", d.name);
                 for m in &b.marks {
                     let (x0, y0, x1, y1) = bounds(m);
-                    let inside = x0 >= -1e-9 && x1 <= size.0 + 1e-9 && y0 >= -b.top - 1e-9 && y1 <= size.1 + b.bottom + 1e-9;
+                    let inside = x0 >= -1e-9 && x1 <= size.0 + 1e-9 && y0 >= -1e-9 && y1 <= size.1 + 1e-9;
                     assert!(inside, "{} landscape {landscape}: {m:?} outside", d.name);
                 }
-                // A phone's or tablet's bars lie over its screen; a browser's take room round it.
+                // A phone's or tablet's bars lie over the page; a browser's take part of the
+                // screen from it, and no mark lies on the page left between them.
                 assert_eq!(kind(d.name) == Some(Kind::Browser), b.top > 0.0, "{}", d.name);
+                assert!(b.top + b.bottom < size.1 / 2.0, "{}: the page keeps most of the screen", d.name);
+                if b.top > 0.0 {
+                    for m in &b.marks {
+                        let (_, y0, _, y1) = bounds(m);
+                        assert!(y1 <= b.top + 1e-9 || y0 >= size.1 - b.bottom - 1e-9, "{}: {m:?} on the page", d.name);
+                    }
+                }
             }
         }
     }

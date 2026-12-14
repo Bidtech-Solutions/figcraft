@@ -1243,8 +1243,8 @@ impl PrototypeSettings {
         },
         Device {
             name: "Desktop",
-            width: 1440.0,
-            height: 1024.0,
+            width: 1920.0,
+            height: 1080.0,
             rotates: false,
             colors: &[c("Silver", 0xB8, 0xB9, 0xBD), c("Black", 0x2C, 0x2C, 0x2E)],
         },

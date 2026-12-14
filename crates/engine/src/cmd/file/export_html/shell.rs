@@ -1,9 +1,9 @@
 //! The device round the screens in the device layout of the HTML prototype: its body (as the
 //! presenter draws it), and the device's system bars ([`figcraft_doc::device_bars`]), which a
 //! button on the page shows and hides. Both states are in the page, so the button needs no other
-//! build: on a phone or a tablet the bars lie over the screen; round a laptop's or a desktop's the
-//! browser takes room above (and the task bar below) the screen, so the display grows and the
-//! prototype keeps its size.
+//! build: on a phone or a tablet the bars lie over the screen; on a laptop's or a desktop's the
+//! browser takes the top of the screen (and the task bar its bottom), so the device keeps its size
+//! and the prototype shows in the shorter page between them.
 
 use std::fmt::Write as _;
 
@@ -80,12 +80,13 @@ fn marks_svg(bars: &Bars, address: &str) -> String {
     out
 }
 
-/// One state of the device: its size, the screen's place in it, and its SVG under and over the
-/// screen.
+/// One state of the device: its size, the page's place and size in it, and its SVG under and over
+/// the page.
 struct State {
     w: f64,
     h: f64,
     screen: (f64, f64),
+    page: (f64, f64),
     radius: f64,
     under: String,
     over: String,
@@ -93,15 +94,18 @@ struct State {
 
 fn state(d: &Device, settings: &PrototypeSettings, bars: Option<&Bars>, address: &str) -> State {
     let (sw, sh) = (d.width, d.height);
+    // A browser's bars take the top and bottom of the screen from the page.
     let (above, below) = bars.map_or((0.0, 0.0), |b| (b.top, b.bottom));
-    // The display round the screen: the screen, and the room the browser's bars take.
-    let display = (sw, sh + above + below);
     // Custom sizes are just a screen: no body.
-    let shape = settings.device_color().map(|c| body(d.name, display, settings.landscape(), c.rgb));
+    let shape = settings.device_color().map(|c| body(d.name, (sw, sh), settings.landscape(), c.rgb));
     let (x, top, bottom) = shape.as_ref().map_or((0.0, 0.0, 0.0), |b| b.outset);
-    let (w, h) = (sw + 2.0 * x, display.1 + top + bottom);
+    let (w, h) = (sw + 2.0 * x, sh + top + bottom);
     let svg = |parts: &[Part], marks: Option<String>| {
         let mut out = format!("viewBox=\"{} {} {} {}\" aria-hidden=\"true\">", num(-x), num(-top), num(w), num(h));
+        // The bars, on the screen, under the device's glass marks (a phone's camera).
+        if let Some(m) = marks {
+            out.push_str(&m);
+        }
         for p in parts {
             let _ = write!(out, "<path d=\"{}\" fill=\"{}\"/>", rounded_path(p), rgb(p.fill));
             // An outline inside the edge: SVG centres a stroke on the path.
@@ -111,37 +115,32 @@ fn state(d: &Device, settings: &PrototypeSettings, bars: Option<&Bars>, address:
                 let _ = write!(out, "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"/>", rounded_path(&inner), rgb(col), num(width));
             }
         }
-        // The bars sit on the screen's corner (the display's top-left is above it).
-        if let Some(m) = marks {
-            let _ = write!(out, "<g transform=\"translate(0 {})\">{m}</g>", num(above));
-        }
         out.push_str("</svg>");
         out
     };
     let marks = bars.map(|b| marks_svg(b, address));
-    // A browser's bars lie in the display round the screen, under the glass; a phone's over it.
-    let browser = bars.is_some_and(|b| b.top > 0.0);
     let (under, over) = match &shape {
-        Some(b) => (svg(&b.under, marks.clone().filter(|_| browser)), svg(&b.over, marks.filter(|_| !browser))),
-        None => (svg(&[], marks.clone().filter(|_| browser)), svg(&[], marks.filter(|_| !browser))),
+        Some(b) => (svg(&b.under, None), svg(&b.over, marks)),
+        None => (svg(&[], None), svg(&[], marks)),
     };
-    let radius = shape.as_ref().map_or(0.0, |b| b.screen_radius);
-    State { w, h, screen: (x, top + above), radius, under, over }
+    // Under a browser's bars the page's corners are square.
+    let radius = if above > 0.0 { 0.0 } else { shape.as_ref().map_or(0.0, |b| b.screen_radius) };
+    State { w, h, screen: (x, top + above), page: (sw, sh - above - below), radius, under, over }
 }
 
 /// The style of a state (`k`: its number) as CSS variables: the device's aspect and width fitted
 /// to the window, and the screen's place in it.
-fn vars(s: &State, d: &Device, k: u8) -> String {
+fn vars(s: &State, k: u8) -> String {
     let pct = |v: f64, of: f64| num(v / of * 100.0);
     let (w, h) = (num(s.w), num(s.h));
     format!(
         "--ar{k}:{w}/{h};--w{k}:min({w}px,calc(100vw - {PAD}px),calc((100vh - {PAD}px)*{w}/{h}));--sl{k}:{}%;--st{k}:{}%;--sw{k}:{}%;--sh{k}:{}%;--sr{k}:{}%/{}%;",
         pct(s.screen.0, s.w),
         pct(s.screen.1, s.h),
-        pct(d.width, s.w),
-        pct(d.height, s.h),
-        pct(s.radius, d.width),
-        pct(s.radius, d.height),
+        pct(s.page.0, s.w),
+        pct(s.page.1, s.h),
+        pct(s.radius, s.page.0),
+        pct(s.radius, s.page.1),
     )
 }
 
@@ -166,9 +165,10 @@ pub(super) fn device_shell(
         None => "",
     };
     let mut out = format!(
-        "<div class=\"dv\" style=\"{}{}\"><svg class=\"b0\" {}<svg class=\"b1\" {}<div class=\"scr\" style=\"background:{}\">{screens}</div><svg class=\"gl b0\" {}<svg class=\"gl b1\" {}</div>",
-        vars(&plain, d, 0),
-        vars(&with, d, 1),
+        "<div class=\"dv{}\" style=\"{}{}\"><svg class=\"b0\" {}<svg class=\"b1\" {}<div class=\"scr\" style=\"background:{}\">{screens}</div><svg class=\"gl b0\" {}<svg class=\"gl b1\" {}</div>",
+        if kind == Some(Kind::Browser) { " br" } else { "" },
+        vars(&plain, 0),
+        vars(&with, 1),
         plain.under,
         with.under,
         background.to_css_hex(),
@@ -181,12 +181,15 @@ pub(super) fn device_shell(
     out
 }
 
-/// The CSS of the device shell: each state's size and screen, the bars' state on the body.
+/// The CSS of the device shell: each state's size and screen, the bars' state on the body. Under a
+/// browser's bars the page is shorter than the screen: a screen that scrolls in a box of its own
+/// fits its box to the page, any other scrolls in the page, as a web page does in a browser.
 pub(super) const SHELL_CSS: &str = ".dv{position:relative;flex:none;aspect-ratio:var(--ar0);width:var(--w0)}body.bars .dv{aspect-ratio:var(--ar1);width:var(--w1)}\
 .dv>svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;font-family:system-ui,-apple-system,'Segoe UI',sans-serif}.dv>svg.gl{z-index:2}\
 .dv .b1,body.bars .dv .b0{display:none}body.bars .dv .b1{display:block}\
 .scr{position:absolute;overflow:hidden;display:flex;align-items:center;justify-content:center;left:var(--sl0);top:var(--st0);width:var(--sw0);height:var(--sh0);border-radius:var(--sr0)}\
 body.bars .scr{left:var(--sl1);top:var(--st1);width:var(--sw1);height:var(--sh1);border-radius:var(--sr1)}\
+body.bars .dv.br .scr{align-items:safe center;overflow-y:auto;overscroll-behavior:contain}body.bars .dv.br .s:has(>.v){max-height:100%}\
 .bt{position:fixed;right:12px;bottom:12px;z-index:6;padding:6px 12px;border-radius:16px;border:1px solid #fff4;background:#000a;color:#fff;font:13px system-ui,sans-serif;cursor:pointer}\
 .bt[aria-pressed=true]{background:#0d99ff;border-color:#0d99ff}.bt:focus-visible{outline:2px solid #fff;outline-offset:2px}";
 

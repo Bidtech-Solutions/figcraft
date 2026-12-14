@@ -57,7 +57,8 @@ pub(super) struct Layout {
     /// The colour of the device's body, when it is drawn around its screen.
     pub(super) color: Option<DeviceColor>,
     /// The device's system bars ([`figcraft_doc::device_bars`], in screen points) when they show,
-    /// and the display they lie on: the screen, grown by the room a browser's bars take.
+    /// and the device's whole screen they lie on (a browser's take its top and bottom from the
+    /// prototype's `screen`).
     pub(super) bars: Option<figcraft_doc::device_bars::Bars>,
     pub(super) display: Rect,
     pub(super) overlays: Vec<(NodeId, Place, Rect)>,
@@ -91,8 +92,20 @@ pub(super) fn layout(p: &mut Presenter, area: Rect, chrome: Chrome, ppp: f32) ->
     let settings = page_settings(p.doc.as_ref()?, p.current);
     let (device, landscape) = (settings.device(), settings.landscape());
     let fills = settings.responsive && device.is_none();
+    let view = if chrome.pane { PresentView::default() } else { p.view };
+    // Custom sizes are just a screen: no body.
+    let body = device.filter(|d| view.device_frame && !d.colors.is_empty());
+    // The device's system bars, when asked for: a browser's take the top and bottom of the screen,
+    // and the prototype shows in the page between them.
+    let bars = body.filter(|_| settings.system_bars).map(|d| {
+        let base = p.doc.as_ref();
+        let title = base.and_then(|b| b.page_of(p.current).and_then(|pg| b.node(pg))).map(|n| n.name.clone()).unwrap_or_default();
+        let name = base.map(|b| b.name.as_str()).unwrap_or_default();
+        figcraft_doc::device_bars::bars(d.name, (d.width, d.height), landscape, &title, &figcraft_doc::device_bars::address(name))
+    });
+    let room = bars.as_ref().map_or((0.0, 0.0), |b| (b.top, b.bottom));
     let whole_area = (f64::from(area.width().round()), f64::from(area.height().round()));
-    p.respond_to(settings.responsive.then(|| device.map_or(whole_area, |d| (d.width, d.height))));
+    p.respond_to(settings.responsive.then(|| device.map_or(whole_area, |d| (d.width, d.height - room.0 - room.1))));
     // The frame at its own size (the display copy is sized to its screen), and whether it has
     // layers that keep to its screen as it scrolls.
     let base = p.doc.as_ref()?;
@@ -100,25 +113,14 @@ pub(super) fn layout(p: &mut Presenter, area: Rect, chrome: Chrome, ppp: f32) ->
     let pins = base
         .node(p.current)
         .is_some_and(|n| n.children.iter().any(|c| base.node(*c).is_some_and(|c| c.visible && c.scroll_position != ScrollPosition::Scrolls)));
-    let view = if chrome.pane { PresentView::default() } else { p.view };
-    // Custom sizes are just a screen: no body.
-    let body = device.filter(|d| view.device_frame && !d.colors.is_empty());
     let pad = if !fills && view.scale == PresentScale::Fit { chrome.pad } else { 0.0 };
     let avail = area.shrink(pad);
     let (sw, sh) = device.map_or((frame.width(), frame.height()), |d| (d.width, d.height));
-    // The device's system bars, when asked for: a browser's take room above and below the screen.
-    let bars = body.filter(|_| settings.system_bars).map(|d| {
-        let title = base.page_of(p.current).and_then(|pg| base.node(pg)).map(|n| n.name.clone()).unwrap_or_default();
-        figcraft_doc::device_bars::bars(d.name, (sw, sh), landscape, &title, &figcraft_doc::device_bars::address(&base.name))
-    });
-    let room = bars.as_ref().map_or((0.0, 0.0), |b| (b.top, b.bottom));
-    // The screen of `(sw, sh)` at `scale`, the body's outsets around the display (the screen and
-    // the bars' room), the screen's top in it and the whole size.
+    // The screen of `(sw, sh)` at `scale`, the body's outsets around it, and the whole size.
     let outer = |(sw, sh): (f64, f64), scale: f64| {
         let size = vec2((sw * scale) as f32, (sh * scale) as f32);
-        let display = vec2(size.x, size.y + ((room.0 + room.1) * scale) as f32);
-        let (x, top, bottom) = body.map_or((0.0, 0.0, 0.0), |d| body_outset(d.name, display, landscape));
-        (size, x, top + (room.0 * scale) as f32, vec2(display.x + 2.0 * x, display.y + top + bottom))
+        let (x, top, bottom) = body.map_or((0.0, 0.0, 0.0), |d| body_outset(d.name, size, landscape));
+        (size, x, top, vec2(size.x + 2.0 * x, size.y + top + bottom))
     };
     // The factor that makes something of size `o` fit, fill… the available space.
     let factor = |o: Vec2| {
@@ -141,14 +143,19 @@ pub(super) fn layout(p: &mut Presenter, area: Rect, chrome: Chrome, ppp: f32) ->
     // doesn't fit scrolls in the frame, as on a device, so those layers keep to the window (#2430).
     // Other frames pan as one picture, drawn once.
     let fit = |len: f64, room: f32| if len * scale - f64::from(room) > 0.5 { f64::from(room) / scale } else { len };
-    let window = (device.is_none() && pins).then(|| (fit(sw, avail.width()), fit(sh, avail.height()))).filter(|w| *w != (sw, sh));
+    // Under a browser's bars the page between them is the frame's screen, shorter than the device's.
+    let window = if room != (0.0, 0.0) {
+        Some((frame.width().min(sw), frame.height().min(sh - room.0 - room.1)))
+    } else {
+        (device.is_none() && pins).then(|| (fit(sw, avail.width()), fit(sh, avail.height()))).filter(|w| *w != (sw, sh))
+    };
     if p.window != window {
         p.window = window;
         p.rev += 1;
     }
     let disp = p.display()?;
     let fb = disp.world_bounds(p.current)?;
-    let (size, x, top, whole) = outer(window.unwrap_or((sw, sh)), scale);
+    let (size, x, top, whole) = outer(if device.is_some() { (sw, sh) } else { window.unwrap_or((sw, sh)) }, scale);
     p.zoom = scale;
     // What's bigger than the window pans: starting centred across and at the top.
     let over = |d: f32| if d > 0.5 { d } else { 0.0 };
@@ -164,7 +171,8 @@ pub(super) fn layout(p: &mut Presenter, area: Rect, chrome: Chrome, ppp: f32) ->
     let min = pos2(along(excess.x, avail.min.x, area.center().x, whole.x, pan.0), along(excess.y, avail.min.y, area.center().y, whole.y, pan.1));
     // On whole device pixels, so the frame drawn there (#3049) and its screen's clip stay together.
     let snap = |v: f32| (v * ppp).round() / ppp;
-    let screen = Rect::from_min_size(pos2(snap(min.x + x), snap(min.y + top)), size);
+    let display = Rect::from_min_size(pos2(snap(min.x + x), snap(min.y + top)), size);
+    let screen = Rect::from_min_max(display.min + vec2(0.0, (room.0 * scale) as f32), display.max - vec2(0.0, (room.1 * scale) as f32));
     let place = Place::centered(fb, screen.center(), scale);
     let place_overlay = |o: &OverlayState| {
         let ob = disp.world_bounds(o.id)?;
@@ -177,7 +185,6 @@ pub(super) fn layout(p: &mut Presenter, area: Rect, chrome: Chrome, ppp: f32) ->
     let closing = p.closing.iter().filter_map(|(_, o)| place_overlay(o)).collect();
     let clip = if device.is_some() { screen } else { area };
     let color = body.and(settings.device_color());
-    let display = Rect::from_min_max(screen.min - vec2(0.0, (room.0 * scale) as f32), screen.max + vec2(0.0, (room.1 * scale) as f32));
     Some(Layout { disp, scale, place, screen, clip, device, landscape, color, bars, display, overlays, closing })
 }
 
