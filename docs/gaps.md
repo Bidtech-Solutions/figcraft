@@ -25,7 +25,7 @@ No alpha blockers: the alpha gate in [`roadmap.md`](roadmap.md#alpha-gate) passe
 | 9 | Figma Draw: none left (pen pressure on X11, Wayland and macOS landed 2026-12-09, #3365) | Feature | — | [target-app-parity](target-app-parity.md) |
 | 10 | Team libraries: no team-wide lists or accounts | Feature | 4–8 | [components-parity](components-parity.md) |
 | 11 | Spell check | Feature | 4–8 | [target-app-parity](target-app-parity.md) |
-| 12 | Video fills: VP8 video, sound (MP4, MOV, HEVC phone videos, AV1 and VP9 WebM, playback options, play/scrub/timestamp controls and HEIC landed) | File format | 2–4 | [file-format-parity](file-format-parity.md) |
+| 12 | Video fills: sound (MP4, MOV, HEVC phone videos, AV1, VP9 and VP8 WebM, playback options, play/scrub/timestamp controls and HEIC landed) | File format | 2–4 | [file-format-parity](file-format-parity.md) |
 | 13 | Vector tail: none left (boolean hit testing on the result landed 2026-10-11) | Feature | — | [target-app-parity](target-app-parity.md) |
 | 14 | Variables: extended collections checked on real libraries (the tail landed 2026-10-12) | Feature | 0–1 | [components-parity](components-parity.md) |
 | 15 | Prototyping: media triggers and actions; controllers on macOS, Linux and FreeBSD (controller buttons on key/gamepad triggers, widgets in prototypes landed) | Feature | 2–5 | [prototyping-parity](prototyping-parity.md) |
@@ -546,7 +546,9 @@ No alpha blockers: the alpha gate in [`roadmap.md`](roadmap.md#alpha-gate) passe
   craft-video's pure-Rust `hevc-decode`; the browser plays them with its own HEVC decoder where it
   has one (WebCodecs `hvc1` codec strings from the track's `hvcC`). A 1080p 30 fps iPhone video plays
   at its full 30 frames a second with the app at over 120 FPS.
-- **Missing:** VP8 video (refused with the decoder's reason); sound; the playback options a `.fig` file stores.
+- **Landed (2026-12-13):** WebM video fills with VP8 video, through craft-video's VP8 decoder;
+  a WebM cut short or damaged is still refused, saying why.
+- **Missing:** sound; the playback options a `.fig` file stores.
 - **Estimate:** 2–4 h.
 
 ### 13. Vector tail: none left

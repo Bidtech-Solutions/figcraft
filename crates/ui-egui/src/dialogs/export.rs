@@ -60,6 +60,37 @@ fn save_fig(app: &mut FigApp, name: &str, format: &'static str) {
     });
 }
 
+/// Save the selected stickies, or the selected table's cells, as a `.csv` file.
+fn save_csv(app: &mut FigApp, name: &str, ids: Vec<figcraft_doc::NodeId>) {
+    let filename = format!("{name}.csv");
+    if app.services.downloads() {
+        if let Some(mut r) = app.run("file.export", json!({"format": "csv", "ids": ids}))
+            && app.download(&filename, &r)
+        {
+            r["name"] = json!(filename);
+            csv_exported(app, &r);
+        }
+        return;
+    }
+    app.pick_save(tr("Export"), &filename, &["csv"], move |app, p| {
+        if let Some(r) = app.run("file.export", json!({"format": "csv", "ids": ids, "path": p.to_string_lossy()})) {
+            csv_exported(app, &r);
+        }
+    });
+}
+
+/// A CSV export keeps everything; the toast says when the CSV import can't read all of it back,
+/// and the export report lists why.
+fn csv_exported(app: &mut FigApp, result: &Value) {
+    let file = result_file_name(result);
+    if result["warnings"].as_array().is_some_and(|w| !w.is_empty()) {
+        app.toast(trf("Exported {name}. The CSV import can't read all of it back: see the export report.", &[("name", &file)]));
+        crate::import_report::capture_export(app, &file, result);
+    } else {
+        app.toast(trf("Exported {name}", &[("name", &file)]));
+    }
+}
+
 /// What the Export dialog was asked to do.
 enum ExportChoice {
     /// Every layer with export settings, with those settings.
@@ -72,6 +103,8 @@ enum ExportChoice {
     Fig,
     /// A board as FigJam's `.jam` (experimental).
     Jam,
+    /// A board's selected stickies or table as CSV.
+    Csv,
     /// The page's Motion timeline in a format (`motion.export {format}`): json, or webm, a video.
     Motion(&'static str),
 }
@@ -113,10 +146,10 @@ pub(super) fn export_dialog(app: &mut FigApp, ctx: &Context) {
         preset(1.0, ExportFormat::VectorDrawable),
     ];
     let mut choice = None;
+    // A short window or a larger interface size scrolls the rows rather than cutting them off.
     window(tr("Export"), ctx).open(&mut open).show(ctx, |ui| {
-        ui.set_width(320.0);
-        // Taller than a short window: the body scrolls, the title and its close button stay on screen.
         super::scrolling_body(ui, |ui| {
+            ui.set_width(320.0);
             let caption = |ui: &mut egui::Ui, s: &str| {
                 ui.label(RichText::new(s).font(regular(11.0)).color(t.text_secondary));
             };
@@ -132,6 +165,7 @@ pub(super) fn export_dialog(app: &mut FigApp, ctx: &Context) {
                     ui.painter().rect_filled(r, CornerRadius::same(5), t.hover);
                 }
                 ui.painter().text(r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, label, regular(12.0), t.text);
+                crate::a11y::named_button(&resp, label);
                 match tip {
                     Some(tip) => resp.on_hover_text(tip).clicked(),
                     None => resp.clicked(),
@@ -192,6 +226,15 @@ pub(super) fn export_dialog(app: &mut FigApp, ctx: &Context) {
                 }
                 divider(ui);
             }
+            if board {
+                caption(ui, tr("The selection's data"));
+                ui.add_space(4.0);
+                let tip = tr("The selected table's cells, or a row per selected sticky with its text, colour, author and stamps");
+                if row_tip(ui, tr("Stickies or table as CSV"), Some(tip)) {
+                    choice = Some(ExportChoice::Csv);
+                }
+                divider(ui);
+            }
             caption(ui, tr("The whole file"));
             ui.add_space(4.0);
             if row(ui, tr(".fig (experimental)")) {
@@ -209,7 +252,7 @@ pub(super) fn export_dialog(app: &mut FigApp, ctx: &Context) {
                     tr("Other apps may not open every .fig file exported here.")
                 },
             );
-        });
+        })
     });
     let close = choice.is_some() || !open;
     match choice {
@@ -219,6 +262,13 @@ pub(super) fn export_dialog(app: &mut FigApp, ctx: &Context) {
         Some(ExportChoice::Once(_) | ExportChoice::App(_)) => app.toast(tr("Nothing to export")),
         Some(ExportChoice::Fig) => save_fig(app, &doc.name, "fig"),
         Some(ExportChoice::Jam) => save_fig(app, &doc.name, "jam"),
+        Some(ExportChoice::Csv) => {
+            let sel = app.session.selection();
+            match figcraft_engine::board_table::csv_rows(&doc, &sel) {
+                Ok(_) => save_csv(app, &doc.name, sel),
+                Err(_) => app.toast(tr("Select one table, or stickies, to export as CSV")),
+            }
+        }
         Some(ExportChoice::Motion(format)) => crate::menus::export_motion(app, format),
         None => {}
     }
