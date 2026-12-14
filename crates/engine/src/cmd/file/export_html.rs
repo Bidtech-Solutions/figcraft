@@ -160,6 +160,8 @@ const PIN_SCRIPT: &str = include_str!("export_html/runtime/pin.js");
 const SMART_SCRIPT: &str = include_str!("export_html/runtime/smart.js");
 /// The script that shows interactive components' variants.
 const STATE_SCRIPT: &str = include_str!("export_html/runtime/state.js");
+/// The script that follows key/gamepad presses and releases.
+const KEY_SCRIPT: &str = include_str!("export_html/runtime/keys.js");
 /// The script that sizes the selectable text over each screen.
 const TEXT_SCRIPT: &str = include_str!("export_html/runtime/text.js");
 /// The most text lines one screen gets as selectable text.
@@ -975,6 +977,7 @@ fn prototype_html(
     };
     let mut any_video = false;
     let mut any_states = false;
+    let mut any_keys = false;
     // How each screen was drawn, for the smart animate sprites.
     let mut shots: Vec<smart::Shot> = Vec::with_capacity(frames.len());
     let mut holder_count = 0;
@@ -1013,17 +1016,7 @@ fn prototype_html(
         // Layers whose look follows a variable: drawn on their own, once per value, unless they are
         // in a layer that is drawn on its own already (they then keep their exported look).
         let apart: Vec<NodeId> = pinned.iter().map(|(c, ..)| *c).chain(regions.iter().copied()).chain(boxes.iter().map(|b| b.id)).collect();
-        let mut looks: Vec<NodeId> = Vec::new();
-        for id in doc.subtree(frame) {
-            if !var_layers.contains_key(&id) {
-                continue;
-            }
-            if apart.iter().any(|a| *a == id || doc.ancestors(id).contains(a)) {
-                left_out.insert(live::BOUND_LEFT.into());
-            } else {
-                looks.push(id);
-            }
-        }
+        let looks = live::screen_layers(&doc, frame, &var_layers, &apart, &mut left_out);
         box_kids.extend(&looks);
         let mut pics = Pics { cache: &mut *cache, kept: &mut kept, assets: &mut *assets };
         let shot = smart::Shot { area, scale, pinned: pinned.iter().map(|(c, ..)| *c).collect(), hide: playing, blank: regions.clone() };
@@ -1118,6 +1111,10 @@ fn prototype_html(
             };
             let _ = write!(s, "<a hidden data-after=\"{ms}\" {}>{text}</a>", link_attrs(&link, &groups, &mut motions));
         }
+        // Key/gamepad triggers: hidden links the script follows when their key goes down or up.
+        let keys = key_html(&doc, frame, &regions, &index, &groups, &mut programs, &mut motions, &mut left_out);
+        any_keys |= !keys.is_empty();
+        s.push_str(&keys);
         // Video triggers: hidden links the script follows when their video gets there.
         s.push_str(&video::trigger_links(&doc, frame, &index, &mut programs, &mut motions, &mut left_out));
         s.push_str("</section>");
@@ -1143,7 +1140,7 @@ fn prototype_html(
         _ => body,
     };
     let motion_css: String = motions.into_iter().map(|(_, css)| css).collect();
-    let mut script = page_script(&doc, &programs, [any_video, any_pinned, any_text, any_states], smart_js.as_deref());
+    let mut script = page_script(&doc, &programs, [any_video, any_pinned, any_text, any_states, any_keys], smart_js.as_deref());
     if layout == Layout::Device {
         script.push_str(&shell::shell_script(settings.system_bars));
     }
@@ -1175,7 +1172,7 @@ fn prototype_html(
 /// The page's script: the programs and overlays it plays, the navigation, and the modules for
 /// what the page holds (`[videos, pinned layers, text, interactive components]`, and its smart
 /// animate sprites).
-fn page_script(doc: &Document, programs: &Programs, [videos, pinned, text, states]: [bool; 4], smart: Option<&str>) -> String {
+fn page_script(doc: &Document, programs: &Programs, [videos, pinned, text, states, keys]: [bool; 5], smart: Option<&str>) -> String {
     let mut script = programs.script(doc);
     let sv = &programs.media.sv;
     let sprites = smart.is_some() || !sv.is_empty();
@@ -1199,6 +1196,7 @@ fn page_script(doc: &Document, programs: &Programs, [videos, pinned, text, state
         (text, TEXT_SCRIPT),
         (states, STATE_SCRIPT),
         (sprites, SMART_SCRIPT),
+        (keys, KEY_SCRIPT),
     ] {
         if on {
             script.push_str(module);
@@ -1381,7 +1379,7 @@ fn links_of(
         .filter(|on| firsts(*on).iter().any(|it| has_vars(&it.actions)))
         .collect();
     for it in &n.interactions {
-        if matches!(it.trigger, Trigger::AfterDelay { .. }) {
+        if matches!(it.trigger, Trigger::AfterDelay { .. } | Trigger::KeyPress { .. } | Trigger::KeyRelease { .. }) {
             continue;
         }
         // A video's triggers are `video::video_links`'.
@@ -1511,25 +1509,116 @@ fn delayed_links(
                 left_out.insert("transitions after a delay (screens change instantly)".into());
             }
             let it = &if changes { it.clone() } else { Interaction { transition: Transition::Instant, ..it.clone() } };
-            if has_vars(&it.actions) {
-                let (k, links) = programs.add(doc, node, it, None, index, motions, left_out);
-                if links > 1 {
-                    left_out.insert("a delay's links after its first".into());
-                }
-                out.push((ms, Link::Run(k)));
-                continue;
+            out.extend(interaction_link(doc, node, it, index, programs, motions, left_out, "a delay's links after its first").map(|l| (ms, l)));
+        }
+    }
+    out
+}
+
+/// The link interaction `it` of layer `node` follows by itself (not where the pointer is): a
+/// program when it sets variables or branches, else its first link (the others in `left_out` as
+/// `more`).
+#[allow(clippy::too_many_arguments)]
+fn interaction_link(
+    doc: &Document,
+    node: NodeId,
+    it: &Interaction,
+    index: &HashMap<NodeId, usize>,
+    programs: &mut Programs,
+    motions: &mut Vec<(String, String)>,
+    left_out: &mut BTreeSet<String>,
+    more: &str,
+) -> Option<Link> {
+    if has_vars(&it.actions) {
+        let (k, links) = programs.add(doc, node, it, None, index, motions, left_out);
+        if links > 1 {
+            left_out.insert(more.into());
+        }
+        return Some(Link::Run(k));
+    }
+    let mut link = None;
+    for a in &it.actions {
+        match (&link, action_link(doc, it, a, index, &mut programs.media, left_out)) {
+            (None, found) => link = found,
+            (Some(_), Some(_)) => {
+                left_out.insert(more.into());
             }
-            let mut link = None;
-            for a in &it.actions {
-                match (&link, action_link(doc, it, a, index, &mut programs.media, left_out)) {
-                    (None, found) => link = found,
-                    (Some(_), Some(_)) => {
-                        left_out.insert("a delay's links after its first".into());
-                    }
-                    (Some(_), None) => {}
-                }
-            }
-            out.extend(link.map(|l| (ms, l)));
+            (Some(_), None) => {}
+        }
+    }
+    link
+}
+
+/// A key trigger's key as the page's script names keys: its modifiers (`c`trl, `a`lt, `s`hift,
+/// `m`eta: the Windows or Command key), a colon, then the key in capitals (`ARROWLEFT`, `K`,
+/// `SPACE`, `GAMEPAD A`).
+fn key_name(combo: &str) -> String {
+    let (m, k) = figcraft_doc::proto::KeyMods::split(combo);
+    let key = figcraft_doc::proto::key_alias(k).unwrap_or(k).to_uppercase();
+    let mods: String = [(m.ctrl, 'c'), (m.alt, 'a'), (m.shift, 's'), (m.cmd, 'm')].iter().filter(|(on, _)| *on).map(|(_, c)| *c).collect();
+    format!("{mods}:{key}")
+}
+
+/// [`key_links`] as hidden links the page's script follows.
+#[allow(clippy::too_many_arguments)]
+fn key_html(
+    doc: &Document,
+    frame: NodeId,
+    skip: &[NodeId],
+    index: &HashMap<NodeId, usize>,
+    groups: &HashMap<NodeId, usize>,
+    programs: &mut Programs,
+    motions: &mut Vec<(String, String)>,
+    left_out: &mut BTreeSet<String>,
+) -> String {
+    let mut out = String::new();
+    for (key, release, hold, link) in key_links(doc, frame, skip, index, programs, motions, left_out) {
+        let _ = write!(
+            out,
+            "<a hidden data-key=\"{}\"{}{} {}></a>",
+            attr_escape(&key),
+            if release { " data-up" } else { "" },
+            if hold > 0 { format!(" data-hold=\"{hold}\"") } else { String::new() },
+            link_attrs(&link, groups, motions)
+        );
+    }
+    out
+}
+
+/// The key/gamepad presses and releases of `frame`'s layers (but those in `skip`, interactive
+/// components, whose variants the page shows on their own): each its key, whether it is a
+/// release, its hold time and the link it follows.
+#[allow(clippy::too_many_arguments)]
+fn key_links(
+    doc: &Document,
+    frame: NodeId,
+    skip: &[NodeId],
+    index: &HashMap<NodeId, usize>,
+    programs: &mut Programs,
+    motions: &mut Vec<(String, String)>,
+    left_out: &mut BTreeSet<String>,
+) -> Vec<(String, bool, u32, Link)> {
+    let mut out = Vec::new();
+    for node in doc.subtree(frame) {
+        let Some(n) = doc.node(node) else { continue };
+        let keys = n.interactions.iter().any(|it| matches!(it.trigger, Trigger::KeyPress { .. } | Trigger::KeyRelease { .. }));
+        if !keys {
+            continue;
+        }
+        if skip.iter().any(|s| *s == node || doc.is_ancestor(*s, node)) {
+            left_out.insert("key/gamepad triggers inside interactive components".into());
+            continue;
+        }
+        programs.media.from = Some(node);
+        for it in &n.interactions {
+            let (key, release) = match &it.trigger {
+                Trigger::KeyPress { key } => (key, false),
+                Trigger::KeyRelease { key } => (key, true),
+                _ => continue,
+            };
+            let hold = (it.hold_secs() * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32;
+            let link = interaction_link(doc, node, it, index, programs, motions, left_out, "a key's links after its first");
+            out.extend(link.map(|l| (key_name(key), release, hold, l)));
         }
     }
     out

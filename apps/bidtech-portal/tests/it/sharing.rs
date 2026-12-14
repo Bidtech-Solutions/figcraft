@@ -268,10 +268,10 @@ async fn a_prototype_link_is_built_as_html_while_people_design_and_falls_back_to
     // Something the HTML page can't play yet: the link shows the player instead.
     s.execute(
         "proto.interaction.add",
-        &serde_json::json!({"id": home, "trigger": {"type": "keyPress", "key": "Space"}, "action": {"type": "navigate", "dest": next}}),
+        &serde_json::json!({"id": home, "trigger": {"type": "mouseEnter"}, "delayMs": 300, "action": {"type": "navigate", "dest": next}}),
     )
     .unwrap();
-    pump(&mut [&mut s], "the key sent", |s| live(s[0]));
+    pump(&mut [&mut s], "the delay sent", |s| live(s[0]));
     page_when(&w, &proto, "the player", |h| h.contains("<base href=\"/app/\">")).await;
 }
 

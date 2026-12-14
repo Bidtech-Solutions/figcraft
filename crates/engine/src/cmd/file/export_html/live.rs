@@ -337,3 +337,18 @@ pub(super) fn layer_html(pics: &mut Pics, doc: &Document, id: NodeId, layer: &La
     }
     Ok(out)
 }
+
+/// The layers of screen `frame` drawn once per value (of `layers`), but those in a layer drawn on
+/// its own already (`apart`: pinned layers, boxes that scroll, interactive components), which keep
+/// their exported look, as `left_out` says.
+pub(super) fn screen_layers(doc: &Document, frame: NodeId, layers: &Layers, apart: &[NodeId], left_out: &mut BTreeSet<String>) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    for id in doc.subtree(frame).into_iter().filter(|id| layers.contains_key(id)) {
+        if apart.iter().any(|a| *a == id || doc.ancestors(id).contains(a)) {
+            left_out.insert(BOUND_LEFT.into());
+        } else {
+            out.push(id);
+        }
+    }
+    out
+}

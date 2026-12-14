@@ -48,7 +48,46 @@ fn clicks_become_links_between_screens_and_the_rest_is_reported() {
     assert!(html.find("id=\"s1\"").unwrap() > html.find("id=\"s0\"").unwrap(), "the start screen comes last, after the screens that hide it");
     assert!(home.contains("data:image/png;base64,"), "the screen's image is inside the file");
     let warnings = r["warnings"].to_string();
-    assert!(warnings.contains("Key/Gamepad") && warnings.contains("http") && warnings.contains("after its first"), "{warnings}");
+    assert!(!warnings.contains("Key/Gamepad") && warnings.contains("http") && warnings.contains("after its first"), "{warnings}");
+    assert!(home.contains("<a hidden data-key=\":SPACE\" href=\"#s1\""), "the space key goes to the other screen: {home}");
+}
+
+#[test]
+fn key_and_gamepad_presses_and_releases_are_links_the_page_follows() {
+    let mut s = Session::new();
+    let home = idv(&ex(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 100, "height": 100, "name": "Home"})));
+    let next = idv(&ex(&mut s, "frame.create", json!({"x": 200, "y": 0, "width": 100, "height": 100, "name": "Next"})));
+    let key = |s: &mut Session, trigger: Value, hold: u32| {
+        ex(
+            s,
+            "proto.interaction.add",
+            json!({"id": home, "trigger": trigger, "delayMs": hold, "action": {"type": "navigate", "dest": next}, "transition": {"type": "dissolve"}}),
+        );
+    };
+    key(&mut s, json!({"type": "keyPress", "key": "Shift+ArrowRight"}), 0);
+    key(&mut s, json!({"type": "keyPress", "key": "Gamepad A"}), 800);
+    key(&mut s, json!({"type": "keyRelease", "key": "k"}), 300);
+    ex(&mut s, "variable.createCollection", json!({"name": "State"}));
+    ex(&mut s, "variable.create", json!({"collection": "State", "name": "n", "type": "number", "value": 0}));
+    ex(
+        &mut s,
+        "proto.interaction.add",
+        json!({"id": home, "trigger": {"type": "keyPress", "key": "Ctrl+Alt+1"}, "action": {"type": "setVariable", "variable": "n", "expression": "n + 1"}}),
+    );
+    let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
+    assert!(!r["warnings"].to_string().contains("Key/Gamepad"), "{}", r["warnings"]);
+    let html = html_of(&r);
+    let home_html = screen(&html, 0);
+    assert!(home_html.contains("<a hidden data-key=\"s:ARROWRIGHT\" href=\"#s1\""), "a combination, with its transition: {home_html}");
+    assert!(home_html.contains("<a hidden data-key=\":GAMEPAD A\" data-hold=\"800\" href=\"#s1\""), "a controller button held: {home_html}");
+    assert!(home_html.contains("<a hidden data-key=\":K\" data-up data-hold=\"300\" href=\"#s1\""), "a release after a hold: {home_html}");
+    assert!(
+        home_html.contains("<a hidden data-key=\"ca:1\" href=\"#\" role=\"button\" data-run=\""),
+        "a key that sets a variable runs its program: {home_html}"
+    );
+    let dissolve = &home_html[home_html.find("data-key=\"s:ARROWRIGHT\"").unwrap()..];
+    assert!(dissolve[..dissolve.find('>').unwrap()].contains("data-t="), "{dissolve}");
+    assert!(html.contains("addEventListener('gamepadconnected'"), "the page polls controllers");
 }
 
 #[test]
