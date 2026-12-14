@@ -18,6 +18,8 @@ pub(super) enum BarAction {
     Options,
     /// Turn responsive presentation on or off (saved in the file: `proto.settings`).
     Responsive(bool),
+    /// Show or hide the device's system bars (saved in the file: `proto.settings`).
+    SystemBars(bool),
     /// Show or hide the comments on the presented frame.
     Comments,
     /// Show or hide the Inspect panel.
@@ -298,7 +300,7 @@ fn full(app: &mut FigApp, ui: &mut Ui, pres: &mut Presenter, host: Host) -> Opti
         }
     }
     // A window that only presents changes nothing in the file: no comments, no responsive choice.
-    if view_only && matches!(action, Some(BarAction::Comments | BarAction::Responsive(_))) {
+    if view_only && matches!(action, Some(BarAction::Comments | BarAction::Responsive(_) | BarAction::SystemBars(_))) {
         action = None;
     }
     match action {
@@ -350,6 +352,9 @@ fn full(app: &mut FigApp, ui: &mut Ui, pres: &mut Presenter, host: Host) -> Opti
     if live || owner.is_some() {
         if let Some(BarAction::Responsive(on)) = action {
             settings_for(app, owner, pres, json!({"responsive": on}));
+        }
+        if let Some(BarAction::SystemBars(on)) = action {
+            settings_for(app, owner, pres, json!({"systemBars": on}));
         }
         if let Some(device) = picked_device {
             choose_device_in(app, owner, pres, &device);

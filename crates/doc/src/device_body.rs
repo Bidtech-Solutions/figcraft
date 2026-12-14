@@ -44,6 +44,10 @@ pub struct Body {
     pub over: Vec<Part>,
 }
 
+/// How far a phone's camera pill sits in from the screen's top edge past its own half height
+/// (points), so the status bar's time and icons line up with it.
+pub const ISLAND_DROP: f64 = 12.0;
+
 /// The black glass round a device's screen.
 pub const GLASS: [u8; 3] = [0x16, 0x16, 0x18];
 
@@ -144,7 +148,8 @@ pub fn body(device: &str, size: (f64, f64), landscape: bool, rgb: [u8; 3]) -> Bo
             let glass = b - band;
             under.push(shrink(slab, band, (screen_r + glass).min(glass * 3.4), GLASS));
             if device.starts_with("iPhone") {
-                let (cx, cy) = if landscape { (w * 0.045, sh / 2.0) } else { (sw / 2.0, w * 0.045) };
+                // The camera sits a little way in from the screen's edge, as on the phone.
+                let (cx, cy) = if landscape { (w * 0.045 + ISLAND_DROP, sh / 2.0) } else { (sw / 2.0, w * 0.045 + ISLAND_DROP) };
                 let (pw, ph) = if landscape { (w * 0.085, w * 0.3) } else { (w * 0.3, w * 0.085) };
                 over.push(Part::new(cx - pw / 2.0, cy - ph / 2.0, cx + pw / 2.0, cy + ph / 2.0, w * 0.0425, [0, 0, 0]));
             }

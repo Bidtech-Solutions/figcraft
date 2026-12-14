@@ -56,6 +56,10 @@ pub(super) struct Layout {
     pub(super) landscape: bool,
     /// The colour of the device's body, when it is drawn around its screen.
     pub(super) color: Option<DeviceColor>,
+    /// The device's system bars ([`figcraft_doc::device_bars`], in screen points) when they show,
+    /// and the display they lie on: the screen, grown by the room a browser's bars take.
+    pub(super) bars: Option<figcraft_doc::device_bars::Bars>,
+    pub(super) display: Rect,
     pub(super) overlays: Vec<(NodeId, Place, Rect)>,
     /// Overlays animating out (same order as `Presenter::closing`).
     pub(super) closing: Vec<(NodeId, Place, Rect)>,
@@ -102,11 +106,19 @@ pub(super) fn layout(p: &mut Presenter, area: Rect, chrome: Chrome, ppp: f32) ->
     let pad = if !fills && view.scale == PresentScale::Fit { chrome.pad } else { 0.0 };
     let avail = area.shrink(pad);
     let (sw, sh) = device.map_or((frame.width(), frame.height()), |d| (d.width, d.height));
-    // The screen of `(sw, sh)` at `scale`, the body's outsets around it and the whole size.
+    // The device's system bars, when asked for: a browser's take room above and below the screen.
+    let bars = body.filter(|_| settings.system_bars).map(|d| {
+        let title = base.page_of(p.current).and_then(|pg| base.node(pg)).map(|n| n.name.clone()).unwrap_or_default();
+        figcraft_doc::device_bars::bars(d.name, (sw, sh), landscape, &title, &figcraft_doc::device_bars::address(&base.name))
+    });
+    let room = bars.as_ref().map_or((0.0, 0.0), |b| (b.top, b.bottom));
+    // The screen of `(sw, sh)` at `scale`, the body's outsets around the display (the screen and
+    // the bars' room), the screen's top in it and the whole size.
     let outer = |(sw, sh): (f64, f64), scale: f64| {
         let size = vec2((sw * scale) as f32, (sh * scale) as f32);
-        let (x, top, bottom) = body.map_or((0.0, 0.0, 0.0), |d| body_outset(d.name, size, landscape));
-        (size, x, top, vec2(size.x + 2.0 * x, size.y + top + bottom))
+        let display = vec2(size.x, size.y + ((room.0 + room.1) * scale) as f32);
+        let (x, top, bottom) = body.map_or((0.0, 0.0, 0.0), |d| body_outset(d.name, display, landscape));
+        (size, x, top + (room.0 * scale) as f32, vec2(display.x + 2.0 * x, display.y + top + bottom))
     };
     // The factor that makes something of size `o` fit, fill… the available space.
     let factor = |o: Vec2| {
@@ -165,7 +177,8 @@ pub(super) fn layout(p: &mut Presenter, area: Rect, chrome: Chrome, ppp: f32) ->
     let closing = p.closing.iter().filter_map(|(_, o)| place_overlay(o)).collect();
     let clip = if device.is_some() { screen } else { area };
     let color = body.and(settings.device_color());
-    Some(Layout { disp, scale, place, screen, clip, device, landscape, color, overlays, closing })
+    let display = Rect::from_min_max(screen.min - vec2(0.0, (room.0 * scale) as f32), screen.max + vec2(0.0, (room.1 * scale) as f32));
+    Some(Layout { disp, scale, place, screen, clip, device, landscape, color, bars, display, overlays, closing })
 }
 
 /// Where the player sits: the whole window or the preview pane.

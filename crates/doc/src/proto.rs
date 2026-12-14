@@ -1058,6 +1058,11 @@ pub struct PrototypeSettings {
     /// and its constraints and auto layout respond, instead of showing at its own size.
     #[serde(skip_serializing_if = "is_false")]
     pub responsive: bool,
+    /// The device's system bars show round the prototype ([`crate::device_bars`]): a phone's or a
+    /// tablet's status and home bars over the screen (the safe area), a browser window and the
+    /// system's bar round a laptop's or a desktop's (the browser preview).
+    #[serde(skip_serializing_if = "is_false")]
+    pub system_bars: bool,
 }
 
 impl Default for PrototypeSettings {
@@ -1069,6 +1074,7 @@ impl Default for PrototypeSettings {
             color: String::new(),
             custom_size: PrototypeSettings::CUSTOM_DEFAULT,
             responsive: false,
+            system_bars: false,
         }
     }
 }

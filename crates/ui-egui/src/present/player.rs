@@ -1,5 +1,5 @@
 use super::chrome::{BarAction, layer_at, paint_menu_chevron};
-use super::device::{device_body, device_glass};
+use super::device::{device_bars, device_body, device_glass, frame_ink};
 use super::draw::draw;
 use super::input::{InputMode, input};
 use super::layout::{Chrome, Layout, layout};
@@ -85,7 +85,7 @@ pub(super) fn player(p: &mut Presenter, ui: &mut Ui, rect: Rect, now: f64, chrom
     let body = l.device.zip(l.color);
     if l.device.is_some() {
         if let Some((d, c)) = body {
-            device_body(&painter, d.name, l.screen, l.landscape, c);
+            device_body(&painter, d.name, l.display, l.landscape, c);
         }
         painter.rect_filled(l.screen, CornerRadius::ZERO, bg);
     }
@@ -96,8 +96,11 @@ pub(super) fn player(p: &mut Presenter, ui: &mut Ui, rect: Rect, now: f64, chrom
     if p.view.inspect && !chrome.pane {
         inspect_hover(p, &painter, &ctx, &l, area);
     }
+    if let Some(bars) = &l.bars {
+        device_bars(&painter, bars, l.screen, l.scale, frame_ink(&l.disp, p.current, bg));
+    }
     if let Some((d, _)) = body {
-        device_glass(&painter, d.name, l.screen, l.landscape);
+        device_glass(&painter, d.name, l.display, l.landscape);
     }
     field_editor(p, ui, &l);
     // Timers: wake up for the soonest pending "after delay" of the layer that can fire it (they
@@ -411,6 +414,19 @@ fn options_menu(
     if device.is_some_and(|d| !d.colors.is_empty()) && menu_check(ui, p.view.device_frame, tr("Show device frame"), "") {
         p.view.device_frame = !p.view.device_frame;
         ui.close();
+    }
+    // The device's system bars (saved in the file, so a shared link shows them too).
+    let kind = device.filter(|d| !d.colors.is_empty() && p.view.device_frame).and_then(|d| figcraft_doc::device_bars::kind(d.name));
+    if let Some(kind) = kind.filter(|_| changes) {
+        let label = match kind {
+            figcraft_doc::device_bars::Kind::SafeArea => tr("Show safe area"),
+            figcraft_doc::device_bars::Kind::Browser => tr("Show browser preview"),
+        };
+        let on = p.doc.as_ref().is_some_and(|d| super::scroll::page_settings(d, p.current).system_bars);
+        if menu_check(ui, on, label, "") {
+            action = Some(BarAction::SystemBars(!on));
+            ui.close();
+        }
     }
     if menu_check(ui, p.view.hotspot_hints, tr("Show hotspot hints"), "") {
         p.view.hotspot_hints = !p.view.hotspot_hints;

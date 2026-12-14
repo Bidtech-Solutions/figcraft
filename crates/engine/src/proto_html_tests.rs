@@ -1903,14 +1903,15 @@ fn the_device_layout_draws_the_device_round_a_screen_its_frames_scroll_in() {
     };
     let html = device(&s);
     let shell = &html[html.find("<div class=\"dv\"").expect("the device round the screens")..];
-    let body = &shell[..shell.find("<div class=\"scr\"").expect("its screen")];
+    let body = &shell[shell.find("<svg class=\"b0\"").expect("its body")..shell.find("<svg class=\"b1\"").unwrap()];
     assert!(body.matches("<path ").count() >= 3, "a body, its glass and its buttons: {body}");
-    // The screen sits inside the body.
-    let scr = &shell[shell.find("<div class=\"scr\"").unwrap()..];
-    let (l, t, w, h) = (number_after(scr, "left:"), number_after(scr, "top:"), number_after(scr, "width:"), number_after(scr, "height:"));
-    assert!(l > 0.0 && t > 0.0 && w < 100.0 && h < 100.0 && l + w < 100.0 && t + h < 100.0, "the screen inside the body: {scr}");
-    assert!(number_after(scr, "border-radius:") > 0.0, "a phone's screen has round corners: {scr}");
-    assert!(shell.contains("class=\"gl\""), "the camera over the screen");
+    // The screen sits inside the body (its place is the shell's, without and with the bars).
+    let style = &shell[..shell.find('>').unwrap()];
+    let (l, t, w, h) = (number_after(style, "--sl0:"), number_after(style, "--st0:"), number_after(style, "--sw0:"), number_after(style, "--sh0:"));
+    assert!(l > 0.0 && t > 0.0 && w < 100.0 && h < 100.0 && l + w < 100.0 && t + h < 100.0, "the screen inside the body: {style}");
+    assert!(number_after(style, "--sr0:") > 0.0, "a phone's screen has round corners: {style}");
+    assert!(shell.contains("class=\"gl b0\""), "the camera over the screen");
+    let scr = &shell[shell.find("<div class=\"scr\"").expect("its screen")..];
     // Screens sit in the screen box: the tall one scrolls in the device's screen, the small one
     // takes its share of it.
     assert!(scr.contains("<section id=\"s0\""), "{scr}");
@@ -1923,7 +1924,7 @@ fn the_device_layout_draws_the_device_round_a_screen_its_frames_scroll_in() {
     ex(&mut s, "proto.settings", json!({"rotation": "landscape", "responsive": true}));
     let html = device(&s);
     let shell = &html[html.find("<div class=\"dv\"").unwrap()..];
-    let ratio = &shell[shell.find("aspect-ratio:").unwrap() + 13..];
+    let ratio = &shell[shell.find("--ar0:").unwrap() + 6..];
     let (dw, dh): (f64, f64) = {
         let (a, b) = ratio[..ratio.find(';').unwrap()].split_once('/').unwrap();
         (a.parse().unwrap(), b.parse().unwrap())
@@ -1935,6 +1936,42 @@ fn the_device_layout_draws_the_device_round_a_screen_its_frames_scroll_in() {
     ex(&mut s, "proto.settings", json!({"device": "Custom size", "rotation": "portrait"}));
     let html = device(&s);
     assert!(html.contains("<div class=\"scr\"") && !html.contains("<path "), "no body for a custom size");
+    assert!(!html.contains("class=\"bt\""), "nor bars to show");
+}
+
+#[test]
+fn a_devices_system_bars_lie_over_a_phones_screen_and_round_a_desktops_which_a_button_shows() {
+    let mut s = Session::new();
+    ex(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 402, "height": 874, "name": "Home"}));
+    ex(&mut s, "proto.settings", json!({"device": "iPhone 17"}));
+    let page = s.page().unwrap();
+    let device = |s: &Session| {
+        crate::prototype_page_as(s.doc().unwrap(), page, crate::ProtoLayout::Device, &mut crate::Inline, &mut crate::ScreenCache::default())
+            .unwrap()
+            .html
+    };
+    let state = |html: &str, key: &str| number_after(&html[html.find("<div class=\"dv\"").unwrap()..], key);
+    let svg = |html: &str, class: &str| {
+        let at = &html[html.find(&format!("<svg class=\"{class}\"")).unwrap()..];
+        at[..at.find("</svg>").unwrap()].to_string()
+    };
+    // A phone: the status and home bars over the screen, which keeps its place.
+    let html = device(&s);
+    assert!(svg(&html, "gl b1").contains(">9:41</text>") && !svg(&html, "gl b0").contains("9:41"), "{html}");
+    assert_eq!(state(&html, "--st0:"), state(&html, "--st1:"), "the bars take no room on a phone");
+    assert!(html.contains("<button type=\"button\" class=\"bt\" aria-pressed=\"false\">Safe area</button>"));
+    assert!(!html.contains("<body class=\"bars\""), "off until asked for");
+    assert!(html.contains("data-ink=\"#"), "the bars' ink follows each screen");
+    // A desktop: the browser above the screen and the task bar under it take room of their own.
+    let r = ex(&mut s, "proto.settings", json!({"device": "Desktop", "systemBars": true}));
+    assert_eq!(r["bars"], "browser preview", "{r}");
+    let html = device(&s);
+    assert!(html.contains("<body class=\"bars\""), "on as the file says");
+    assert!(html.contains(">Browser preview</button>"));
+    assert!(state(&html, "--st1:") > state(&html, "--st0:"), "the screen sits under the browser's bars");
+    assert!(state(&html, "--sh1:") < state(&html, "--sh0:"), "and takes less of a taller display");
+    assert!(svg(&html, "b1").contains("class=\"ad\""), "the address the page shows");
+    assert!(html.contains("get('bars')"), "a link may turn them on or off");
 }
 
 #[test]

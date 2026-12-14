@@ -117,7 +117,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "proto.settings",
             "Prototype settings",
-            "{page? (page id; default: the page on screen), device? (a device name, \"Custom size\" or \"None\"; any case; another name is refused with the list), background?, rotation? portrait|landscape (or 0|90; phones and tablets turn), color? (one of the device's colours by name), width?, height? (the custom size's screen, 1–10000 points; picks \"Custom size\"), responsive? bool (frames resize to the screen and their constraints and auto layout respond)} → the page's settings after the call (none given: reads them)",
+            "{page? (page id; default: the page on screen), device? (a device name, \"Custom size\" or \"None\"; any case; another name is refused with the list), background?, rotation? portrait|landscape (or 0|90; phones and tablets turn), color? (one of the device's colours by name), width?, height? (the custom size's screen, 1–10000 points; picks \"Custom size\"), responsive? bool (frames resize to the screen and their constraints and auto layout respond), systemBars? bool (the device's system bars show round the prototype: on a phone the status bar and home bar over the screen (safe area), on a tablet the status bar, on a laptop or desktop a browser window round the screen with the menu bar or task bar (browser preview); the answer's `bars` names which the device shows, none for no device or a custom size)} → the page's settings after the call (none given: reads them)",
             true,
             settings
         ),
@@ -219,6 +219,11 @@ fn settings_json(ps: &PrototypeSettings) -> Value {
         "screen": screen,
         "customSize": {"width": ps.custom_size[0], "height": ps.custom_size[1]},
         "responsive": ps.responsive,
+        "systemBars": ps.system_bars,
+        "bars": figcraft_doc::device_bars::kind(&ps.device).map(|k| match k {
+            figcraft_doc::device_bars::Kind::SafeArea => "safe area",
+            figcraft_doc::device_bars::Kind::Browser => "browser preview",
+        }),
     })
 }
 
@@ -261,6 +266,10 @@ fn settings(s: &mut Session, p: &Value) -> Result<Value> {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_bool().ok_or_else(|| bad(cmd, "responsive: true|false"))?),
     };
+    let bars = match p.get("systemBars") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(cmd, "systemBars: true|false"))?),
+    };
     let col = match p.get("color") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_str().ok_or_else(|| bad(cmd, "color: one of the device's colour names"))?.trim().to_string()),
@@ -283,6 +292,9 @@ fn settings(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(r) = responsive {
         next.responsive = r;
+    }
+    if let Some(b) = bars {
+        next.system_bars = b;
     }
     let colors = next.model().map_or(&[][..], |m| m.colors);
     match col {

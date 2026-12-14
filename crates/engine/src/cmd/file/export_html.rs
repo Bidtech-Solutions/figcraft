@@ -17,8 +17,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use figcraft_doc::proto::{
-    Action, Device, Direction, Easing, Expr, Interaction, MAX_ACTION_DEPTH, MAX_EXPR_DEPTH, Overflow, OverlayAnchor, OverlayPosition,
-    PrototypeSettings, ScrollPosition, Transition, Trigger,
+    Action, Device, Direction, Easing, Expr, Interaction, MAX_ACTION_DEPTH, MAX_EXPR_DEPTH, Overflow, OverlayAnchor, OverlayPosition, ScrollPosition,
+    Transition, Trigger,
 };
 use figcraft_doc::{VariableType, VariableValue};
 use figcraft_geom::Rect;
@@ -28,6 +28,7 @@ use crate::dev::codegen::html::attr_escape;
 
 mod boxes;
 mod live;
+mod shell;
 mod smart;
 mod states;
 mod video;
@@ -1011,8 +1012,9 @@ fn prototype_html(
             [] => String::new(),
             g => format!(" data-g=\"{}\"", g.iter().map(usize::to_string).collect::<Vec<_>>().join(" ")),
         };
+        let ink = if layout == Layout::Device { shell::ink_attr(&doc, frame, background) } else { String::new() };
         let mut s = format!(
-            "<section id=\"s{i}\" class=\"s{}\"{in_groups} aria-label=\"{name}\" data-w=\"{}\" style=\"{};aspect-ratio:{vw:.2}/{vh:.2}\">",
+            "<section id=\"s{i}\" class=\"s{}\"{in_groups}{ink} aria-label=\"{name}\" data-w=\"{}\" style=\"{};aspect-ratio:{vw:.2}/{vh:.2}\">",
             if i == start { " start" } else { "" },
             num(vw),
             match layout {
@@ -1103,11 +1105,19 @@ fn prototype_html(
     // or before, as the page's script fetches those of the screens the one shown links to.
     let body: String = screens.into_iter().map(|(i, s)| if i == start { s } else { s.replace("<img ", "<img loading=\"lazy\" ") }).collect();
     let body = match (layout, &device) {
-        (Layout::Device, Some(d)) => device_shell(d, &settings, background, &body),
+        (Layout::Device, Some(d)) => {
+            let title = doc.get(page)?.name.clone();
+            let address = figcraft_doc::device_bars::address(&doc.name);
+            shell::device_shell(d, &settings, background, &body, &title, &address)
+        }
         _ => body,
     };
     let motion_css: String = motions.into_iter().map(|(_, css)| css).collect();
-    let script = page_script(&doc, &programs, [any_video, any_pinned, any_text, any_states], smart_js.as_deref());
+    let mut script = page_script(&doc, &programs, [any_video, any_pinned, any_text, any_states], smart_js.as_deref());
+    if layout == Layout::Device {
+        script.push_str(&shell::shell_script(settings.system_bars));
+    }
+    let shell_css = shell::SHELL_CSS;
     let html = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title><style>\
          html,body{{margin:0;height:100%}}body{{display:flex;align-items:center;justify-content:center;overflow:hidden;background:{}}}\
@@ -1119,12 +1129,15 @@ fn prototype_html(
          .s.out{{display:block!important;position:absolute;pointer-events:none;clip-path:var(--clip,none)}}.s.in{{overflow:hidden;overflow:clip;z-index:1}}\
          .s.in a,.s.out a{{visibility:hidden;pointer-events:none}}.pw{{position:absolute;z-index:1;pointer-events:none}}.p{{position:sticky;pointer-events:auto}}.c{{overflow:hidden;overflow:clip}}.sb{{position:absolute;scrollbar-width:none;overscroll-behavior:contain}}.sb::-webkit-scrollbar{{display:none}}.sb:focus-visible{{outline:2px solid #0d99ff;outline-offset:-2px}}.sc{{position:relative}}.tx span{{position:absolute;color:transparent;white-space:pre;line-height:1;transform-origin:0 0;font-family:sans-serif;cursor:text}}.tx span::selection{{background:#0d99ff55}}.s.in .tx,.s.out .tx{{display:none}}.vx span{{position:absolute;display:flex;flex-direction:column;white-space:pre;pointer-events:none}}\
          body.fill{{display:block;overflow-x:hidden;overflow-y:auto}}body.fill .s{{overflow:hidden;overflow:clip}}\
-         .dv{{position:relative;flex:none}}.dv>svg{{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}}.dv>svg.gl{{z-index:2}}\
-         .scr{{position:absolute;overflow:hidden;display:flex;align-items:center;justify-content:center}}{motion_css}\
+         {shell_css}{motion_css}\
          .ovl{{position:fixed;inset:0;z-index:5}}.ovl>div{{position:absolute;overflow:hidden}}.ovl .bd{{position:absolute;inset:0}}.ovl .s{{display:block!important;position:absolute;margin:0}}.s video{{position:absolute;display:block;pointer-events:none}}.ci{{position:absolute}}.sm{{position:fixed;inset:0;z-index:4;pointer-events:none}}.sm img{{position:absolute;display:block}}</style></head><body{}>{body}<script>{script}</script></body></html>",
         attr_escape(&doc.name),
         background.to_css_hex(),
-        if layout == Layout::Fill { " class=\"fill\"" } else { "" },
+        match layout {
+            Layout::Fill => " class=\"fill\"",
+            Layout::Device if settings.system_bars => " class=\"bars\"",
+            _ => "",
+        },
     );
     Ok((html, frames.len(), left_out.into_iter().collect()))
 }
@@ -1274,51 +1287,6 @@ fn rounded_path(p: &figcraft_doc::device_body::Part) -> String {
         arc(e, x0, y1 - e),
         num(y0 + a),
         arc(a, x0 + a, y0),
-    )
-}
-
-/// The device `d` round `screens`: its body (as the presenter draws it) under a screen box the
-/// screens sit in, centred, and the glass over it; the whole fitted to the window with the
-/// presenter's margin, and never larger than the device.
-fn device_shell(d: &Device, settings: &PrototypeSettings, background: figcraft_color::Color, screens: &str) -> String {
-    use figcraft_doc::device_body::{Part, body};
-    /// The room kept round the device (the presenter's).
-    const PAD: f64 = 64.0;
-    let (sw, sh) = (d.width, d.height);
-    // Custom sizes are just a screen: no body.
-    let shape = settings.device_color().map(|c| body(d.name, (sw, sh), settings.landscape(), c.rgb));
-    let (x, top, bottom) = shape.as_ref().map_or((0.0, 0.0, 0.0), |b| b.outset);
-    let (w, h) = (sw + 2.0 * x, sh + top + bottom);
-    let rgb = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}");
-    let svg = |parts: &[Part], class: &str| {
-        let mut out = format!("<svg{class} viewBox=\"{} {} {} {}\" aria-hidden=\"true\">", num(-x), num(-top), num(w), num(h));
-        for p in parts {
-            let _ = write!(out, "<path d=\"{}\" fill=\"{}\"/>", rounded_path(p), rgb(p.fill));
-            // An outline inside the edge: SVG centres a stroke on the path.
-            if let Some((width, col)) = p.stroke {
-                let k = width / 2.0;
-                let inner = Part { x0: p.x0 + k, y0: p.y0 + k, x1: p.x1 - k, y1: p.y1 - k, radius: p.radius.map(|r| (r - k).max(0.0)), ..*p };
-                let _ = write!(out, "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"/>", rounded_path(&inner), rgb(col), num(width));
-            }
-        }
-        out.push_str("</svg>");
-        out
-    };
-    let (under, over, r) =
-        shape.as_ref().map_or((String::new(), String::new(), 0.0), |b| (svg(&b.under, ""), svg(&b.over, " class=\"gl\""), b.screen_radius));
-    let pct = |v: f64, of: f64| num(v / of * 100.0);
-    format!(
-        "<div class=\"dv\" style=\"aspect-ratio:{w}/{h};width:min({w}px,calc(100vw - {PAD}px),calc((100vh - {PAD}px)*{w}/{h}))\">{under}\
-         <div class=\"scr\" style=\"left:{}%;top:{}%;width:{}%;height:{}%;border-radius:{}%/{}%;background:{}\">{screens}</div>{over}</div>",
-        pct(x, w),
-        pct(top, h),
-        pct(sw, w),
-        pct(sh, h),
-        pct(r, sw),
-        pct(r, sh),
-        background.to_css_hex(),
-        w = num(w),
-        h = num(h),
     )
 }
 

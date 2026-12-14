@@ -1,3 +1,4 @@
+use figcraft_doc::device_bars::{Align, Bars, Mark, Paint};
 use figcraft_doc::device_body::{GLASS, Part, body};
 
 use super::{Color32, CornerRadius, DeviceColor, Rect, Stroke, StrokeKind, pos2, vec2};
@@ -71,4 +72,54 @@ fn corner_masks(s: Rect, r: f32, color: Color32) -> egui::Shape {
         }
     }
     egui::Shape::mesh(mesh)
+}
+
+/// The ink of the bars over top-level `frame`'s screen: what reads on its colour (its first solid
+/// fill, else the page's background `bg`).
+pub(super) fn frame_ink(doc: &figcraft_doc::Document, frame: figcraft_doc::NodeId, bg: Color32) -> Color32 {
+    use figcraft_color::PaintKind;
+    let fill = doc.node(frame).and_then(|n| {
+        n.fills.iter().rev().filter(|p| p.visible && p.opacity > 0.5).find_map(|p| match &p.kind {
+            PaintKind::Solid { color } if color.a > 0.5 => Some(color.to_rgba8()),
+            _ => None,
+        })
+    });
+    let [r, g, b] = fill.map_or([bg.r(), bg.g(), bg.b()], |[r, g, b, _]| [r, g, b]);
+    rgb(figcraft_doc::device_bars::ink([r, g, b]))
+}
+
+/// Paint the device's system `bars` round the screen `s` shown at `scale` (screen points to
+/// pixels), the screen's own marks in `ink`.
+pub(super) fn device_bars(p: &egui::Painter, bars: &Bars, s: Rect, scale: f64, ink: Color32) {
+    let at = |x: f64, y: f64| pos2(s.min.x + (x * scale) as f32, s.min.y + (y * scale) as f32);
+    let colour = |paint: Paint| match paint {
+        Paint::Ink(a) => ink.gamma_multiply(a),
+        Paint::Rgb(c) => rgb(c),
+    };
+    for m in &bars.marks {
+        match m {
+            Mark::Rect(r) => {
+                let rect = Rect::from_min_max(at(r.x0, r.y0), at(r.x1, r.y1));
+                let radius = CornerRadius::same((r.radius * scale).clamp(0.0, 255.0) as u8);
+                if let Some(f) = r.fill {
+                    p.rect_filled(rect, radius, colour(f));
+                }
+                if let Some((w, c)) = r.stroke {
+                    p.rect_stroke(rect, radius, Stroke::new((w * scale) as f32, colour(c)), StrokeKind::Inside);
+                }
+            }
+            Mark::Wedge { paint, .. } => {
+                let points = m.points().into_iter().map(|(x, y)| at(x, y)).collect();
+                p.add(egui::Shape::convex_polygon(points, colour(*paint), Stroke::NONE));
+            }
+            Mark::Text { x, y, size, text, paint, align, .. } => {
+                let anchor = match align {
+                    Align::Start => egui::Align2::LEFT_CENTER,
+                    Align::Middle => egui::Align2::CENTER_CENTER,
+                    Align::End => egui::Align2::RIGHT_CENTER,
+                };
+                p.text(at(*x, *y), anchor, text, egui::FontId::proportional((size * scale) as f32), colour(*paint));
+            }
+        }
+    }
 }
