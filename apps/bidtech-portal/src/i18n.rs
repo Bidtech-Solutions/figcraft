@@ -247,6 +247,12 @@ fn indonesian(en: &str) -> Option<&'static str> {
         }
         "Other pages" => "Page lain",
         "This prototype link doesn't work any more." => "Link prototipe ini sudah tidak berlaku.",
+        "This prototype's page is gone: it was deleted from the file." => "Page prototipe ini sudah tidak ada: page-nya dihapus dari file.",
+        "This page has no screens to show yet." => "Page ini belum punya layar untuk ditampilkan.",
+        "The prototype is being prepared…" => "Prototipe sedang disiapkan…",
+        "This page reloads by itself when it is ready." => "Halaman ini memuat ulang sendiri saat sudah siap.",
+        "Some parts of this prototype don't play here yet:" => "Beberapa bagian prototipe ini belum bisa diputar di sini:",
+        "Close" => "Tutup",
         "Too many guests came from your network in the last hour. Sign in, or try again later." => {
             "Terlalu banyak tamu dari jaringan Anda dalam satu jam terakhir. Masuk, atau coba lagi nanti."
         }

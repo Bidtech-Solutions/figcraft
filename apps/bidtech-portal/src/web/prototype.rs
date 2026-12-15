@@ -96,55 +96,83 @@ pub async fn page(
     let a = app.clone();
     let c = code.clone();
     let view = q.view();
-    let v = view.clone();
+    let v = view;
     let found = blocking(move || -> Result<_, String> {
-        let Some((link, name)) = find(&a, &c)? else { return Ok(None) };
-        // The page built as HTML, when it plays this prototype; else the builder makes it now,
-        // and again when an earlier run of the portal made it (its export may have played less).
+        let Some((link, _)) = find(&a, &c)? else { return Ok(None) };
+        // The page built as HTML; the builder makes it now when there is none, and again when an
+        // earlier run of the portal made it (the one there shows meanwhile).
         let built = a.db.proto_build(&link.code, &v.key())?;
         if built.as_ref().is_none_or(crate::proto_html::stale) {
             a.hub.feed().want_view(&link.file, &v);
         }
-        let html = built.filter(crate::proto_html::served).map(|b| b.html);
-        let fonts: Vec<String> = a.db.fonts()?.iter().map(|f| format!("/fonts/{}?p={}", f.id, link.code)).collect();
-        Ok(Some((link, name, fonts.join(" "), html)))
+        let can_build = maker(&a, &link)?.is_some();
+        Ok(Some((built, can_build)))
     })
     .await?
     .map_err(internal)?;
-    let Some((link, name, fonts, built)) = found else { return Err(gone(lang)) };
-    if let Some(html) = built {
-        let mut r = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();
-        let h = r.headers_mut();
-        // `no-transform`: a proxy in front (Cloudflare) leaves the page as made; else it rewrites
-        // the email addresses in the screens' selectable text and adds scripts the policy blocks.
-        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache, no-transform"));
-        h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-        // The page's own script and style, its pictures from here; links leave it as links do.
-        h.insert(
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static(
-                "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
-            ),
-        );
-        return Ok(r);
+    let Some((built, can_build)) = found else { return Err(gone(lang)) };
+    let Some(b) = built else {
+        // Nobody may build it any more: the link is dead; else it is on its way.
+        return if can_build { Ok(preparing(lang)) } else { Err(gone(lang)) };
+    };
+    if b.html.is_empty() {
+        let why = if b.left_out.iter().any(|w| w == crate::proto_html::GONE) {
+            lang.t("This prototype's page is gone: it was deleted from the file.")
+        } else {
+            lang.t("This page has no screens to show yet.")
+        };
+        return Err(Problem::new(StatusCode::NOT_FOUND, why));
     }
-    let file = match &view {
-        View::Device(Some(d)) => format!("/p/{code}/file?view=device&device={}", super::encode(d)),
-        v => format!("/p/{code}/file?view={}", v.id()),
-    };
-    let title = format!("{} – {}", link.page_name, name);
-    let metas = [("bidtech-present", file.as_str()), ("bidtech-present-view", view.id()), ("bidtech-fonts", fonts.as_str())];
-    let Some(html) = super::editor::with_metas(&app.index, &metas) else { return Err(internal("the editor's index.html has no </head>".into())) };
-    // Its scripts and wasm are the editor's, beside `/app/`.
-    let html = html.replacen("<head>", "<head>\n<base href=\"/app/\">", 1);
-    let html = match (html.find("<title>"), html.find("</title>")) {
-        (Some(a), Some(b)) if a < b => format!("{}<title>{}{}", &html[..a], super::editor::attr(&title), &html[b..]),
-        _ => html,
-    };
+    let html = with_notice(&b.html, &crate::proto_html::lacking(&b), lang);
     let mut r = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();
-    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    r.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    let h = r.headers_mut();
+    // `no-transform`: a proxy in front (Cloudflare) leaves the page as made; else it rewrites the
+    // email addresses in the screens' selectable text and adds scripts the policy blocks.
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache, no-transform"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    // The page's own script and style, its pictures from here; links leave it as links do.
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+        ),
+    );
     Ok(r)
+}
+
+/// The page shown while a link's page is first built: it loads again by itself.
+fn preparing(lang: Lang) -> Response {
+    let html = format!(
+        "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"refresh\" content=\"3\"><title>{}</title>\
+         <style>body{{margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;font:15px system-ui,sans-serif;background:#1e1e1e;color:#f2f2f2}}p{{margin:0}}.m{{color:#c8c8c8;font-size:13px}}</style></head>\
+         <body><p role=\"status\">{}</p><p class=\"m\">{}</p></body></html>",
+        lang.code(),
+        super::editor::attr(lang.t("The prototype is being prepared…")),
+        super::editor::attr(lang.t("The prototype is being prepared…")),
+        super::editor::attr(lang.t("This page reloads by itself when it is ready.")),
+    );
+    let mut r = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// `html` with a note naming what it doesn't play yet (`lacking`), which people can close.
+fn with_notice(html: &str, lacking: &[&str], lang: Lang) -> String {
+    if lacking.is_empty() {
+        return html.to_string();
+    }
+    let items: String = lacking.iter().map(|w| format!("<li>{}</li>", super::editor::attr(w))).collect();
+    let note = format!(
+        "<div class=\"lo\" role=\"status\" style=\"position:fixed;left:12px;bottom:12px;z-index:7;max-width:min(420px,calc(100vw - 24px));padding:10px 36px 10px 12px;border-radius:8px;background:#000c;color:#fff;font:12px/1.4 system-ui,sans-serif\">\
+         <b>{}</b><ul style=\"margin:4px 0 0;padding-left:16px\">{items}</ul>\
+         <button type=\"button\" aria-label=\"{}\" onclick=\"this.parentNode.remove()\" style=\"position:absolute;top:6px;right:6px;border:0;background:none;color:#fff;font-size:16px;cursor:pointer\">×</button></div>",
+        super::editor::attr(lang.t("Some parts of this prototype don't play here yet:")),
+        super::editor::attr(lang.t("Close")),
+    );
+    match html.rfind("</body>") {
+        Some(i) => format!("{}{note}{}", &html[..i], &html[i..]),
+        None => format!("{html}{note}"),
+    }
 }
 
 /// Who the portal joins the file as to make the prototype: whoever made the link while they may

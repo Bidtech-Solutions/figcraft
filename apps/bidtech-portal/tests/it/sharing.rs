@@ -180,13 +180,12 @@ async fn a_page_s_prototype_link_shows_it_to_anyone_and_only_editors_see_it() {
     w.f.db.set_grant(Subject::User(w.f.viewer), &Object::File(file.clone()), Some(Role::Editor)).unwrap();
     assert!(text(w.get(&dialog, Some(&bo)).await).await.contains(&proto));
 
-    // Nobody signs in to watch it: the page presents its file, which is that page.
-    let r = w.get(&proto, None).await;
-    assert_eq!(r.status(), StatusCode::OK);
-    let html = text(r).await;
-    let present = meta(&html, "bidtech-present").expect("the file to present");
-    assert!(html.contains("<base href=\"/app/\">") && html.contains("Landing page"));
-    let r = w.get(&present, None).await;
+    // Nobody signs in to watch it, and it never loads the editor: until its page is built it
+    // says it is being prepared and loads again by itself.
+    let html = text(w.get(&proto, None).await).await;
+    assert!(!html.contains("<base href=\"/app/\">"), "{html}");
+    assert!(html.contains("http-equiv=\"refresh\"") || html.contains("<section") || html.contains("no screens"), "{html}");
+    let r = w.get(&format!("/p/{code}/file"), None).await;
     assert_eq!(r.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
     let (doc, _) = figcraft_format::load_bytes(&bytes).expect("a FigCraft file");
@@ -217,7 +216,7 @@ async fn page_when(w: &Web, proto: &str, what: &str, ready: impl Fn(&str) -> boo
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_prototype_link_is_built_as_html_while_people_design_and_falls_back_to_the_player() {
+async fn a_prototype_link_is_built_as_html_while_people_design_and_says_what_it_does_not_play() {
     let w = web();
     let file = w.f.file.clone();
     let page = figcraft_engine::doc::Document::new("Poster").pages[0].0;
@@ -265,11 +264,12 @@ async fn a_prototype_link_is_built_as_html_while_people_design_and_falls_back_to
     assert_eq!(picture(&again, 0), picture(&built, 0), "the screen that didn't change keeps its picture");
     assert_ne!(picture(&again, 1), picture(&built, 1), "the one that changed is drawn again");
 
-    // Something the HTML page can't play yet: the link shows the player instead.
+    // Something the HTML page can't play yet: the page says so, and still plays the rest.
     let bad = id(s.execute("shape.rectangle", &serde_json::json!({"x": 10, "y": 200, "width": 20, "height": 20, "parent": home})).unwrap());
     s.execute("proto.interaction.add", &serde_json::json!({"id": bad, "action": {"type": "openUrl", "url": "javascript:alert(1)"}})).unwrap();
     pump(&mut [&mut s], "the link sent", |s| live(s[0]));
-    page_when(&w, &proto, "the player", |h| h.contains("<base href=\"/app/\">")).await;
+    let noted = page_when(&w, &proto, "the note", |h| h.contains("class=\"lo\"")).await;
+    assert!(noted.contains("<section id=\"s0\"") && !noted.contains("<base href=\"/app/\">"), "{noted}");
 }
 
 /// Make folder `name` at the top as `cookie`: its id.

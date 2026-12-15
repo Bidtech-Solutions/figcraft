@@ -8,8 +8,9 @@
 //! changing for [`MAX_WAIT`]), then exports each of its links' pages with FigCraft's HTML prototype
 //! export, drawing again only the screens that changed ([`ScreenCache`]). Pictures are blobs named
 //! by their content (`protos/<code>/<hash>.png`, served at `/p/<code>/a/<name>` for good), and the
-//! page is a row in `proto_builds`. A link shows the HTML only while it holds everything the page
-//! plays the way the presenter does ([`served`]); otherwise it shows the presenter.
+//! page is a row in `proto_builds`. A link always shows the HTML (the presenter stays the editor's):
+//! what it doesn't play yet is named on the page ([`notice`]), and a link without a page yet
+//! shows that it is being prepared.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -159,6 +160,11 @@ pub fn served(build: &Build) -> bool {
     build.left_out.iter().all(|w| NOT_LOST.contains(&w.as_str()))
 }
 
+/// What `build` doesn't play yet, for the page to say.
+pub fn lacking(build: &Build) -> Vec<&str> {
+    build.left_out.iter().map(String::as_str).filter(|w| !NOT_LOST.contains(w)).collect()
+}
+
 /// When this run of the portal started building pages.
 static STARTED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
 
@@ -226,8 +232,13 @@ fn build_file(app: &App, caches: &mut HashMap<(String, String), ScreenCache>, fi
     Ok(n)
 }
 
+/// What a build without a page holds as its `left_out`: the link's page is gone from the file, or
+/// it has no screens.
+pub const GONE: &str = "(the page is gone)";
+pub const EMPTY: &str = "(nothing to show)";
+
 /// Build `link`'s page from `doc` shown as `view`: false when the page has nothing to show (its
-/// build is dropped, so the presenter shows it).
+/// build then says why, [`GONE`] or [`EMPTY`], with no page).
 fn build_link(app: &App, doc: &Document, link: &ProtoLink, view: &View, cache: &mut ScreenCache) -> Result<bool, String> {
     let page = NodeId(link.page);
     let built = prototype::prepare(doc, page, view).map(|d| {
@@ -246,11 +257,11 @@ fn build_link(app: &App, doc: &Document, link: &ProtoLink, view: &View, cache: &
         }
         Some(Err(e)) => {
             log::info!("prototype page {}: {e}", link.code);
-            app.db.delete_proto_build(&link.code, &view.key())?;
+            app.db.put_proto_build(&link.code, &view.key(), "", &[EMPTY.into()])?;
             Ok(false)
         }
         None => {
-            app.db.delete_proto_build(&link.code, &view.key())?;
+            app.db.put_proto_build(&link.code, &view.key(), "", &[GONE.into()])?;
             Ok(false)
         }
     }
