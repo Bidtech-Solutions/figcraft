@@ -179,6 +179,10 @@ pub enum Action {
     Mention(usize),
     /// Rebuild the attached screenshot as editable layers.
     Rebuild,
+    /// Rename the layers going with the request from their content (`object.renameFromContent`).
+    RenameLayers,
+    /// Draw this description as an editable icon or vector (`vector.generate`).
+    GenerateVector(String),
     /// Attach the skill offered at this index for the `/` being typed.
     PickSkill(usize),
     /// Take an attached skill off the next request.
@@ -357,6 +361,11 @@ pub struct Chat {
     excluded: Vec<u64>,
     /// Images going with the next request.
     pub images: Vec<Attachment>,
+    /// A rename from content waiting for the model's names ([`crate::rename_layers`]).
+    pub(crate) rename_job: Option<crate::rename_layers::Job>,
+    /// A vector generated from a description, waiting for the model's drawing
+    /// ([`crate::generate_vector`]).
+    pub(crate) vector_job: Option<crate::generate_vector::Job>,
     /// Requests typed while the agent was working, sent in turn when it finishes.
     pub queue: Vec<String>,
     /// Queued requests of other conversations (by conversation key), kept until that conversation
@@ -1429,7 +1438,8 @@ impl Chat {
                 tr("The agent works on this canvas: describe a screen, or select layers and ask for a change."),
             );
             ui.add_space(6.0);
-            for s in SUGGESTIONS {
+            // The last one draws an editable icon (`vector.generate`) rather than asking the agent.
+            for (s, vector) in SUGGESTIONS.iter().map(|s| (*s, false)).chain([(VECTOR_SUGGESTION, true)]) {
                 let label = tr(s);
                 inset(ui, |ui| {
                     let w = ui.available_width();
@@ -1440,7 +1450,7 @@ impl Chat {
                     ui.painter().galley(pos2(rect.min.x + 10.0, rect.min.y + 8.0), galley, t.text);
                     a11y::named_button(&resp, label);
                     if resp.clicked() {
-                        *action = Some(Action::SendText(label.to_string()));
+                        *action = Some(if vector { Action::GenerateVector(label.to_string()) } else { Action::SendText(label.to_string()) });
                     }
                 });
                 ui.add_space(6.0);
@@ -1620,8 +1630,23 @@ impl Chat {
                                     *action = Some(Action::SendText(tr(ask).to_string()));
                                 }
                             }
+                            // Any selection: name its default-named layers after their content.
+                            if !asks.is_empty() && ask_row(ui, t, tr(RENAME_ASK)) {
+                                *action = Some(Action::RenameLayers);
+                            }
                             ui.add_space(4.0);
                         }
+                    }
+                    // A description typed: draw it as an editable icon instead of sending it.
+                    if self.ready() && !self.running && self.images.is_empty() && !self.draft.trim().is_empty() {
+                        let label = tr(VECTOR_ASK);
+                        let resp = pill(ui, t, label, true);
+                        a11y::named_button(&resp, label);
+                        let hint = tr("Draw the description as an icon whose points and strokes stay editable, without sending it to the agent");
+                        if resp.on_hover_text(hint).clicked() {
+                            *action = Some(Action::GenerateVector(self.draft.trim().to_string()));
+                        }
+                        ui.add_space(4.0);
                     }
                     // The tone dial for selected text, beside the Rewrite request. It shows without
                     // a model too, to say what it needs.
@@ -2184,8 +2209,12 @@ fn command_hint(ui: &mut Ui, t: &Tokens, text: &str, command: &str) {
 }
 
 fn primary_button(ui: &mut Ui, t: &Tokens, label: &str) -> bool {
-    let resp =
-        ui.add(egui::Button::new(RichText::new(label).font(semibold(10.5)).color(t.accent_on)).fill(t.accent).corner_radius(CornerRadius::same(6)));
+    let resp = ui.add(
+        egui::Button::new(RichText::new(label).font(semibold(10.5)).color(t.accent_on))
+            .fill(t.accent)
+            .stroke(egui::Stroke::new(1.0, t.accent_edge))
+            .corner_radius(CornerRadius::same(6)),
+    );
     a11y::named_button(&resp, label);
     resp.clicked()
 }
@@ -2217,7 +2246,8 @@ fn send_button(ui: &mut Ui, t: &Tokens, running: bool, enabled: bool) -> bool {
     } else {
         t.accent
     };
-    ui.painter().circle_filled(rect.center(), 13.0, fill);
+    let edge = if enabled { t.accent_edge } else { egui::Color32::TRANSPARENT };
+    ui.painter().circle(rect.center(), 13.0, fill, egui::Stroke::new(1.0, edge));
     if running {
         ui.painter().rect_filled(egui::Rect::from_center_size(rect.center(), vec2(8.0, 8.0)), CornerRadius::same(1), t.accent_on);
     } else {
@@ -2925,6 +2955,19 @@ fn dispatch(app: &mut FigApp, ctx: &egui::Context, action: Option<Action>) {
             app.chat.draft = tr("Rebuild this screenshot as editable layers").to_string();
             app.chat.hidden = Some(REBUILD_PROMPT.to_string());
             send(app, ctx);
+        }
+        Some(Action::RenameLayers) => {
+            if !crate::menus::dev_mode_refuses(app, RENAME_COMMAND) {
+                let ids: Vec<u64> = app.chat.selection.iter().map(|(l, _)| l.id).filter(|id| !app.chat.excluded.contains(id)).collect();
+                app.run(RENAME_COMMAND, json!({"ids": ids}));
+            }
+        }
+        // The typed description stays in the composer until the drawing is placed
+        // (`generate_vector::place`), so a failure leaves it there to try again.
+        Some(Action::GenerateVector(prompt)) => {
+            if !crate::menus::dev_mode_refuses(app, VECTOR_COMMAND) {
+                app.run(VECTOR_COMMAND, json!({"prompt": prompt}));
+            }
         }
         Some(Action::RemoveImage(i)) if i < app.chat.images.len() => {
             app.chat.images.remove(i);
@@ -3752,8 +3795,9 @@ const QUICK_ASKS: &[&str] = &[
     crate::i18n::tr_noop("Check contrast and accessibility, then fix what fails"),
 ];
 
-/// The context menu's Agent entries for a selection; `true` when one was picked.
-pub(crate) fn context_menu(app: &mut FigApp, ui: &mut Ui, t: &Tokens) -> bool {
+/// The context menu's Agent entries for a selection; `true` when one was picked. `ids` are the
+/// layers the menu was opened on (a row of the layers panel opens it on that row alone).
+pub(crate) fn context_menu(app: &mut FigApp, ui: &mut Ui, t: &Tokens, ids: &[figcraft_doc::NodeId]) -> bool {
     let mut picked: Option<Option<&str>> = None;
     let key = if cfg!(target_os = "macos") { "⌘⇧M" } else { "Ctrl+Shift+M" };
     if crate::menus::item(ui, tr("Ask agent…"), key, true, false, t) {
@@ -3771,7 +3815,15 @@ pub(crate) fn context_menu(app: &mut FigApp, ui: &mut Ui, t: &Tokens) -> bool {
     if let Some(q) = quick {
         picked = Some(Some(q));
     }
+    let rename = crate::menus::item(ui, &crate::i18n::command(RENAME_COMMAND, "Rename layers"), "", true, false, t);
     crate::menus::separator(ui);
+    if rename {
+        if !crate::menus::dev_mode_refuses(app, RENAME_COMMAND) {
+            let ids: Vec<u64> = ids.iter().map(|i| i.0).collect();
+            app.run(RENAME_COMMAND, json!({"ids": ids}));
+        }
+        return true;
+    }
     match picked {
         Some(prompt) => {
             let prompt = prompt.map(str::to_string);
@@ -3780,6 +3832,49 @@ pub(crate) fn context_menu(app: &mut FigApp, ui: &mut Ui, t: &Tokens) -> bool {
         }
         None => false,
     }
+}
+
+/// The command that renames layers from their content.
+const RENAME_COMMAND: &str = "object.renameFromContent";
+/// The Agent tab's ask for it.
+const RENAME_ASK: &str = crate::i18n::tr_noop("Rename the layers from their content");
+
+/// The command that draws a description as an editable icon or vector.
+const VECTOR_COMMAND: &str = "vector.generate";
+/// The composer's button for it, under a typed description.
+const VECTOR_ASK: &str = crate::i18n::tr_noop("Make an editable icon");
+/// The empty conversation's suggestion for it.
+const VECTOR_SUGGESTION: &str = crate::i18n::tr_noop("Draw a settings gear icon with rounded strokes");
+
+/// `vector.generate` from a menu or the Actions palette, which give no description: open the Agent
+/// tab for one, typed in the composer and drawn with its Make an editable icon button.
+pub fn describe_vector(app: &mut FigApp) {
+    ask(app, None);
+    if app.chat.ready() {
+        app.toast(tr("Describe the icon or vector, then choose Make an editable icon."));
+    } else {
+        app.toast(tr("Connect an AI model in the Agent tab to generate vectors."));
+    }
+}
+
+/// Each frame: finish a rename or place a drawing the model has answered, tell the engine whether a
+/// drawing is still on its way (`vector.generate`), then whether a model can
+/// take a rename (`object.renameFromContent`): none connected, one that can't be asked without its
+/// own tools, free, or busy with one already.
+pub fn publish_model(app: &mut FigApp) {
+    use figcraft_engine::agent::AgentModel;
+    crate::rename_layers::poll(app);
+    crate::generate_vector::poll(app);
+    app.session.vector_generating = app.chat.vector_job.is_some();
+    app.session.agent_model = if !app.chat.ready() {
+        AgentModel::None
+    } else if app.chat.agents.active().is_some_and(|p| !figcraft_agent::answers_without_tools(p.kind)) {
+        AgentModel::ToolsOnly
+    } else if app.chat.rename_job.is_some() {
+        AgentModel::Busy
+    } else {
+        AgentModel::Ready
+    };
 }
 
 /// ⌘⇧M (Ctrl+Shift+M): open the Agent tab with the selection attached.

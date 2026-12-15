@@ -57,7 +57,7 @@ pub const UI_COMMANDS: &[&str] = &[
 
 /// Engine commands that need parameters whose values [`invoke`] asks for in a dialog, so the
 /// Actions palette offers them though no menu lists them.
-pub const ASKED_IN_UI: &[&str] = &["motion.fromStates"];
+pub const ASKED_IN_UI: &[&str] = &["motion.fromStates", "vector.generate"];
 
 /// Dev Mode (the Inspect tab) refuses command `id` from the menus, shortcuts, clipboard, the
 /// Pages list, the layers panel, files dropped on the canvas and the Assets panel: it edits the
@@ -225,7 +225,7 @@ pub fn invoke(app: &mut FigApp, id: &str) {
         "edit.findReplace" => app.ui.find = Some(Default::default()),
         // The Actions palette invokes commands without parameters. These values are edited in
         // Preferences; sending an empty object would either fail or silently reset a preference.
-        "pref.language" | "pref.userName" | "pref.publishServer" | "pref.nudge" => {
+        "pref.language" | "pref.userName" | "pref.publishServer" | "pref.nudge" | "pref.accentColor" => {
             app.run("app.preferences", json!({}));
         }
         // The file name in the left panel's header turns into its editor, the name selected.
@@ -239,6 +239,9 @@ pub fn invoke(app: &mut FigApp, id: &str) {
         "vector.simplify" => app.ui.menu_input = Some(crate::dialogs::MenuInput::Simplify(crate::dialogs::SIMPLIFY_DEFAULT)),
         "object.moveToPage" => app.ui.menu_input = Some(crate::dialogs::MenuInput::MoveToPage),
         "motion.fromStates" => app.ui.menu_input = Some(crate::dialogs::MenuInput::MotionFromStates),
+        // The description is typed in the Agent tab's composer.
+        #[cfg(not(target_arch = "wasm32"))]
+        "vector.generate" => crate::chat::describe_vector(app),
         "object.batchRename" => {
             let ids = app.session.selection();
             if !ids.is_empty() {
@@ -480,9 +483,9 @@ pub fn available(id: &str) -> bool {
 }
 
 /// Commands this platform can't run, left out of its menus: the browser can neither start another
-/// app nor see the file it saves, and has no video encoder.
+/// app nor see the file it saves, has no video encoder, and has no Agent tab to draw a vector with.
 fn platform_hides(id: &str) -> bool {
-    cfg!(target_arch = "wasm32") && matches!(id, "image.editInPhotoCraft" | "motion.export")
+    cfg!(target_arch = "wasm32") && matches!(id, "image.editInPhotoCraft" | "motion.export" | "vector.generate")
 }
 
 /// Whether this build runs plugins. The browser version has no plugin runtime (#2720): its main
@@ -726,7 +729,7 @@ pub fn popups(app: &mut FigApp, ctx: &egui::Context) {
                 let has_sel = !ids.is_empty();
                 // The agent, first for a selection: ask about it, or one of the quick requests.
                 #[cfg(not(target_arch = "wasm32"))]
-                if has_sel && crate::chat::context_menu(app, ui, &t) {
+                if has_sel && crate::chat::context_menu(app, ui, &t, &ids) {
                     close = true;
                 }
                 // Sections in the selection add a contents toggle naming what it will do.

@@ -1237,3 +1237,111 @@ fn a_detail_rendering_slower_than_the_display_is_waited_for_while_a_shader_plays
     assert!(next > first, "then the next one is asked for the time now");
     go_tx.send(()).unwrap();
 }
+
+#[test]
+fn on_a_phone_with_its_bars_shown_the_design_starts_below_the_status_bar() {
+    // A phone's status bar keeps its room: neither the frame's fixed header nor its content runs
+    // under it, before or after scrolling.
+    let mut session = figcraft_engine::Session::new();
+    let frame = id(&session.execute("node.create", &json!({"type": "frame", "width": 402, "height": 874, "props": {"overflow": "vertical"}})).unwrap());
+    let mut layer = |y: f64, height: f64, position: &str| {
+        let r = id(&session
+            .execute("node.create", &json!({"type": "rectangle", "parent": frame, "x": 0, "y": y, "width": 402, "height": height}))
+            .unwrap());
+        session.execute("node.set", &json!({"id": r, "props": {"scrollPosition": position}})).unwrap();
+        r
+    };
+    let content = layer(0.0, 2000.0, "scrolls");
+    let header = layer(0.0, 60.0, "fixed");
+    session.execute("proto.settings", &json!({"device": "iPhone 17", "systemBars": true})).unwrap();
+    let mut ui = Ui::new(session);
+    ui.run("proto.present", json!({"start": frame}));
+    ui.frames(3, Vec::new);
+    let area = Rect::from_min_max(pos2(0.0, 40.0), pos2(1440.0, 900.0));
+    let l = layout(ui.app.ui.present.as_mut().unwrap(), area, FULL, 1.0).unwrap();
+    assert!(l.screen.min.y > l.display.min.y + 10.0, "the status bar keeps its room: {:?} {:?}", l.screen, l.display);
+    let on_screen = |id| l.place.rect(l.disp.world_bounds(id).unwrap());
+    assert!(on_screen(header).min.y >= l.screen.min.y - 0.5, "the header starts below the status bar: {:?} {:?}", on_screen(header), l.screen);
+    assert!(on_screen(content).min.y >= l.screen.min.y - 0.5, "and so does the content: {:?}", on_screen(content));
+}
+
+#[test]
+fn on_a_phone_with_its_bars_shown_a_frame_that_does_not_scroll_starts_below_the_status_bar() {
+    // A phone's status bar keeps its room: neither the frame's fixed header nor its content runs
+    // under it, before or after scrolling.
+    let mut session = figcraft_engine::Session::new();
+    let frame = id(&session.execute("node.create", &json!({"type": "frame", "width": 402, "height": 874})).unwrap());
+    let mut layer = |y: f64, height: f64, position: &str| {
+        let r = id(&session
+            .execute("node.create", &json!({"type": "rectangle", "parent": frame, "x": 0, "y": y, "width": 402, "height": height}))
+            .unwrap());
+        session.execute("node.set", &json!({"id": r, "props": {"scrollPosition": position}})).unwrap();
+        r
+    };
+    let content = layer(0.0, 874.0, "scrolls");
+    let header = layer(0.0, 60.0, "fixed");
+    session.execute("proto.settings", &json!({"device": "iPhone 17", "systemBars": true})).unwrap();
+    let mut ui = Ui::new(session);
+    ui.run("proto.present", json!({"start": frame}));
+    ui.frames(3, Vec::new);
+    let area = Rect::from_min_max(pos2(0.0, 40.0), pos2(1440.0, 900.0));
+    let l = layout(ui.app.ui.present.as_mut().unwrap(), area, FULL, 1.0).unwrap();
+    assert!(l.screen.min.y > l.display.min.y + 10.0, "the status bar keeps its room: {:?} {:?}", l.screen, l.display);
+    let on_screen = |id| l.place.rect(l.disp.world_bounds(id).unwrap());
+    assert!(on_screen(header).min.y >= l.screen.min.y - 0.5, "the header starts below the status bar: {:?} {:?}", on_screen(header), l.screen);
+    assert!(on_screen(content).min.y >= l.screen.min.y - 0.5, "and so does the content: {:?}", on_screen(content));
+}
+
+#[test]
+fn on_a_phone_with_its_bars_shown_a_narrower_frame_starts_below_the_status_bar() {
+    // A phone's status bar keeps its room: neither the frame's fixed header nor its content runs
+    // under it, before or after scrolling.
+    let mut session = figcraft_engine::Session::new();
+    let frame = id(&session.execute("node.create", &json!({"type": "frame", "width": 390, "height": 900})).unwrap());
+    let mut layer = |y: f64, height: f64, position: &str| {
+        let r = id(&session
+            .execute("node.create", &json!({"type": "rectangle", "parent": frame, "x": 0, "y": y, "width": 390, "height": height}))
+            .unwrap());
+        session.execute("node.set", &json!({"id": r, "props": {"scrollPosition": position}})).unwrap();
+        r
+    };
+    let content = layer(0.0, 874.0, "scrolls");
+    let header = layer(0.0, 60.0, "fixed");
+    session.execute("proto.settings", &json!({"device": "iPhone 17", "systemBars": true})).unwrap();
+    let mut ui = Ui::new(session);
+    ui.run("proto.present", json!({"start": frame}));
+    ui.frames(3, Vec::new);
+    let area = Rect::from_min_max(pos2(0.0, 40.0), pos2(1440.0, 900.0));
+    let l = layout(ui.app.ui.present.as_mut().unwrap(), area, FULL, 1.0).unwrap();
+    assert!(l.screen.min.y > l.display.min.y + 10.0, "the status bar keeps its room: {:?} {:?}", l.screen, l.display);
+    let on_screen = |id| l.place.rect(l.disp.world_bounds(id).unwrap());
+    assert!(on_screen(header).min.y >= l.screen.min.y - 0.5, "the header starts below the status bar: {:?} {:?}", on_screen(header), l.screen);
+    assert!(on_screen(content).min.y >= l.screen.min.y - 0.5, "and so does the content: {:?}", on_screen(content));
+}
+
+#[test]
+fn on_a_phone_with_its_bars_shown_a_responsive_frame_starts_below_the_status_bar() {
+    // A phone's status bar keeps its room: neither the frame's fixed header nor its content runs
+    // under it, before or after scrolling.
+    let mut session = figcraft_engine::Session::new();
+    let frame = id(&session.execute("node.create", &json!({"type": "frame", "width": 390, "height": 900})).unwrap());
+    let mut layer = |y: f64, height: f64, position: &str| {
+        let r = id(&session
+            .execute("node.create", &json!({"type": "rectangle", "parent": frame, "x": 0, "y": y, "width": 390, "height": height}))
+            .unwrap());
+        session.execute("node.set", &json!({"id": r, "props": {"scrollPosition": position}})).unwrap();
+        r
+    };
+    let content = layer(0.0, 874.0, "scrolls");
+    let header = layer(0.0, 60.0, "fixed");
+    session.execute("proto.settings", &json!({"device": "iPhone 17", "systemBars": true, "responsive": true})).unwrap();
+    let mut ui = Ui::new(session);
+    ui.run("proto.present", json!({"start": frame}));
+    ui.frames(3, Vec::new);
+    let area = Rect::from_min_max(pos2(0.0, 40.0), pos2(1440.0, 900.0));
+    let l = layout(ui.app.ui.present.as_mut().unwrap(), area, FULL, 1.0).unwrap();
+    assert!(l.screen.min.y > l.display.min.y + 10.0, "the status bar keeps its room: {:?} {:?}", l.screen, l.display);
+    let on_screen = |id| l.place.rect(l.disp.world_bounds(id).unwrap());
+    assert!(on_screen(header).min.y >= l.screen.min.y - 0.5, "the header starts below the status bar: {:?} {:?}", on_screen(header), l.screen);
+    assert!(on_screen(content).min.y >= l.screen.min.y - 0.5, "and so does the content: {:?}", on_screen(content));
+}
