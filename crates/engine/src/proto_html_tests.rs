@@ -2346,4 +2346,8 @@ fn an_overlay_kept_inside_a_screen_opens_as_a_screen_of_its_own() {
     assert!(!r["warnings"].to_string().contains("top-level"), "the dialog plays: {}", r["warnings"]);
     let html = html_of(&r);
     assert!(html.contains("id=\"s1\""), "the dialog is a screen of its own");
+    // A link to an overlay since deleted does nothing, as in the player, and isn't reported.
+    ex(&mut s, "edit.delete", json!({"ids": [dialog]}));
+    let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
+    assert!(!r["warnings"].to_string().contains("top-level"), "{}", r["warnings"]);
 }

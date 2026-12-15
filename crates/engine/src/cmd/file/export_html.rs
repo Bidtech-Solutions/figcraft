@@ -1662,7 +1662,8 @@ fn action_link(
 ) -> Option<Link> {
     let screen_of = |dest: NodeId, left_out: &mut BTreeSet<String>| {
         let found = index.get(&dest).copied();
-        if found.is_none() {
+        // A link to a deleted layer does nothing, as in the player: nothing is left out.
+        if found.is_none() && doc.node(dest).is_some() {
             left_out.insert("overlays that aren't top-level frames on the page".into());
         }
         found
