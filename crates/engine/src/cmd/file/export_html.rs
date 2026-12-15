@@ -890,6 +890,46 @@ fn mode_sources(doc: &Document, node: NodeId) -> (BTreeMap<String, String>, BTre
     (strip(fixed), strip(base))
 }
 
+/// The layers on `page` that the screens' interactions open as overlays but that aren't top-level
+/// frames there (a dialog kept inside a screen): each becomes a screen of its own, drawn alone as
+/// the player shows it, shown even when hidden on the canvas.
+fn nested_overlays(doc: &mut Document, page: NodeId, frames: &[(NodeId, Rect)]) -> Vec<(NodeId, Rect)> {
+    let mut seen: BTreeSet<NodeId> = frames.iter().map(|(f, _)| *f).collect();
+    let mut out = Vec::new();
+    let mut next = 0;
+    let mut roots: Vec<NodeId> = frames.iter().map(|(f, _)| *f).collect();
+    // An overlay's own layers may open further overlays.
+    while next < roots.len() {
+        let root = roots[next];
+        next += 1;
+        let mut dests = Vec::new();
+        for node in doc.subtree(root) {
+            let Some(n) = doc.node(node) else { continue };
+            for it in &n.interactions {
+                for a in figcraft_doc::proto::walk(&it.actions) {
+                    if let Action::OpenOverlay { dest, .. } | Action::SwapOverlay { dest } = a {
+                        dests.push(*dest);
+                    }
+                }
+            }
+        }
+        for dest in dests {
+            let on_page = doc.ancestors(dest).contains(&page);
+            if !on_page || !seen.insert(dest) {
+                continue;
+            }
+            if let Ok(n) = doc.get_mut(dest) {
+                n.visible = true;
+            }
+            if let Some(b) = doc.world_bounds(dest).filter(|b| b.width() > 0.0 && b.height() > 0.0) {
+                out.push((dest, b));
+                roots.push(dest);
+            }
+        }
+    }
+    out
+}
+
 /// The HTML for every visible top-level frame of `page`, starting at its first flow (else its first
 /// frame), and what the export left out. Errors when the page has no visible frames.
 fn prototype_html(
@@ -913,6 +953,9 @@ fn prototype_html(
     if frames.is_empty() {
         return Err(EngineError::Disabled(cmd.into(), "the page has no visible frames with a size".into()));
     }
+    let tops = frames.len();
+    let mut frames = frames;
+    frames.extend(nested_overlays(&mut doc, page, &frames));
     let index: HashMap<NodeId, usize> = frames.iter().enumerate().map(|(i, (f, _))| (*f, i)).collect();
     let (background, flows, device, settings) = match &doc.get(page)?.kind {
         NodeKind::Page { prototype, flows, .. } => (prototype.background, flows.clone(), prototype.device(), prototype.clone()),
@@ -925,7 +968,7 @@ fn prototype_html(
         && settings.responsive
         && let Some(d) = &device
     {
-        for (f, _) in &frames {
+        for (f, _) in frames.iter().take(tops) {
             crate::cmd::proto::respond(&mut doc, *f, (d.width, d.height));
         }
     }

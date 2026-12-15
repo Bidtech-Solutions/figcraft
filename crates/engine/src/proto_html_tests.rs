@@ -2057,7 +2057,7 @@ fn the_device_layout_draws_the_device_round_a_screen_its_frames_scroll_in() {
 }
 
 #[test]
-fn a_devices_system_bars_lie_over_a_phones_screen_and_round_a_desktops_which_a_button_shows() {
+fn a_devices_system_bars_keep_their_room_from_the_page_on_a_phone_and_a_desktop_which_a_button_shows() {
     let mut s = Session::new();
     ex(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 402, "height": 874, "name": "Home"}));
     ex(&mut s, "proto.settings", json!({"device": "iPhone 17"}));
@@ -2072,10 +2072,13 @@ fn a_devices_system_bars_lie_over_a_phones_screen_and_round_a_desktops_which_a_b
         let at = &html[html.find(&format!("<svg class=\"{class}\"")).unwrap()..];
         at[..at.find("</svg>").unwrap()].to_string()
     };
-    // A phone: the status and home bars over the screen, which keeps its place.
+    // A phone: the page lies between the status bar and the home bar, which cover none of it,
+    // and the bands they keep take the screen's colour.
     let html = device(&s);
     assert!(svg(&html, "gl b1").contains(">9:41</text>") && !svg(&html, "gl b0").contains("9:41"), "{html}");
-    assert_eq!(state(&html, "--st0:"), state(&html, "--st1:"), "the bars take no room on a phone");
+    assert!(state(&html, "--st1:") > state(&html, "--st0:"), "the page starts below the status bar");
+    assert!(state(&html, "--st1:") + state(&html, "--sh1:") < state(&html, "--st0:") + state(&html, "--sh0:"), "and ends above the home bar");
+    assert!(html.contains("<div class=\"bd\"></div>") && html.contains("data-bg=\"#"), "the bands follow each screen's colour");
     assert!(html.contains("<button type=\"button\" class=\"bt\" aria-pressed=\"false\">Safe area</button>"));
     assert!(!html.contains("<body class=\"bars\""), "off until asked for");
     assert!(html.contains("data-ink=\"#"), "the bars' ink follows each screen");
@@ -2329,4 +2332,18 @@ fn smart_animate_between_variants_moves_their_layers_that_change() {
     assert_eq!(sprites.len(), 2, "{sprites:?}");
     assert!(sprites.iter().any(|x| x[3][2].as_f64() > x[1][2].as_f64()), "a sprite grows: {sprites:?}");
     assert!(html.contains("SM = {") && html.contains("const SA={};"), "the page carries the script");
+}
+
+#[test]
+fn an_overlay_kept_inside_a_screen_opens_as_a_screen_of_its_own() {
+    let mut s = Session::new();
+    let home = idv(&ex(&mut s, "frame.create", json!({"x": 0, "y": 0, "width": 100, "height": 100, "name": "Home"})));
+    let dialog = idv(&ex(&mut s, "frame.create", json!({"x": 10, "y": 10, "width": 60, "height": 40, "name": "Dialog", "parent": home})));
+    ex(&mut s, "node.set", json!({"ids": [dialog], "visible": false}));
+    let open = idv(&ex(&mut s, "shape.rectangle", json!({"x": 80, "y": 80, "width": 8, "height": 8, "parent": home, "name": "Open"})));
+    ex(&mut s, "proto.interaction.add", json!({"id": open, "action": {"type": "openOverlay", "dest": dialog}}));
+    let r = ex(&mut s, "file.exportPrototypeHtml", json!({}));
+    assert!(!r["warnings"].to_string().contains("top-level"), "the dialog plays: {}", r["warnings"]);
+    let html = html_of(&r);
+    assert!(html.contains("id=\"s1\""), "the dialog is a screen of its own");
 }

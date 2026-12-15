@@ -92,9 +92,9 @@ struct State {
     over: String,
 }
 
-fn state(d: &Device, settings: &PrototypeSettings, bars: Option<&Bars>, address: &str) -> State {
+fn state(d: &Device, settings: &PrototypeSettings, bars: Option<&Bars>, browser: bool, address: &str) -> State {
     let (sw, sh) = (d.width, d.height);
-    // A browser's bars take the top and bottom of the screen from the page.
+    // The bars take the top and bottom of the screen from the page.
     let (above, below) = bars.map_or((0.0, 0.0), |b| (b.top, b.bottom));
     // Custom sizes are just a screen: no body.
     let shape = settings.device_color().map(|c| body(d.name, (sw, sh), settings.landscape(), c.rgb));
@@ -124,7 +124,7 @@ fn state(d: &Device, settings: &PrototypeSettings, bars: Option<&Bars>, address:
         None => (svg(&[], None), svg(&[], marks)),
     };
     // Under a browser's bars the page's corners are square.
-    let radius = if above > 0.0 { 0.0 } else { shape.as_ref().map_or(0.0, |b| b.screen_radius) };
+    let radius = if browser && above > 0.0 { 0.0 } else { shape.as_ref().map_or(0.0, |b| b.screen_radius) };
     State { w, h, screen: (x, top + above), page: (sw, sh - above - below), radius, under, over }
 }
 
@@ -157,21 +157,23 @@ pub(super) fn device_shell(
     let landscape = settings.landscape();
     let kind = settings.device_color().and(device_bars::kind(d.name));
     let bars = kind.map(|_| device_bars::bars(d.name, (d.width, d.height), landscape, title, address));
-    let plain = state(d, settings, None, address);
-    let with = state(d, settings, bars.as_ref(), address);
+    let browser = kind == Some(Kind::Browser);
+    let plain = state(d, settings, None, browser, address);
+    let with = state(d, settings, bars.as_ref(), browser, address);
     let label = match kind {
         Some(Kind::SafeArea) => "Safe area",
         Some(Kind::Browser) => "Browser preview",
         None => "",
     };
+    let bg = background.to_css_hex();
     let mut out = format!(
-        "<div class=\"dv{}\" style=\"{}{}\"><svg class=\"b0\" {}<svg class=\"b1\" {}<div class=\"scr\" style=\"background:{}\">{screens}</div><svg class=\"gl b0\" {}<svg class=\"gl b1\" {}</div>",
-        if kind == Some(Kind::Browser) { " br" } else { "" },
+        "<div class=\"dv{}\" style=\"--band:{bg};{}{}\"><svg class=\"b0\" {}<svg class=\"b1\" {}<div class=\"bd\"></div><div class=\"scr\" style=\"background:{}\">{screens}</div><svg class=\"gl b0\" {}<svg class=\"gl b1\" {}</div>",
+        if browser { " br" } else { "" },
         vars(&plain, 0),
         vars(&with, 1),
         plain.under,
         with.under,
-        background.to_css_hex(),
+        bg,
         plain.over,
         with.over,
     );
@@ -188,6 +190,7 @@ pub(super) const SHELL_CSS: &str = ".dv{position:relative;flex:none;aspect-ratio
 .dv>svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;font-family:system-ui,-apple-system,'Segoe UI',sans-serif}.dv>svg.gl{z-index:2}\
 .dv .b1,body.bars .dv .b0{display:none}body.bars .dv .b1{display:block}\
 .scr{position:absolute;overflow:hidden;display:flex;align-items:center;justify-content:center;left:var(--sl0);top:var(--st0);width:var(--sw0);height:var(--sh0);border-radius:var(--sr0)}\
+.bd{display:none;position:absolute;left:var(--sl0);top:var(--st0);width:var(--sw0);height:var(--sh0);border-radius:var(--sr0);background:var(--band)}body.bars .dv:not(.br) .bd{display:block}\
 body.bars .scr{left:var(--sl1);top:var(--st1);width:var(--sw1);height:var(--sh1);border-radius:var(--sr1)}\
 body.bars .dv.br .scr{align-items:safe center;overflow-y:auto;overscroll-behavior:contain}body.bars .dv.br .s:has(>.v){max-height:100%}\
 .bt{position:fixed;right:12px;bottom:12px;z-index:6;padding:6px 12px;border-radius:16px;border:1px solid #fff4;background:#000a;color:#fff;font:13px system-ui,sans-serif;cursor:pointer}\
@@ -200,7 +203,7 @@ pub(super) fn shell_script(on: bool) -> String {
     format!(
         "(()=>{{const t=document.querySelector('.bt'),v=document.querySelector('.dv');if(!t||!v)return;const q=new URLSearchParams(location.search).get('bars');\
 let on=q==null?{on}:q==='1';const set=x=>{{on=x;document.body.classList.toggle('bars',on);t.setAttribute('aria-pressed',on)}};set(on);\
-t.addEventListener('click',()=>set(!on));const ink=()=>{{const s=document.querySelector('.s:target')||document.querySelector('.start');if(s&&s.dataset.ink)v.style.color=s.dataset.ink}};\
+t.addEventListener('click',()=>set(!on));const ink=()=>{{const s=document.querySelector('.s:target')||document.querySelector('.start');if(s&&s.dataset.ink)v.style.color=s.dataset.ink;if(s&&s.dataset.bg)v.style.setProperty('--band',s.dataset.bg)}};\
 addEventListener('hashchange',ink);ink();if(location.protocol.startsWith('http'))for(const a of v.querySelectorAll('.ad'))a.textContent=location.host+location.pathname}})();"
     )
 }
@@ -216,5 +219,5 @@ pub(super) fn ink_attr(doc: &super::Document, frame: super::NodeId, background: 
         })
     });
     let [r, g, b, _] = fill.unwrap_or(background).to_rgba8();
-    format!(" data-ink=\"{}\"", rgb(device_bars::ink([r, g, b])))
+    format!(" data-ink=\"{}\" data-bg=\"{}\"", rgb(device_bars::ink([r, g, b])), rgb([r, g, b]))
 }

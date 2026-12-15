@@ -77,6 +77,13 @@ fn corner_masks(s: Rect, r: f32, color: Color32) -> egui::Shape {
 /// The ink of the bars over top-level `frame`'s screen: what reads on its colour (its first solid
 /// fill, else the page's background `bg`).
 pub(super) fn frame_ink(doc: &figcraft_doc::Document, frame: figcraft_doc::NodeId, bg: Color32) -> Color32 {
+    let c = frame_fill(doc, frame, bg);
+    rgb(figcraft_doc::device_bars::ink([c.r(), c.g(), c.b()]))
+}
+
+/// The colour of top-level `frame`'s screen: its first solid fill, else the page's `bg`. It fills
+/// the bands the system bars keep, so they read as the screen's own.
+pub(super) fn frame_fill(doc: &figcraft_doc::Document, frame: figcraft_doc::NodeId, bg: Color32) -> Color32 {
     use figcraft_color::PaintKind;
     let fill = doc.node(frame).and_then(|n| {
         n.fills.iter().rev().filter(|p| p.visible && p.opacity > 0.5).find_map(|p| match &p.kind {
@@ -84,8 +91,7 @@ pub(super) fn frame_ink(doc: &figcraft_doc::Document, frame: figcraft_doc::NodeI
             _ => None,
         })
     });
-    let [r, g, b] = fill.map_or([bg.r(), bg.g(), bg.b()], |[r, g, b, _]| [r, g, b]);
-    rgb(figcraft_doc::device_bars::ink([r, g, b]))
+    fill.map_or(bg, |[r, g, b, _]| rgb([r, g, b]))
 }
 
 /// Paint the device's system `bars` round the screen `s` shown at `scale` (screen points to

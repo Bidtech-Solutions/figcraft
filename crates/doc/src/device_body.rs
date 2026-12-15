@@ -46,7 +46,7 @@ pub struct Body {
 
 /// How far a phone's camera pill sits in from the screen's top edge past its own half height
 /// (points), so the status bar's time and icons line up with it.
-pub const ISLAND_DROP: f64 = 12.0;
+pub const ISLAND_DROP: f64 = 7.0;
 
 /// The black glass round a device's screen.
 pub const GLASS: [u8; 3] = [0x16, 0x16, 0x18];

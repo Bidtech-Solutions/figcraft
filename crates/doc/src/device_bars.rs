@@ -183,31 +183,40 @@ fn safe_area(device: &str, (w, h): (f64, f64), landscape: bool) -> Bars {
     let ink = Paint::Ink(1.0);
     let mut marks = Vec::new();
     let upright = if landscape { h } else { w };
+    // The page lies between the status bar and the home bar: neither covers the design.
+    let (top, bottom);
     if device.starts_with("iPhone") {
-        // Turned, an iPhone hides its status bar; upright, it sits either side of the camera.
-        if !landscape {
-            // In line with the camera pill.
+        // Turned, an iPhone hides its status bar; upright, it sits either side of the camera,
+        // centred on the camera pill's line.
+        if landscape {
+            top = 0.0;
+        } else {
             let cy = upright * 0.045 + crate::device_body::ISLAND_DROP;
             let pill = upright * 0.15;
             marks.push(text((w / 2.0 - pill) / 2.0, cy, 17.0, true, TIME, ink, Align::Middle));
             let right = w - (w / 2.0 - pill) / 2.0 + 34.0;
             status_icons(&mut marks, right.min(w - 12.0), cy, 1.0, ink);
+            // Below the pill (half its height is upright * 0.0425), with a little room.
+            top = (cy + upright * 0.0425 + 6.0).ceil();
         }
         let bar = (w * if landscape { 0.24 } else { 0.35 }).min(if landscape { 210.0 } else { 140.0 });
         marks.push(rect(w / 2.0 - bar / 2.0, h - 13.0, w / 2.0 + bar / 2.0, h - 8.0, 2.5, ink));
+        bottom = if landscape { 21.0 } else { 34.0 };
     } else if device.starts_with("Android") {
         let cy = 14.0;
         marks.push(text(16.0, cy, 14.0, false, TIME, ink, Align::Start));
         status_icons(&mut marks, w - 16.0, cy, 0.85, ink);
         let bar = (w * 0.28).min(120.0);
         marks.push(rect(w / 2.0 - bar / 2.0, h - 10.0, w / 2.0 + bar / 2.0, h - 6.0, 2.0, ink));
+        (top, bottom) = (28.0, 20.0);
     } else {
         // A tablet: the status bar only.
         let cy = 12.0;
         marks.push(text(20.0, cy, 13.0, true, TIME, ink, Align::Start));
         status_icons(&mut marks, w - 20.0, cy, 0.8, ink);
+        (top, bottom) = (24.0, 0.0);
     }
-    Bars { top: 0.0, bottom: 0.0, marks }
+    Bars { top, bottom, marks }
 }
 
 /// A laptop's browser under its menu bar at the top of its screen of width `w`, showing `title`
@@ -386,11 +395,11 @@ mod tests {
                     let inside = x0 >= -1e-9 && x1 <= size.0 + 1e-9 && y0 >= -1e-9 && y1 <= size.1 + 1e-9;
                     assert!(inside, "{} landscape {landscape}: {m:?} outside", d.name);
                 }
-                // A phone's or tablet's bars lie over the page; a browser's take part of the
-                // screen from it, and no mark lies on the page left between them.
-                assert_eq!(kind(d.name) == Some(Kind::Browser), b.top > 0.0, "{}", d.name);
+                // Every device's bars take part of the screen from the page, and no mark lies on
+                // the page left between them.
+                assert!(b.top + b.bottom > 0.0, "{}: the bars keep room", d.name);
                 assert!(b.top + b.bottom < size.1 / 2.0, "{}: the page keeps most of the screen", d.name);
-                if b.top > 0.0 {
+                {
                     for m in &b.marks {
                         let (_, y0, _, y1) = bounds(m);
                         assert!(y1 <= b.top + 1e-9 || y0 >= size.1 - b.bottom - 1e-9, "{}: {m:?} on the page", d.name);

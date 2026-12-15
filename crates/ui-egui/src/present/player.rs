@@ -1,5 +1,5 @@
 use super::chrome::{BarAction, layer_at, paint_menu_chevron};
-use super::device::{device_bars, device_body, device_glass, frame_ink};
+use super::device::{device_bars, device_body, device_glass, frame_fill, frame_ink};
 use super::draw::draw;
 use super::input::{InputMode, input};
 use super::layout::{Chrome, Layout, layout};
@@ -87,7 +87,9 @@ pub(super) fn player(p: &mut Presenter, ui: &mut Ui, rect: Rect, now: f64, chrom
         if let Some((d, c)) = body {
             device_body(&painter, d.name, l.display, l.landscape, c);
         }
-        painter.rect_filled(l.display, CornerRadius::ZERO, bg);
+        // With bars on, the bands they keep take the screen's own colour.
+        let fill = if l.bars.is_some() { frame_fill(&l.disp, p.current, bg) } else { bg };
+        painter.rect_filled(l.display, CornerRadius::ZERO, fill);
     }
     draw(p, &painter, &ctx, &l, now);
     if crate::a11y::active(&ctx) {
