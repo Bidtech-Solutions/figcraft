@@ -12,9 +12,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use craft_color::{Matrix, Range, Ycbcr8};
+use craft_media::CodecParams;
 use craft_media::isobmff::{self, CodecConfig, Mp4File, Track, TrackKind};
 use craft_media::matroska::{self, MkvFile};
-use craft_media::CodecParams;
 use craft_video::frame::{ColorFamily, Plane, VideoFrame};
 use craft_video::{TrackDecoder, TrackDecoderOptions, VideoError};
 

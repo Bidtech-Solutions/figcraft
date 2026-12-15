@@ -1243,7 +1243,8 @@ fn on_a_phone_with_its_bars_shown_the_design_starts_below_the_status_bar() {
     // A phone's status bar keeps its room: neither the frame's fixed header nor its content runs
     // under it, before or after scrolling.
     let mut session = figcraft_engine::Session::new();
-    let frame = id(&session.execute("node.create", &json!({"type": "frame", "width": 402, "height": 874, "props": {"overflow": "vertical"}})).unwrap());
+    let frame =
+        id(&session.execute("node.create", &json!({"type": "frame", "width": 402, "height": 874, "props": {"overflow": "vertical"}})).unwrap());
     let mut layer = |y: f64, height: f64, position: &str| {
         let r = id(&session
             .execute("node.create", &json!({"type": "rectangle", "parent": frame, "x": 0, "y": y, "width": 402, "height": height}))

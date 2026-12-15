@@ -17,7 +17,7 @@ test-support = ["craft-video/h264-encode", "craft-video/av1-encode", "craft-vide
 mp4-encode = ["craft-video/h264-encode", "craft-audio/aac-encode"]
 # The bidtech build: video fills in the browser too (the portal serves the wasm itself, so the
 # decoders' size is no concern there). Upstream's browser build leaves them out (#2720).
-web-video = ["dep:craft-media", "dep:craft-video", "dep:craft-color"]
+web-video = ["dep:craft-media", "dep:craft-video", "dep:craft-color", "dep:craft-audio"]
 
 [dependencies]
 figcraft-doc = { workspace = true }
@@ -65,6 +65,8 @@ craft-heif = { workspace = true }
 craft-media = { workspace = true, optional = true }
 craft-video = { workspace = true, features = ["hevc-decode", "vp9-decode", "vp8-decode", "vp9-encode"], optional = true }
 craft-color = { workspace = true, optional = true }
+# Upstream's `video.rs` mixes the timeline's sound with `audio.rs`, which comes with it.
+craft-audio = { workspace = true, features = ["decode-native", "opus-encode"], optional = true }
 
 [dev-dependencies]
 # Tests make their own clips (`video::test_clip`).
