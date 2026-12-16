@@ -552,6 +552,10 @@ impl Backend for Guard {
         }
     }
 
+    fn render_png_unclipped(&mut self, ids: &[u64], scale: f64) -> Result<Vec<u8>, String> {
+        self.inner.borrow_mut().render_png_unclipped(ids, scale)
+    }
+
     fn has_ui(&self) -> bool {
         false
     }

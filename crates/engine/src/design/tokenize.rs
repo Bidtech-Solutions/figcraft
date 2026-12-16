@@ -83,7 +83,9 @@ pub(crate) fn colour_name(c: Color) -> String {
     if l < 0.02 {
         return "black".into();
     }
-    if s < 0.12 {
+    // Low chroma reads as grey even when HSL saturation is high (dark or
+    // light slates such as #0F172A); pale tints such as #FEF2F2 keep their hue.
+    if s < 0.12 || (d < 0.16 && s < 0.5) {
         return format!("grey-{step}");
     }
     let h = if d < 1e-6 {
@@ -215,4 +217,25 @@ fn tokenize(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::colour_name;
+    use figcraft_color::Color;
+
+    fn name(hex: &str) -> String {
+        Color::from_hex(hex).map(colour_name).unwrap_or_default()
+    }
+
+    /// Slate greys (blue-tinted, low chroma) are greys, while pale tints of a hue keep it.
+    #[test]
+    fn slates_are_grey_and_pale_tints_keep_their_hue() {
+        for slate in ["#0F172A", "#334155", "#64748B", "#94A3B8", "#E2E8F0", "#F8FAFC"] {
+            assert!(name(slate).starts_with("grey-"), "{slate} named {}", name(slate));
+        }
+        for (tint, hue) in [("#FEF2F2", "red-"), ("#DAFBE1", "green-"), ("#1D4ED8", "blue-")] {
+            assert!(name(tint).starts_with(hue), "{tint} named {}", name(tint));
+        }
+    }
 }
