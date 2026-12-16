@@ -930,6 +930,21 @@ fn nested_overlays(doc: &mut Document, page: NodeId, frames: &[(NodeId, Rect)]) 
     out
 }
 
+/// The screen a prototype page of `page` starts on: the start of its first flow whose start is a
+/// screen, else its first visible top-level frame with a size; and whether a flow chose it. None
+/// when the page has no screens.
+pub fn prototype_start(doc: &Document, page: NodeId) -> Option<(NodeId, bool)> {
+    let frames: Vec<NodeId> = doc
+        .top_frames(page)
+        .into_iter()
+        .filter(|f| std::iter::once(*f).chain(doc.ancestors(*f)).all(|a| doc.node(a).is_some_and(|n| n.visible)))
+        .filter(|f| doc.world_bounds(*f).is_some_and(|b| b.width() > 0.0 && b.height() > 0.0))
+        .collect();
+    let NodeKind::Page { flows, .. } = &doc.node(page)?.kind else { return None };
+    let flow = flows.iter().find_map(|f| doc.top_level_frame(f.start).filter(|t| frames.contains(t)));
+    flow.map(|f| (f, true)).or_else(|| frames.first().map(|f| (*f, false)))
+}
+
 /// The HTML for every visible top-level frame of `page`, starting at its first flow (else its first
 /// frame), and what the export left out. Errors when the page has no visible frames.
 fn prototype_html(

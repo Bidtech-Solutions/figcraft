@@ -244,7 +244,7 @@ pub(super) fn tools() -> Vec<Value> {
         json!({
             "name": "import_dom",
             "title": "Import a web page",
-            "description": "Turn a web page snapshot (from dom_snapshot_script) into layers of the open file, in one undo step: a frame per element with a background (colours and linear or radial gradients), border (each side its own width), shadow or clipping, stacked as the page stacks them (z-index), with the page's structure: a flex element becomes auto layout and a grid element a grid (columns, gaps, padding, each item's cell) wherever that puts every layer where the page has it, the rest keep their positions; text with its font, size, weight, colour or gradient, line height and alignment, and pictures (fetched from their public https address; inline SVG as vectors). Layers are named by what they are (Header, Button “Sign up”). At most 5000 elements and 50 pictures. Import the same page at another width for another frame (mobile, desktop). Returns the new frame's id, and what was left out.",
+            "description": "Turn a web page snapshot (from dom_snapshot_script) into layers of the open file, in one undo step: a frame per element with a background (colours and linear or radial gradients), border (each side its own width), shadow or clipping, stacked as the page stacks them (z-index), with the page's structure: a flex element becomes auto layout and a grid element a grid (columns, gaps, padding, each item's cell) wherever that puts every layer where the page has it, the rest keep their positions; text with its font, size, weight, colour or gradient, line height and alignment, and pictures (fetched from their public https address; inline SVG as vectors). Layers are named by what they are (Header, Button “Sign up”). At most 5000 elements, 50 pictures and a 30 MB snapshot (an upload may be gzip: `gzip -c snapshot.json`, then `curl -T snapshot.json.gz <url>`). Import the same page at another width for another frame (mobile, desktop). Returns the new frame's id, and what was left out.",
             "inputSchema": {"type": "object", "properties": {
                 "snapshot": {"description": "what the script returned (JSON text, or the object)"},
                 "upload": {"type": "string", "description": "instead of `snapshot`: the id an upload through a create_upload {kind: \"snapshot\"} link answered with"},
@@ -1552,7 +1552,7 @@ impl Worker {
         }
     }
 
-    /// The snapshot `import_dom` was given, inline or by upload.
+    /// The snapshot `import_dom` was given, inline or by upload (plain or gzip).
     fn dom_snapshot(&self, args: &Value) -> Result<Value, String> {
         let text = match (args.get("snapshot"), args.get("upload").and_then(Value::as_str)) {
             (Some(Value::Object(_)), None) => return Ok(args["snapshot"].clone()),
@@ -1561,7 +1561,7 @@ impl Worker {
                 let bytes = crate::assets::dom_upload(&self.app.db, self.app.blobs.as_ref(), self.user, id)?.ok_or(
                     "no such snapshot upload of yours (they are kept a day): upload it again through a create_upload {kind: \"snapshot\"} link",
                 )?;
-                String::from_utf8(bytes).map_err(|_| "the uploaded snapshot isn't text")?
+                String::from_utf8(gunzip(bytes)?).map_err(|_| "the uploaded snapshot isn't text")?
             }
             (Some(_), Some(_)) => return Err("give `snapshot` or `upload`, not both".into()),
             _ => return Err("`snapshot` must be what dom_snapshot_script's script returned (or `upload`: an uploaded snapshot's id)".into()),
@@ -1711,6 +1711,20 @@ fn picture_bytes(src: &str) -> Result<Vec<u8>, String> {
     crate::fetch::picture(src)
 }
 
+/// An upload as given, or unpacked when it is gzip (`gzip -c snapshot.json`), up to the snapshot limit.
+fn gunzip(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    if !bytes.starts_with(&[0x1f, 0x8b]) {
+        return Ok(bytes);
+    }
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(bytes.as_slice())
+        .take(MAX_SNAPSHOT as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| format!("the uploaded snapshot isn't valid gzip: {e}"))?;
+    Ok(out)
+}
+
 /// A picture checked and scaled down as an upload is, as base64 for `image.place`.
 fn picture_data(bytes: &[u8]) -> Result<String, String> {
     let pic = crate::assets::ingest(bytes).map_err(str::to_string)?;
@@ -1730,6 +1744,16 @@ mod tests {
 
     fn plan(fonts: &Fonts) -> Plan<'_> {
         Plan::new(fonts, 1.0, (0.0, 0.0, 1000.0, 1000.0))
+    }
+
+    #[test]
+    fn gzip_uploads_unpack_and_plain_ones_pass_through() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(b"{\"a\":1}").unwrap();
+        assert_eq!(gunzip(gz.finish().unwrap()).unwrap(), b"{\"a\":1}");
+        assert_eq!(gunzip(b"{}".to_vec()).unwrap(), b"{}");
+        assert!(gunzip(vec![0x1f, 0x8b, 0, 0]).is_err());
     }
 
     fn read(c: &str) -> Option<String> {

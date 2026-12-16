@@ -17,6 +17,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+flate2 = { workspace = true }
 # The collaboration server's file store and hub, wrapped with the portal's own authorization.
 # Departs from AGENTS.md rule 9 (an app depending on another app): moving the store into a crate
 # would make every upstream merge expensive (docs/bidtech/rencana-hosting.md).

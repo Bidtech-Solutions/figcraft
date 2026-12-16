@@ -10,7 +10,7 @@ use figcraft_geom::{Affine, Point};
 use serde_json::{Map, Value, json};
 
 use crate::params::{bool_of, color_of, f64_of, fraction_of, get, paints_of};
-use crate::{Result, bad};
+use crate::{EngineError, Result, bad};
 
 /// The per-side stroke weight keys, in `StrokeProps::sides` order (top, right, bottom, left).
 pub const STROKE_SIDES: [&str; 4] = ["strokeTopWeight", "strokeRightWeight", "strokeBottomWeight", "strokeLeftWeight"];
@@ -1047,8 +1047,42 @@ fn exports_of(cmd: &str, v: &Value) -> Result<Vec<figcraft_doc::ExportSetting>> 
     Ok(exports)
 }
 
-/// The `text` properties of `apply`; `false` when `k` is not one of them.
+/// The `text` properties of `apply`; `false` when `k` is not one of them. On a layer that isn't
+/// text, the error names the text layers inside it, so a caller can set the right one.
 fn apply_text(cmd: &str, doc: &mut Document, id: NodeId, props: &Map<String, Value>, k: &str, v: &Value) -> Result<bool> {
+    let r = apply_text_on(cmd, doc, id, props, k, v);
+    match doc.node(id) {
+        Some(n) if r.is_err() && !matches!(n.kind, NodeKind::Text(_)) => Err(not_text(cmd, doc, id, k)),
+        _ => r,
+    }
+}
+
+/// The error for text property `k` set on layer `id`, which isn't text: its kind, and the text
+/// layers inside it (their ids, names and first characters) to set instead.
+fn not_text(cmd: &str, doc: &Document, id: NodeId, k: &str) -> EngineError {
+    let kind = doc.node(id).map_or("layer", |n| n.kind.type_name());
+    let texts: Vec<String> = doc
+        .subtree(id)
+        .into_iter()
+        .filter_map(|t| doc.node(t))
+        .filter_map(|n| match &n.kind {
+            NodeKind::Text(t) => Some(format!("{} \"{}\" ({:?})", n.id, n.name, t.characters.chars().take(30).collect::<String>())),
+            _ => None,
+        })
+        .collect();
+    let hint = match texts.as_slice() {
+        [] => "it holds no text layer".to_string(),
+        [one] => format!("set it on its text layer {one}"),
+        many => format!(
+            "set it on one of its text layers: {}{}",
+            many.iter().take(8).cloned().collect::<Vec<_>>().join(", "),
+            if many.len() > 8 { format!(" and {} more", many.len() - 8) } else { String::new() }
+        ),
+    };
+    bad(cmd, format!("node {id} is not text (it is a {}): `{k}` is a text property; {hint}", kind.to_lowercase()))
+}
+
+fn apply_text_on(cmd: &str, doc: &mut Document, id: NodeId, props: &Map<String, Value>, k: &str, v: &Value) -> Result<bool> {
     match k {
         "characters" | "text" => {
             let s = string_val(v).ok_or_else(|| bad(cmd, "`characters` must be a string"))?;

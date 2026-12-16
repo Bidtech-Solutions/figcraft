@@ -18,5 +18,6 @@ mod selection_colors;
 mod shape_builder_response;
 #[allow(clippy::unwrap_used)]
 mod split_vector;
+mod text_prop_on_frame;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod variable_binding_ids;

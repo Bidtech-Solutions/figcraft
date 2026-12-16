@@ -91,7 +91,7 @@ impl Worker {
     pub(super) fn prototype_link(&mut self, args: &Value) -> Result<Value, String> {
         let file = self.file.clone().ok_or("Open a file first")?;
         self.editing_role(&file)?;
-        let (page, page_name) = {
+        let (page, page_name, start) = {
             let h = self.headless.borrow();
             let doc = h.session.doc().map_err(|e| e.to_string())?;
             let page = match args.get("page") {
@@ -104,7 +104,16 @@ impl Worker {
                 let pages: Vec<Value> = doc.pages.iter().filter_map(|p| doc.node(*p).map(|n| json!({"id": p.0, "name": n.name}))).collect();
                 return Err(format!("`page` {} isn't a page of this file; its pages: {}", page.0, Value::Array(pages)));
             };
-            (page, name)
+            // Where the link starts, so a wrong start shows before anyone opens it.
+            let start = match figcraft_engine::prototype_start(doc, page) {
+                Some((f, flow)) => json!({
+                    "id": f.0,
+                    "name": doc.node(f).map(|n| n.name.clone()).unwrap_or_default(),
+                    "why": if flow { "the start of the page's first flow" } else { "the page's first frame (no flow starts on a frame here: proto.flow.add {start} sets one)" },
+                }),
+                None => Value::Null,
+            };
+            (page, name, start)
         };
         let view = match args.get("view").and_then(Value::as_str) {
             None | Some("fill" | "fit" | "device") => {
@@ -126,6 +135,7 @@ impl Worker {
             "link": crate::web::prototype::address(&self.app.cfg.public_url, &link, &file_name, &view),
             "page": {"id": page.0, "name": page_name},
             "view": view.id(),
+            "start": start,
             "public": "anyone with the link may open it, without an account",
         }))
     }

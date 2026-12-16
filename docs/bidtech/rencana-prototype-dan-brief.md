@@ -160,6 +160,19 @@ Keduanya digabung: kematangan upstream dipakai, kekurangannya ditambah sesuai ke
 
 Belum bisa diuji agen: form `ui://` di claude.ai sungguhan (perlu operator).
 
+## Jalur E: evaluasi pengguna MCP (claude.ai, prototipe QMS Sat Nusa, 2026-12-16)
+
+- [x] E1 — paket cepat:
+  - [x] #3: error properti teks di frame menyebut id layer teks anaknya;
+  - [x] #8: `prototype_link` menyebut frame awal (`start`) dan alasannya;
+  - [x] #10: batas tertulis di deskripsi tool (place_icon/place_svg 200, place_image_url 50, import_dom 5000 elemen, 50 gambar, snapshot 30 MB);
+  - [x] #5: upload snapshot `import_dom` boleh gzip.
+  - [x] #2: referensi langkah batch ternyata sudah ada (`{"$ref"}`/`{"$step": n}`, tertulis di deskripsi `batch`); tidak ada perubahan.
+- [ ] E2 — `find_nodes` dengan filter (tipe, kedalaman, frame teratas/layar pemilik) dan `proto.wire` per nama atau aturan (#1, #4).
+- [ ] E3 — `proto.check` / `proto.graph`, lalu `proto.test {steps}` headless lewat engine (#7; memajukan B6).
+- [ ] E4 — screenshot mode grid dan konten yang digulir (#6).
+- [ ] E5 — alur design system: variabel warna dan komponen (#9, B1).
+
 ## Urutan gabungan
 Setiap langkah melalui fmt, clippy dan tes, lalu commit, push ke main, satu `gh run watch`, dan cek di production.
 

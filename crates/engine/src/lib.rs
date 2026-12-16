@@ -110,7 +110,7 @@ pub use sharing::team;
 pub use batch::{BatchScope, BatchStep};
 /// A page as a prototype in HTML, its pictures where the caller keeps them (the Bidtech portal's
 /// prototype links), drawn again only where a screen changed.
-pub use cmd::file::export_html::{Assets, Inline, Layout as ProtoLayout, ProtoPage, ScreenCache, prototype_page, prototype_page_as};
+pub use cmd::file::export_html::{Assets, Inline, Layout as ProtoLayout, ProtoPage, ScreenCache, prototype_page, prototype_page_as, prototype_start};
 pub use cmd::{CommandSpec, all_commands, find_command};
 pub use figcraft_collab;
 pub use figcraft_doc as doc;
