@@ -47,13 +47,15 @@ pub(super) fn tools() -> Vec<Value> {
         json!({
             "name": "find_nodes",
             "title": "Find layers",
-            "description": "Find layers of the open file by name, type, text or main component (case-insensitive parts of them; type exact), on the current page or inside `root`. Returns each layer's id, name, type and bounds (the first 200), and how many matched.",
+            "description": "Find layers of the open file by name, type, text or main component (case-insensitive parts of them; type exact), on the current page, inside `root`, or inside one screen (`screen`: a top-level frame by id or name), at most `depth` levels down. Returns each layer's id, name, type, bounds, parent and screen (the top-level frame it is on; the first 200), and how many matched.",
             "inputSchema": {"type": "object", "properties": {
                 "name": {"type": "string"},
                 "type": {"type": "string", "description": "a layer type, e.g. FRAME, TEXT, INSTANCE"},
                 "text": {"type": "string", "description": "text the layer shows"},
                 "component": {"type": "string", "description": "the main component's name (instances)"},
                 "root": {"type": "integer", "description": "look inside this layer only"},
+                "screen": {"description": "instead of root: a top-level frame of the page shown, by id or name (exact, else the only one containing it)"},
+                "depth": {"type": "integer", "description": "how many levels below the root or screen (1 = its direct children; default any)"},
                 "limit": {"type": "integer", "description": "the most to return (default 100, at most 10000)"},
             }, "additionalProperties": false},
             "annotations": annotations("Find layers", true, true),
@@ -167,7 +169,7 @@ impl Worker {
 
     fn find_nodes(&mut self, args: &Value) -> Result<Value, String> {
         let mut p = json!({});
-        for key in ["name", "type", "text", "component", "root", "limit"] {
+        for key in ["name", "type", "text", "component", "root", "screen", "depth", "limit"] {
             if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
                 p[key] = v.clone();
             }
@@ -185,6 +187,14 @@ impl Worker {
                 if let Some(node) = doc.node(n) {
                     v["name"] = json!(node.name);
                     v["type"] = json!(node.kind.type_name());
+                    if let Some(parent) = node.parent.and_then(|p| doc.node(p)) {
+                        v["parent"] = json!({"id": parent.id.0, "name": parent.name});
+                    }
+                    // The screen: the ancestor just below the page (or the layer itself).
+                    let chain: Vec<_> = std::iter::once(n).chain(doc.ancestors(n)).collect();
+                    if let Some(screen) = chain.iter().rev().nth(1).and_then(|s| doc.node(*s)) {
+                        v["screen"] = json!({"id": screen.id.0, "name": screen.name});
+                    }
                 }
                 if let Some(b) = doc.world_bounds(n) {
                     v["bounds"] = json!({"x": b.x0, "y": b.y0, "width": b.width(), "height": b.height()});

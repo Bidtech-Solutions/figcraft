@@ -100,6 +100,10 @@ impl Backend for AsAgent<'_> {
         self.inner.render_png(ids, scale)
     }
 
+    fn render_png_unclipped(&mut self, ids: &[u64], scale: f64) -> Result<Vec<u8>, String> {
+        self.inner.render_png_unclipped(ids, scale)
+    }
+
     fn screenshot_png(&mut self) -> Result<Vec<u8>, String> {
         self.inner.screenshot_png()
     }

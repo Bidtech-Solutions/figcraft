@@ -331,6 +331,17 @@ impl Backend for Headless {
         Ok(figcraft_engine::file_access::folders_answer(figcraft_engine::file_access::current().as_deref()))
     }
 
+    fn render_png_unclipped(&mut self, ids: &[u64], scale: f64) -> Result<Vec<u8>, String> {
+        let scale = if scale.is_finite() && scale > 0.0 { scale.min(64.0) } else { 1.0 };
+        let doc = self.session.doc().map_err(|e| e.to_string())?;
+        let ids: Vec<NodeId> = ids.iter().map(|i| NodeId(*i)).collect();
+        if let Some(i) = ids.iter().find(|i| !doc.contains(**i)) {
+            return Err(format!("no such node {i}"));
+        }
+        let open = figcraft_engine::cmd::file::unclipped(doc, &ids);
+        figcraft_engine::cmd::file::design_bytes(&open, &ids, ExportFormat::Png, scale).map_err(|e| e.to_string())
+    }
+
     fn render_png(&mut self, ids: &[u64], scale: f64) -> Result<Vec<u8>, String> {
         let scale = if scale.is_finite() && scale > 0.0 { scale.min(64.0) } else { 1.0 };
         let page = self.session.page().map_err(|e| e.to_string())?;

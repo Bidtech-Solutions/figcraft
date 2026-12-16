@@ -107,6 +107,31 @@ Screens are top-level frames on a page. Interactions live on the layer people cl
 ```
 Short form: `{"id": <button>, "dest": <frame>}` is a click that navigates.
 
+## Many links at once: proto.wire
+Find layers by name, text or type and link them by screen name, all in one call and one undo step (wiring
+again replaces the layers' click, so it doesn't stack). A sidebar repeated on every screen is one rule per item:
+```json
+{"command": "proto.wire", "params": {"rules": [
+  {"from": {"name": "Nav Dokumen"}, "to": "Dokumen"},
+  {"from": {"text": "Lihat semua tugas", "screen": "Beranda"}, "to": "Tugas"},
+  {"from": {"name": "Close", "type": "FRAME"}, "action": {"type": "closeOverlay"}}
+], "dryRun": true}}
+```
+`dryRun` lists what would be linked; drop it to wire. `find_nodes {screen, depth}` looks inside one screen.
+
+## Check it without a browser
+- `proto.graph {}`: every link of the page (from screen, via layer, trigger, action, to).
+- `proto.check {}`: dead links, unreachable screens, dead ends, overlays nothing closes.
+- `proto.test`: walk the prototype as a person would and check where it lands; failed steps are listed and the walk goes on:
+```json
+{"command": "proto.test", "params": {"start": "Beranda", "steps": [
+  {"click": "Dokumen"}, {"expect": {"screen": "Dokumen"}},
+  {"click": "Buat dokumen"}, {"expect": {"overlay": "Form dokumen", "text": "Simpan"}},
+  {"click": "Batal"}, {"expect": {"overlay": null}},
+  {"wait": 2000}, {"back": true}, {"key": "Escape"}
+]}}
+```
+
 ## Other actions
 - Back: `"action": {"type": "back"}`.
 - Overlay (a dialog, a menu): `"action": {"type": "openOverlay", "dest": <overlay frame>, "position": "center", "background": "#00000066"}`; close it with `{"type": "closeOverlay"}`.
@@ -135,8 +160,9 @@ Screens: Login, Login — error, Forgot password, Home. On Login: the "Sign in" 
 2. Run `dom_snapshot_script`'s script (`page.evaluate(script)`). Small: pass it as `snapshot`. Large (more than a few MB): `create_upload {"kind": "snapshot"}`, `curl -T snapshot.json <url>`, then `import_dom {"upload": "<id>"}`.
 3. `import_dom` makes one frame named with the width; flex and grid become auto layout and grids, fonts the server has are used by their real names, icons come in at their size and colour.
 4. Read the answer: `pictures.failed`, `fixedLeftOut` (floating buttons left out; `fixed: "keep"` keeps them), `leftOut` (colours or backgrounds it couldn't read), `truncated`.
-5. Check it: `screenshot` part by part, or `compare_reference` with a screenshot of the page at the same width. Fix what differs; `tidy_structure` makes repeated cards components.
+5. Check it: `screenshot` part by part, or `compare_reference` with a screenshot of the page at the same width. Fix what differs.
 6. Another width: a second snapshot and import (`x` beside the first).
+7. Make it a system, so a change is made once: `run_command design.tokenize {"ids": [<frames>], "dryRun": true}` lists the colours used again and again; without dryRun they become colour variables (red-600, grey-200…) every layer is bound to, so `variable.set {"variable": "red-600", "value": "#1D4ED8"}` recolours them all. Then `tidy_structure {"id": <frame>, "components": true}` turns repeated parts (top bar, bottom nav, cards) into one component with instances: edit the component and every instance follows. Several screens: tokenize them in one call (all their ids) so they share the variables.
 "##,
     },
     Guide {

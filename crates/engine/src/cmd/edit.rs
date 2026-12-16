@@ -75,7 +75,7 @@ fn fold(s: &str) -> String {
     s.to_lowercase().replace('ς', "σ")
 }
 
-fn node_find(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn node_find(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "node.find";
     let filter = |key| -> Result<Option<String>> {
         get(p, key).map(|v| v.as_str().map(fold).ok_or_else(|| bad(cmd, format!("`{key}` must be a string")))).transpose()
@@ -94,7 +94,15 @@ fn node_find(s: &mut Session, p: &Value) -> Result<Value> {
         None => 100,
         Some(v) => v.as_u64().filter(|n| *n <= 10000).ok_or_else(|| bad(cmd, "`limit` must be an integer from 0 to 10000"))? as usize,
     };
-    let root = opt_id(cmd, p, "root")?.map_or_else(|| s.page(), Ok)?;
+    let depth = match get(p, "depth") {
+        None => usize::MAX,
+        Some(v) => v.as_u64().filter(|n| *n >= 1).ok_or_else(|| bad(cmd, "`depth` must be an integer from 1 (direct children only)"))? as usize,
+    };
+    let root = match (get(p, "screen"), opt_id(cmd, p, "root")?) {
+        (Some(_), Some(_)) => return Err(bad(cmd, "give `screen` or `root`, not both")),
+        (Some(screen), None) => screen_on_page(cmd, s, screen)?,
+        (None, root) => root.map_or_else(|| s.page(), Ok)?,
+    };
     let doc = s.doc()?;
     // Keep one child iterator per ancestor, not a materialised subtree or all pending siblings.
     let mut stack = vec![doc.get(root)?.children.iter()];
@@ -106,7 +114,9 @@ fn node_find(s: &mut Session, p: &Value) -> Result<Value> {
             continue;
         };
         let n = doc.get(id)?;
-        stack.push(n.children.iter());
+        if stack.len() < depth {
+            stack.push(n.children.iter());
+        }
         if name.as_ref().is_some_and(|q| !fold(&n.name).contains(q))
             || kind.as_ref().is_some_and(|q| !n.kind.type_name().eq_ignore_ascii_case(q))
             || text.as_ref().is_some_and(|q| !matches!(&n.kind, NodeKind::Text(t) if fold(&t.characters).contains(q)))
@@ -123,6 +133,32 @@ fn node_find(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"ids": ids, "total": total}))
+}
+
+/// A top-level frame of the page shown, by id or by name (exact, any case; else the one whose name
+/// contains it), for `screen`.
+pub(crate) fn screen_on_page(cmd: &str, s: &Session, screen: &Value) -> Result<NodeId> {
+    let page = s.page()?;
+    let doc = s.doc()?;
+    let frames = doc.top_frames(page);
+    if let Some(n) = screen.as_u64() {
+        return frames.iter().copied().find(|f| f.0 == n).ok_or_else(|| bad(cmd, format!("{n} isn't a top-level frame of the page shown")));
+    }
+    let q = screen.as_str().map(fold).ok_or_else(|| bad(cmd, "`screen` must be a frame id or name"))?;
+    let named = |exact: bool| -> Vec<NodeId> {
+        frames.iter().copied().filter(|f| doc.node(*f).is_some_and(|n| if exact { fold(&n.name) == q } else { fold(&n.name).contains(&q) })).collect()
+    };
+    match (named(true).as_slice(), named(false).as_slice()) {
+        ([one, ..], _) | ([], [one]) => Ok(*one),
+        ([], []) => Err(bad(cmd, format!("no top-level frame on the page shown is named like \"{q}\""))),
+        ([], many) => Err(bad(
+            cmd,
+            format!(
+                "several screens match \"{q}\": {}; give its id or full name",
+                many.iter().filter_map(|f| doc.node(*f)).map(|n| format!("{} \"{}\"", n.id, n.name)).collect::<Vec<_>>().join(", ")
+            ),
+        )),
+    }
 }
 
 const HISTORY_PARAMS: &str = "{scope? (\"page\" default: the newest step that changed layers on the page shown (a page deleted while it showed counts there), or only the file (a style, a variable, a setting), taken back on its own when steps on other pages came after it; the page stays shown | \"file\": the file's next step, on whichever page, going there)} → {undone | redone, elsewhere? {id, name, after} (when the page shown has nothing to take back: the page the file's next step is on; after: true when the page's own step waits for a later step on that page: one that changed the same layers, or any later step when it changed styles, variables or settings)}";
@@ -438,7 +474,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "node.find",
             "Find layers",
-            "{root? (strict descendants; default current page), name?, type? (canonical layer type), text?, component? (main component name), orphaned?: bool (instances without a main if true, with a main if false), limit? (0-10000; default 100)}: every filter must match; name, text and component are case-insensitive substrings, type is exact (any case); returns {ids, total} and does not select",
+            "{root? (strict descendants; default current page) | screen? (a top-level frame of the page shown, by id or name: look inside it), depth? (how many levels below the root: 1 = direct children), name?, type? (canonical layer type), text?, component? (main component name), orphaned?: bool (instances without a main if true, with a main if false), limit? (0-10000; default 100)}: every filter must match; name, text and component are case-insensitive substrings, type is exact (any case); returns {ids, total} and does not select",
             false,
             node_find
         ),

@@ -168,10 +168,10 @@ Belum bisa diuji agen: form `ui://` di claude.ai sungguhan (perlu operator).
   - [x] #10: batas tertulis di deskripsi tool (place_icon/place_svg 200, place_image_url 50, import_dom 5000 elemen, 50 gambar, snapshot 30 MB);
   - [x] #5: upload snapshot `import_dom` boleh gzip.
   - [x] #2: referensi langkah batch ternyata sudah ada (`{"$ref"}`/`{"$step": n}`, tertulis di deskripsi `batch`); tidak ada perubahan.
-- [ ] E2 — `find_nodes` dengan filter (tipe, kedalaman, frame teratas/layar pemilik) dan `proto.wire` per nama atau aturan (#1, #4).
-- [ ] E3 — `proto.check` / `proto.graph`, lalu `proto.test {steps}` headless lewat engine (#7; memajukan B6).
-- [ ] E4 — screenshot mode grid dan konten yang digulir (#6).
-- [ ] E5 — alur design system: variabel warna dan komponen (#9, B1).
+- [x] E2 — `node.find`/`find_nodes` mendapat `screen` (frame teratas per id atau nama) dan `depth`; `find_nodes` mengembalikan `parent` dan `screen` tiap layer. `proto.wire {rules: [{from: {name|text|type|screen|ids}, to: <nama layar> | action, overlay?}], dryRun?}`: banyak link dalam satu langkah undo; menyambung lagi mengganti klik lama, tidak menumpuk (#1, #4).
+- [x] E3 — `proto.graph` (semua link: dari layar, lewat layer, trigger, aksi, tujuan) dan `proto.test {start?, steps: [click|key|wait|back|outside|expect]}`: prototipe dimainkan headless pada salinan dokumen (navigate, back, overlay, change to, variabel, conditional); langkah yang gagal dilaporkan dan jalan terus. `proto.check` sudah ada sejak B6 (#7).
+- [x] E4 — `screenshot {grid: true}` menyusun tiap layer di selnya sendiri dalam satu gambar (`cells` menyebut letaknya); `screenshot {unclipped: true}` memperlihatkan isi yang digulir di dalam frame utuh (khusus headless: portal dan `figcraft-cli mcp --headless`) (#6).
+- [x] E5 — `design.tokenize {ids?, minUses?, collection?, dryRun?}`: warna yang diulang menjadi variabel warna (dinamai menurut hue dan terang: red-600, grey-200) dan semua layer di-bind; warna yang sudah dipegang variabel di-bind ke variabel itu. Panduan impor halaman web kini menutup dengan `design.tokenize` lalu `tidy_structure {components: true}` untuk komponen top bar, bottom nav dan card (#9).
 
 ## Urutan gabungan
 Setiap langkah melalui fmt, clippy dan tes, lalu commit, push ke main, satu `gh run watch`, dan cek di production.

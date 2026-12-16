@@ -510,7 +510,7 @@ fn settle(it: &mut Interaction) {
     });
 }
 
-fn add(s: &mut Session, p: &Value) -> Result<Value> {
+pub(crate) fn add(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "proto.interaction.add";
     let p = &super::proto_actions::with_expressions(cmd, &s.doc()?.variables, p)?;
     let it = if let Some(d) = id(p, "dest")

@@ -415,12 +415,14 @@ fn tools() -> Vec<Value> {
         tool(
             "screenshot",
             "Screenshot",
-            "Look at the design: renders the given layers (or the whole current page, with its background) to PNG and returns it as image content, plus its size and the scale used. The image is scaled down to fit `maxSize` pixels. With `window: true` (or a window id from `inspect_ui`'s `windows`) and an attached app, captures that app window including the UI instead.",
+            "Look at the design: renders the given layers (or the whole current page, with its background) to PNG and returns it as image content, plus its size and the scale used. The image is scaled down to fit `maxSize` pixels. With `window: true` (or a window id from `inspect_ui`'s `windows`) and an attached app, captures that app window including the UI instead. `grid: true` with several ids puts each layer in its own cell of one picture (in reading order, `cells` says where each is) to compare screens side by side; `unclipped: true` shows what scrolls inside each frame whole, as if the frame grew to hold it (headless only).",
             obj(
                 json!({
                     "ids": ids_schema("Layers to render (default: the whole current page)"),
                     "scale": num("Requested scale (default 1; reduced to fit maxSize)"),
                     "maxSize": int("Largest side in pixels (default 1600)"),
+                    "grid": boolean("Several ids: one cell per layer, side by side in one picture (default false)"),
+                    "unclipped": boolean("Show the content that scrolls inside the frames whole (default false; headless only)"),
                     "window": {"description": "Capture the app window: true for the one in front, or a window id (attached app only; headless renders the page)", "anyOf": [{"type": "boolean"}, {"type": "integer"}]},
                 }),
                 &[],
@@ -1409,13 +1411,21 @@ fn screenshot(b: &mut dyn Backend, a: &Map<String, Value>) -> Result<ToolResult,
         return Err("`scale` must be positive".into());
     }
     let ids = ids_arg(a, "ids")?.unwrap_or_default();
+    let unclipped = matches!(a.get("unclipped"), Some(Value::Bool(true)));
+    if unclipped && ids.is_empty() {
+        return Err("`unclipped` needs `ids`: the frames to open up".into());
+    }
+    if matches!(a.get("grid"), Some(Value::Bool(true))) && ids.len() > 1 {
+        return grid(b, &ids, max, unclipped);
+    }
+    let render = |b: &mut dyn Backend, scale: f64| if unclipped { b.render_png_unclipped(&ids, scale) } else { b.render_png(&ids, scale) };
     let measured = if ids.is_empty() { page_children(b)? } else { ids.clone() };
     let mut scale = req;
     if let Some((x0, y0, x1, y1)) = bounds_of(b, &measured) {
         let side = (x1 - x0).max(y1 - y0).max(1e-6);
         scale = scale.min(max / side);
     }
-    let mut bytes = b.render_png(&ids, scale)?;
+    let mut bytes = render(b, scale)?;
     let (mut w, mut h) = png_info(&bytes);
     // Layer bounds leave out effects (shadows) and overflow of unclipped frames, but the render
     // includes them: shrink to the measured image until it fits `maxSize` (rounding can add a pixel).
@@ -1425,7 +1435,7 @@ fn screenshot(b: &mut dyn Backend, a: &Map<String, Value>) -> Result<ToolResult,
             break;
         }
         scale *= max / side;
-        bytes = b.render_png(&ids, scale)?;
+        bytes = render(b, scale)?;
         (w, h) = png_info(&bytes);
     }
     Ok(ToolResult::image(
@@ -1433,6 +1443,50 @@ fn screenshot(b: &mut dyn Backend, a: &Map<String, Value>) -> Result<ToolResult,
         "image/png",
         &json!({"source": if ids.is_empty() { "page" } else { "layers" }, "ids": ids, "scale": scale, "width": w, "height": h}),
     ))
+}
+
+/// The most layers one grid shows.
+const MAX_GRID: usize = 36;
+
+/// `ids` side by side in one picture at most `max` wide: a near-square grid of equal cells, each
+/// layer scaled to fit its cell, in order left to right then down.
+fn grid(b: &mut dyn Backend, ids: &[u64], max: f64, unclipped: bool) -> Result<ToolResult, String> {
+    if ids.len() > MAX_GRID {
+        return Err(format!("a grid shows at most {MAX_GRID} layers"));
+    }
+    let cols = (ids.len() as f64).sqrt().ceil() as u32;
+    let rows = (ids.len() as u32).div_ceil(cols);
+    const GAP: u32 = 16;
+    let cell = ((max as u32).saturating_sub(GAP * (cols + 1)) / cols).max(16);
+    let mut sheet = image::RgbaImage::from_pixel(cols * (cell + GAP) + GAP, rows * (cell + GAP) + GAP, image::Rgba([0, 0, 0, 0]));
+    let mut cells = Vec::new();
+    for (k, id) in ids.iter().enumerate() {
+        let one = [*id];
+        let side = bounds_of(b, &one).map_or(1.0, |(x0, y0, x1, y1)| (x1 - x0).max(y1 - y0).max(1e-6));
+        let mut scale = f64::from(cell) / side;
+        let mut pic = None;
+        for _ in 0..4 {
+            let bytes = if unclipped { b.render_png_unclipped(&one, scale)? } else { b.render_png(&one, scale)? };
+            let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?.to_rgba8();
+            let big = img.width().max(img.height());
+            if big <= cell {
+                pic = Some(img);
+                break;
+            }
+            scale *= f64::from(cell) / f64::from(big);
+        }
+        let Some(pic) = pic else { return Err(format!("layer {id} didn't fit its cell")) };
+        let (col, row) = (k as u32 % cols, k as u32 / cols);
+        let (x, y) = (GAP + col * (cell + GAP), GAP + row * (cell + GAP));
+        image::imageops::overlay(&mut sheet, &pic, i64::from(x), i64::from(y));
+        let name =
+            b.call("node.get", json!({"id": id})).ok().and_then(|n| n.get("name").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
+        cells.push(json!({"id": id, "name": name, "x": x, "y": y, "width": pic.width(), "height": pic.height(), "scale": scale}));
+    }
+    let mut bytes = Vec::new();
+    sheet.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let (w, h) = (sheet.width(), sheet.height());
+    Ok(ToolResult::image(&bytes, "image/png", &json!({"source": "grid", "ids": ids, "cells": cells, "width": w, "height": h})))
 }
 
 fn open_file(b: &mut dyn Backend, a: &Map<String, Value>) -> Result<ToolResult, String> {

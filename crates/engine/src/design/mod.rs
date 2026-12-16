@@ -13,6 +13,7 @@ pub mod contrast;
 mod fix;
 mod rules;
 pub mod system;
+mod tokenize;
 
 #[cfg(test)]
 mod contrast_tests;
@@ -30,7 +31,8 @@ use crate::{EngineError, Result, Session, bad, spec};
 use rules::{RULES, Severity, presets_of, rule};
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![
+    let mut list = tokenize::specs();
+    list.extend(vec![
         spec!(
             "design.audit",
             "Check design",
@@ -99,7 +101,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 })).collect::<Vec<_>>(),
             }))
         ),
-    ]
+    ]);
+    list
 }
 
 fn audit_cmd(s: &mut Session, p: &Value) -> Result<Value> {

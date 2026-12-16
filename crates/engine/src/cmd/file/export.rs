@@ -3,6 +3,28 @@ use super::save::thumbnail;
 use super::*;
 use crate::params::{f64_of, req_targets};
 
+/// A copy of `doc` where each of `ids`, and the clipping frames inside them, grows right and down
+/// to show all its content (what scrolls inside it), innermost first so an outer frame makes room
+/// for an inner one, for a picture of the whole scrolled content (Bidtech). Auto layout isn't run
+/// again, so siblings below a grown frame keep their places.
+pub fn unclipped(doc: &Document, ids: &[NodeId]) -> Document {
+    let mut out = doc.clone();
+    let mut frames: Vec<NodeId> =
+        ids.iter().flat_map(|i| doc.subtree(*i)).filter(|f| doc.node(*f).is_some_and(|n| n.clip && n.visible && !n.children.is_empty())).collect();
+    frames.reverse();
+    for f in frames {
+        let (Some(n), Some(fb)) = (out.node(f), out.world_bounds(f)) else { continue };
+        let content =
+            n.children.iter().filter(|c| out.node(**c).is_some_and(|c| c.visible)).filter_map(|c| out.world_bounds(*c)).reduce(|a, b| a.union(b));
+        let Some(c) = content else { continue };
+        if let Some(n) = out.node_mut(f) {
+            n.width += (c.x1 - fb.x1).max(0.0);
+            n.height += (c.y1 - fb.y1).max(0.0);
+        }
+    }
+    out
+}
+
 /// Encode `ids` (or the page) in `format` at `scale`.
 pub fn export_bytes(doc: &Document, ids: &[NodeId], format: ExportFormat, scale: f64) -> Result<Vec<u8>> {
     export_bytes_with(doc, ids, &ExportSetting { format, ..Default::default() }, scale)

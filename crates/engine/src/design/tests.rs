@@ -1251,3 +1251,30 @@ fn a_new_design_system_passes_its_own_scale_checks() {
         assert!(r["findings"].as_array().unwrap().is_empty(), "spacing {spacing}, {scale}: {r}");
     }
 }
+
+#[test]
+fn repeated_colours_become_variables_and_one_change_recolours_every_layer() {
+    use crate::Session;
+    use serde_json::json;
+    let mut s = Session::new();
+    let mut reds = Vec::new();
+    for x in 0..3 {
+        let id = s.execute("node.create", &json!({"type": "rectangle", "x": x * 50, "props": {"fill": "#B91C1C"}})).unwrap()["id"].as_u64().unwrap();
+        reds.push(id);
+    }
+    let lone = s.execute("node.create", &json!({"type": "rectangle", "x": 400, "props": {"fill": "#123456"}})).unwrap()["id"].as_u64().unwrap();
+    let r = s.execute("design.tokenize", &json!({})).unwrap();
+    assert_eq!(r["bound"], 3, "{r}");
+    let name = r["created"][0]["name"].as_str().unwrap().to_string();
+    assert!(name.starts_with("red-"), "named by its hue: {r}");
+    assert_eq!(r["left"][0]["hex"], "#123456");
+    s.execute("variable.set", &json!({"variable": name, "value": "#1D4ED8"})).unwrap();
+    let fill = |s: &Session, id: u64| match &s.doc().unwrap().node(figcraft_doc::NodeId(id)).unwrap().fills[0].kind {
+        figcraft_color::PaintKind::Solid { color } => color.to_hex(),
+        _ => String::new(),
+    };
+    assert!(reds.iter().all(|r| fill(&s, *r) == "1D4ED8"), "every bound layer follows the variable");
+    assert_eq!(fill(&s, lone), "123456");
+    let again = s.execute("design.tokenize", &json!({"minUses": 1})).unwrap();
+    assert_eq!(again["bound"], 1, "only the lone colour is left to bind: {again}");
+}

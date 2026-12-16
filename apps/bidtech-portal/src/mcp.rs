@@ -485,7 +485,7 @@ skeleton, gives each agent one frame to work inside only, a checked reference pi
 checks the joins and removes strays. Recipe: resource bidtech://guide/sub-agents, or the prompt parallel_agents.
 - Prototypes: interactions on the layer people click (run_command proto.interaction.add {id, trigger: {type: onClick}, \
 action: {type: navigate, dest: <frame>}, transition: {type: smartAnimate}}), overlays, back, variables with conditional \
-actions, then proto.flow.add and proto.link for a link to present it; all of a flow's wiring in one batch. Recipe: resource \
+actions, then proto.flow.add and proto.link for a link to present it; many links by name in one call with proto.wire {rules: [{from: {name|text, screen?}, to: <screen name>}]}. Recipe: resource \
 bidtech://guide/prototyping, or the prompt prototype_login.
 - Guides and task templates: resources/list has the portal's guides (bidtech://guide/workflow, sub-agents, prototyping, \
 import-web-page, pictures-and-icons, sharing, design-brief, design-system); prompts/list has ready tasks (build_page_from_url, parallel_agents, \
@@ -519,7 +519,7 @@ time). For work truly side by side, open more sessions, each with its own name (
 - Before a large change, snapshot_save; snapshot_restore puts the design back (snapshot_list shows them). find_nodes finds layers by name, type or text; compare_reference checks a frame against a screenshot or mock-up.
 - Large frames or long pages: render_start, keep working, then render_result (the connection never waits on the render). measure_text tells how large text sets with the server's fonts before you size a box for it.
 - Build with structure, as the web lays out a page, not by placing each layer at x/y: from the outside in, every container a frame with auto layout (layout: vertical or horizontal, gap, padding, mainAlign, crossAlign) or a grid (layout: grid, columnTracks such as [\"1fr\",\"1fr\",\"1fr\"], columnGap, rowGap; an item's gridColumnSpan); its layers then take sizingH/sizingV fill (share the room, like flex: 1) or hug (as large as what is inside). x/y only for layers on top of a layout (absolute: true). Spacing from one scale (multiples of 4 or 8: 8, 16, 24, 32), the same in every copy; anything that repeats (cards, list rows, buttons) a component with instances. A layout grid of columns (grid.add) is a guide only: it doesn't place anything.
-- A web page as a design: run dom_snapshot_script's script in a browser you control, then import_dom with what it returns (the server can't load pages itself). Flex and grid elements come in as auto layout and grids; tidy_structure then makes repeated frames components and adds auto layout or grids to what was drawn freehand (try dryRun first; spacingScale: 8 rounds the spacing).";
+- A web page as a design: run dom_snapshot_script's script in a browser you control, then import_dom with what it returns (the server can't load pages itself). Flex and grid elements come in as auto layout and grids; tidy_structure then makes repeated frames components and adds auto layout or grids to what was drawn freehand (try dryRun first; spacingScale: 8 rounds the spacing), and run_command design.tokenize {ids} turns the colours the screens repeat into colour variables they are bound to, so one variable.set recolours them all.";
 
 /// The engine behind an agent, with only what [`allowed`] lets through.
 struct Guard {

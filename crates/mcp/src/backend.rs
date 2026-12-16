@@ -21,6 +21,12 @@ pub trait Backend {
     /// Short human description ("headless", "attached to 127.0.0.1:7979").
     fn describe(&self) -> String;
 
+    /// PNG bytes of `ids` with their scrolled content shown whole (see
+    /// `figcraft_engine::cmd::file::unclipped`); only the in-process engine offers it.
+    fn render_png_unclipped(&mut self, _ids: &[u64], _scale: f64) -> Result<Vec<u8>, String> {
+        Err("`unclipped` screenshots are offered only by the headless server (figcraft-cli mcp --headless, the portal)".into())
+    }
+
     /// PNG bytes of the document: `ids` (in page coordinates, their union) or, when empty, the
     /// current page's content. The default goes through `ui.render`, the PNG coming back as data.
     fn render_png(&mut self, ids: &[u64], scale: f64) -> Result<Vec<u8>, String> {
