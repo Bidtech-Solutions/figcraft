@@ -282,7 +282,7 @@ fn capsule(a: (f32, f32), b: (f32, f32), r: f32) -> Vec<(f32, f32)> {
 }
 
 /// Triangles of a simple polygon (ear clipping); empty when it can't be split.
-fn triangulate(v: &[Pos2]) -> Vec<u32> {
+pub(crate) fn triangulate(v: &[Pos2]) -> Vec<u32> {
     let n = v.len();
     if n < 3 {
         return Vec::new();

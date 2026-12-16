@@ -54,6 +54,11 @@ pub enum Mark {
         to: f64,
         paint: Paint,
     },
+    /// Filled outlines (each may be concave), as points in order: a logo.
+    Outline {
+        rings: Vec<Vec<(f64, f64)>>,
+        paint: Paint,
+    },
     /// A line of text, its middle at `y`.
     Text {
         x: f64,
@@ -76,12 +81,17 @@ impl Mark {
             }
             Mark::Wedge { cy, .. } => *cy += dy,
             Mark::Text { y, .. } => *y += dy,
+            Mark::Outline { rings, .. } => rings.iter_mut().flatten().for_each(|p| p.1 += dy),
         }
         self
     }
 
-    /// A wedge's outline: its centre, then points along its arc (none for other marks).
+    /// A wedge's outline: its centre, then points along its arc; an outline's points (none for
+    /// other marks).
     pub fn points(&self) -> Vec<(f64, f64)> {
+        if let Mark::Outline { rings, .. } = self {
+            return rings.iter().flatten().copied().collect();
+        }
         let Mark::Wedge { cx, cy, r, from, to, .. } = *self else { return Vec::new() };
         const STEPS: usize = 12;
         std::iter::once((cx, cy))
@@ -144,6 +154,36 @@ fn text(x: f64, y: f64, size: f64, bold: bool, s: &str, paint: Paint, align: Ali
     Mark::Text { x, y, size, bold, text: s.into(), paint, align }
 }
 
+/// The apple logo of the laptop's menu bar (`apps/bidtech-portal/assets/apps/black-apple.svg`, the
+/// operator's choice, see packaging/bidtech/README.md), `h` tall with its middle at `(cx, cy)`.
+fn apple(cx: f64, cy: f64, h: f64, paint: Paint) -> Mark {
+    const D: &str = "M788.1 340.9c-5.8 4.5-108.2 62.2-108.2 190.5 0 148.4 130.3 200.9 134.2 202.2-.6 3.2-20.7 71.9-68.7 141.9-42.8 61.6-87.5 123.1-155.5 123.1s-85.5-39.5-164-39.5c-76.5 0-103.7 40.8-165.9 40.8s-105.6-57-155.5-127C46.7 790.7 0 663 0 541.8c0-194.4 126.4-297.5 250.8-297.5 66.1 0 121.2 43.4 162.7 43.4 39.5 0 101.1-46 176.3-46 28.5 0 130.9 2.6 198.3 99.2zm-234-181.5c31.1-36.9 53.1-88.1 53.1-139.3 0-7.1-.6-14.3-1.9-20.1-50.6 1.9-110.8 33.7-147.1 75.8-28.5 32.4-55.1 83.6-55.1 135.5 0 7.8 1.3 15.6 1.9 18.1 3.2.6 8.4 1.3 13.6 1.3 45.4 0 102.5-30.4 135.5-71.3z";
+    let k = h / 1000.0;
+    let mut rings: Vec<Vec<(f64, f64)>> = Vec::new();
+    if let Ok(path) = figcraft_geom::svg_path(D) {
+        figcraft_geom::kurbo::flatten(&path, 4.0, |el| {
+            use figcraft_geom::kurbo::PathEl;
+            let at = |p: figcraft_geom::Point| (cx + (p.x - 407.0) * k, cy + (p.y - 500.0) * k);
+            match el {
+                PathEl::MoveTo(p) => rings.push(vec![at(p)]),
+                PathEl::LineTo(p) => {
+                    if let Some(r) = rings.last_mut() {
+                        r.push(at(p));
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
+    for r in &mut rings {
+        r.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6);
+        if r.len() > 1 && r.first().zip(r.last()).is_some_and(|(a, b)| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6) {
+            r.pop();
+        }
+    }
+    Mark::Outline { rings, paint }
+}
+
 /// Signal, Wi-Fi and battery, `k` times their phone size, ending at `right` with their middle at
 /// `cy`, in `paint`.
 fn status_icons(out: &mut Vec<Mark>, right: f64, cy: f64, k: f64, paint: Paint) {
@@ -163,7 +203,9 @@ fn status_icons(out: &mut Vec<Mark>, right: f64, cy: f64, k: f64, paint: Paint) 
         fill: None,
         stroke: Some((1.0 * k, faint)),
     }));
-    out.push(rect(x1 - bw + 2.0 * k, cy - bh / 2.0 + 2.0 * k, x1 - 2.0 * k, cy + bh / 2.0 - 2.0 * k, 2.0 * k, paint));
+    // The charge fills from the left, four fifths full, so it reads as a level across.
+    let (c0, c1) = (x1 - bw + 2.0 * k, x1 - 2.0 * k);
+    out.push(rect(c0, cy - bh / 2.0 + 2.0 * k, c0 + (c1 - c0) * 0.8, cy + bh / 2.0 - 2.0 * k, 1.0 * k, paint));
     out.push(rect(x1 + 0.5 * k, cy - 2.0 * k, right, cy + 2.0 * k, 1.0 * k, faint));
     // Wi-Fi: a fan opening upwards.
     let r = 11.0 * k;
@@ -231,7 +273,7 @@ fn laptop(w: f64, title: &str, address: &str) -> Bars {
     marks.push(rect(0.0, -1.0, w, 0.0, 0.0, Paint::Rgb([0xD9, 0xD9, 0xDC])));
     // The menu bar: the app's name and menus at the left, status and time at the right.
     let my = -top + menu / 2.0;
-    marks.push(rect(12.0, my - 6.0, 24.0, my + 6.0, 6.0, dark));
+    marks.push(apple(18.0, my - 0.5, 15.0, dark));
     marks.push(text(34.0, my, 13.0, true, "Browser", dark, Align::Start));
     let mut x = 100.0;
     for m in ["File", "Edit", "View", "History", "Window", "Help"] {
@@ -372,7 +414,7 @@ mod tests {
     fn bounds(m: &Mark) -> (f64, f64, f64, f64) {
         match m {
             Mark::Rect(s) => (s.x0, s.y0, s.x1, s.y1),
-            Mark::Wedge { .. } => {
+            Mark::Wedge { .. } | Mark::Outline { .. } => {
                 let p = m.points();
                 let f = |g: fn(&(f64, f64)) -> f64, max: bool| {
                     p.iter().map(g).fold(if max { f64::MIN } else { f64::MAX }, if max { f64::max } else { f64::min })

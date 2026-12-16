@@ -57,6 +57,19 @@ fn marks_svg(bars: &Bars, address: &str) -> String {
                 let pts: Vec<String> = m.points().iter().map(|(x, y)| format!("{},{}", num(*x), num(*y))).collect();
                 write!(out, "<polygon points=\"{}\"{}/>", pts.join(" "), paint("fill", *p))
             }
+            Mark::Outline { rings, paint: p } => {
+                let d: String = rings
+                    .iter()
+                    .map(|r| {
+                        r.iter()
+                            .enumerate()
+                            .map(|(i, (x, y))| format!("{}{},{}", if i == 0 { "M" } else { "L" }, num(*x), num(*y)))
+                            .collect::<String>()
+                            + "Z"
+                    })
+                    .collect();
+                write!(out, "<path d=\"{d}\"{}/>", paint("fill", *p))
+            }
             Mark::Text { x, y, size, bold, text, paint: p, align } => {
                 let anchor = match align {
                     Align::Start => "start",

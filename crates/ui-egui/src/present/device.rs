@@ -118,6 +118,15 @@ pub(super) fn device_bars(p: &egui::Painter, bars: &Bars, s: Rect, scale: f64, i
                 let points = m.points().into_iter().map(|(x, y)| at(x, y)).collect();
                 p.add(egui::Shape::convex_polygon(points, colour(*paint), Stroke::NONE));
             }
+            Mark::Outline { rings, paint } => {
+                let c = colour(*paint);
+                for ring in rings {
+                    let v: Vec<egui::Pos2> = ring.iter().map(|(x, y)| at(*x, *y)).collect();
+                    let mut mesh = egui::Mesh { indices: crate::icons::triangulate(&v), ..Default::default() };
+                    v.into_iter().for_each(|p| mesh.colored_vertex(p, c));
+                    p.add(egui::Shape::mesh(mesh));
+                }
+            }
             Mark::Text { x, y, size, text, paint, align, .. } => {
                 let anchor = match align {
                     Align::Start => egui::Align2::LEFT_CENTER,
