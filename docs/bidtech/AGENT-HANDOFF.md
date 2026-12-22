@@ -9,10 +9,10 @@ Baca ini dulu bila Anda agen yang melanjutkan pekerjaan di repo ini, sesi apa pu
   - Aturan `AGENTS.md` yang bertentangan dengan kebutuhan Bidtech gugur. Catat setiap pengecualian di `packaging/bidtech/README.md` › "Pengecualian aturan khusus fork Bidtech".
   - Aturan soal rahasia, keamanan dan tindakan yang tak bisa dibatalkan tetap berlaku.
 - **Fitur prototipe dari upstream** dikurasi, lalu dimodifikasi sesuai kebutuhan Bidtech saat sinkron (`packaging/bidtech/dev/sync-upstream.sh`).
-- **Rencana kerja jangka panjang:** [rencana-prototype-dan-brief.md](rencana-prototype-dan-brief.md).
-  - Jalur A: link prototipe HTML dan presenter wasm.
-  - Jalur B: brief desain digabung dengan design system dan review upstream.
-  - Checklist urutannya ada di `progres.md` › "Sedang dikerjakan".
+- **Rencana kerja aktif:** [rencana-berikutnya.md](rencana-berikutnya.md) (2026-12-22).
+  - Jalur S: sinkron upstream 0.21 lewat merge penuh, dua tahap (sebelum dan sesudah bump craft-libs/egui).
+  - Jalur F: evaluasi pengguna MCP kedua (paste, screenshot transparan, bentuk hasil, pemilih, lint, ekspor URL, salin lintas file, mockup, koneksi).
+  - Rencana yang sudah selesai (link prototipe HTML, brief, Jalur E) diarsipkan di `progres.md` › "Arsip: …". Jangan membuat file rencana baru di samping yang aktif; arsipkan yang lama ke `progres.md`.
 - **Design brief dan design system untuk manusia:** [panduan-design-brief.md](panduan-design-brief.md) (bahasa Indonesia).
   - Panduan untuk agen ada di portal: `bidtech://guide/design-brief` dan `bidtech://guide/design-system` (`apps/bidtech-portal/src/mcp/guide.rs`).
   - Contoh di panduan agen dijalankan tes `the_guides_worked_examples_run_as_written`: ubah contoh dan tes bersama-sama.

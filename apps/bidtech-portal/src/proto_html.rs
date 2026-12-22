@@ -1,5 +1,5 @@
 //! Prototype links as HTML pages, built in the background while people design
-//! (docs/bidtech/rencana-prototype-dan-brief.md, A2). A page of plain HTML, CSS and pictures shows
+//! (docs/bidtech/progres.md, archived plan, A2). A page of plain HTML, CSS and pictures shows
 //! at once and scrolls as any web page does, where the editor's presenter first loads the whole
 //! editor.
 //!

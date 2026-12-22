@@ -1,0 +1,124 @@
+# Rencana berikutnya: sinkron upstream 0.21 dan evaluasi MCP kedua
+
+Disusun 2026-12-22 atas permintaan operator. Dokumen ini adalah daftar kerja aktif. Rencana sebelumnya (link prototipe HTML, brief desain, Jalur E) sudah selesai dan diarsipkan di `progres.md` › "Arsip: rencana link prototipe HTML dan brief desain".
+
+Setiap langkah mengikuti alur di `AGENT-HANDOFF.md`: build, uji lokal (tes Rust, Playwright, MCP), commit ke `main`, push, satu `gh run watch`, uji di production, lalu centang di sini dan di `progres.md` beserta apa yang dijalankan dan diukur.
+
+## Jalur S: sinkron dengan upstream storytold/figcraft 0.21
+
+### Keadaan (diukur 2026-12-22)
+- Upstream berada di v0.21.0. Ada **517 commit** (351 tanpa merge) yang belum kita punya, sejak merge terakhir 2026-12-15 (`f44d20d4c`).
+- Kita punya 159 commit yang tidak ada di upstream.
+- Diff upstream sejak titik cabang: 388 file, +30rb/−5rb baris.
+- **44 file diubah di kedua sisi.** Area terberat: `crates/engine/src/cmd/proto.rs`, `crates/doc/src/proto.rs`, `crates/ui-egui/src/present/*`, `crates/engine/src/proto_html_tests.rs`, `crates/format/src/video.rs`, `crates/mcp/src/tools.rs`, `apps/figcraft-web`, dan locale `en.toml`/`id.toml`.
+
+### Keputusan operator (2026-12-22)
+- **Merge penuh**, bukan cherry-pick. Plugin contoh `dial-power`/`aod-twin`, terjemahan fi/sv, sticker dan Hugeicons ikut masuk. Keempatnya tidak diprioritaskan saat pengujian.
+- Bila konflik, perilaku Bidtech yang dipertahankan: prototipe HTML, presenter berlapis, device bars, lapisan video, `proto.wire`/`graph`/`test`, `design.*`.
+- Workflow `.github/workflows/` tetap versi kita. Nightly dan rilis upstream tidak dipakai.
+
+### Yang diambil dan dicek secara khusus
+1. **Prototyping:**
+   - preview pane mengikuti navigasi;
+   - drag flow start ke frame lain;
+   - retarget banyak koneksi sekaligus;
+   - deskripsi flow berformat.
+   - Fitur baru ini harus ikut diputar oleh ekspor HTML atau dilaporkan, dan `proto.graph`/`proto.test` tetap lulus.
+2. **Keamanan agen:**
+   - tab Agent terkurung di folder agen;
+   - event agen terikat ke file asalnya;
+   - root dicek sebelum `events.poll`;
+   - batas baca dan decode gambar lampiran agen.
+3. **Ekspor:**
+   - MP4/WebM dari frame animasi, frame rate dan kualitas, batas level H.264. Harus akur dengan lapisan video Bidtech di `format/video.rs`.
+   - Kualitas gambar PDF; GIF play-once/loop.
+4. **Library dan design system:**
+   - preview varian sebelum disisipkan;
+   - swap ke komponen terkait;
+   - variabel number/boolean memilih varian;
+   - copy/paste variabel dan style antar file;
+   - proposal design system yang ditolak disimpan per file.
+   - Cek bahwa `design.system`/`design.components`/`design.audit` tetap lulus.
+5. **Stabilitas:**
+   - GPU yang benar di Windows;
+   - deteksi siklus komponen linear;
+   - perbaikan undo dan clipboard.
+
+### Langkah
+- [ ] **S1 — Merge sampai sebelum bump craft-libs.**
+  - Merge upstream sampai commit tepat sebelum `deps: craft-libs at storytold/craft-libs#10106 (craft-agent)`, lewat `packaging/bidtech/dev/sync-upstream.sh` di branch `sync/upstream-0.21-s1`.
+  - Selesaikan konflik, lalu jalankan `cargo fmt`, clippy dan tes untuk engine, doc, format, mcp, ui-egui dan bidtech-portal.
+  - Jalankan juga `cargo xtask layers`, `cargo xtask parity`, `cargo check -p figcraft-web --target wasm32-unknown-unknown`, Playwright `tests/e2e-bidtech` dan contoh guide portal.
+  - Ukur ukuran wasm sebelum dan sesudah merge (pengecualian ukuran wasm di README).
+  - Setelah hijau: merge ke `main`, push, uji production (link MasterSewa dan Page 1 Masterkos, alur brief KosKu, `proto.test` Sat Nusa).
+- [ ] **S2 — Bump craft-libs, egui dan winit, lalu merge sisanya.**
+  - Agen command-line lewat `craft-agent`.
+  - Perbaiki perubahan API egui di `ui-egui` dan `apps/*`. Cek ulang performa presenter: scroll ≥ 50 FPS.
+- [ ] **S3 — Dokumentasi sinkron.**
+  - Catat versi upstream yang sudah diserap di `packaging/bidtech/README.md`.
+  - Perbarui baris `docs/*-parity.md` yang berubah.
+  - Tambahkan pengecualian baru bila ada.
+
+Sesudah ini, sinkron upstream sebaiknya rutin, misalnya tiap minggu, supaya selisihnya tidak menumpuk sampai ratusan commit lagi.
+
+## Jalur F: evaluasi pengguna MCP kedua (claude.ai, mockup MasterSewa/MoU, 2026-12-22)
+
+Kesan umum: `batch` dengan `onError: continue`, `snapshot_save`, `place_asset` lintas file dan `screenshot` paling membantu. Temuan di bawah berasal dari pemakaian. Penyebab di server diperiksa di tiap langkah.
+
+### Bug
+- **F-b1 — Paste kehilangan layer.** `edit.copy` lalu `edit.paste` frame "Beranda" mobile kehilangan teks judul. Buat ulang kasusnya dengan tes (frame dengan teks, instance, auto layout), cari layer yang hilang, perbaiki, dan tambahkan ke sweep.
+- **F-b2 — Koneksi putus.** Muncul "connection lost", dan `open_file` baru jalan lagi setelah beberapa detik. Periksa log portal: restart, timeout sesi MCP, proxy atau Cloudflare. Sesi harus bisa dilanjutkan tanpa membuka file ulang.
+- **F-b3 — Screenshot transparan.** `screenshot` menggambar pola kotak-kotak di area transparan. Tambahkan `background: "transparent"` (PNG ber-alpha) dan sebut di deskripsi bahwa `export` adalah jalan untuk aset.
+- **F-b4 — Ekspor ke disk ditolak di portal.** Portal tidak punya folder tulis, dan itu memang benar. Penggantinya adalah F-s2. Pesan errornya harus menunjuk jalan lain.
+- **F-b5 — Bentuk hasil tidak seragam.** `edit.duplicate` mengembalikan `{ids}`, `node.create` mengembalikan `{id}`. Lihat F-s6.
+
+### Saran (urutan kerja)
+- [ ] **F1 — Paket cepat:**
+  - F-b1 (paste kehilangan layer);
+  - F-b3 (screenshot transparan);
+  - F-b4 (error yang menunjuk jalan lain);
+  - ikon Phosphor/ikon lain bisa langsung diberi warna: `place_icon {color}` mewarnai semua layer anak;
+  - pilihan `anchor: "topLeft"|"center"` di `node.set` untuk x/y dan pivot skala, dengan default yang tertulis di deskripsi.
+- [ ] **F2 — Bentuk hasil terdokumentasi (F-s6):**
+  - tiap perintah menyebut bentuk hasilnya di `list_commands`;
+  - `{"$ref"}` menerima `id` untuk hasil yang memiliki `ids` tunggal;
+  - `batch {dryRun: true}` menjalankan semuanya pada salinan dokumen dan mengembalikan hasil tanpa mengubah file.
+- [ ] **F3 — Pemilih yang tidak salah sasaran (F-s5):**
+  - `find_nodes {allPages: true}`;
+  - pemilih jalur `"Beranda/Header/Judul"` dan nama di semua perintah yang menerima `ids`;
+  - setiap hasil perubahan menyebut nama dan jalur layer yang diubah, bukan hanya id, supaya salah sasaran langsung terlihat.
+- [ ] **F4 — `design.lint` (F-s1):**
+  - teks terpotong (isi melebihi kotak saat ukuran tetap, atau terpotong oleh clip induk);
+  - layer keluar dari frame;
+  - font yang hilang atau diganti.
+  - Bergabung dengan aturan `design.audit` yang sudah ada dan tersedia di portal.
+- [ ] **F5 — Ekspor ke URL privat sementara (F-s2):**
+  - `export_assets {link: true}` di portal menyimpan hasilnya di blob dan mengembalikan URL bertanda tangan yang kedaluwarsa (misalnya 24 jam), hanya untuk pemilik sesi;
+  - batas ukuran dan jumlah;
+  - dibersihkan otomatis.
+  - Ini tindakan yang terlihat dari luar, jadi masa berlaku dan aksesnya diputuskan operator sebelum dibangun.
+- [ ] **F6 — Salin lintas file (F-s3):**
+  - clipboard layer per sesi agen yang bertahan antar `open_file`, membawa gambar, komponen lokal (jadi salinan atau tetap tertaut ke library) dan style.
+  - Perubahan upstream "copy style/variables between files" (Jalur S) dipakai sebagai dasar.
+- [ ] **F7 — Komponen mockup bawaan (F-s7):**
+  - perintah `mockup.place {device: iphone|android|ipad|macbook|desktop, screen: <frame>, bars?: true}` menaruh perangkat dari geometri `device_body` + `device_bars` yang sudah dipakai presenter dan HTML, sebagai komponen di page design system;
+  - layar diisi instance atau gambar frame yang dipilih.
+- [ ] **F8 — Koneksi (F-s8):**
+  - tool `ping`/health yang murah;
+  - sesi MCP portal bertahan atas restart dan reconnect (dokumen terbuka diingat per sesi);
+  - `Retry-After` yang jelas saat server sibuk.
+
+## Urutan gabungan
+1. S1 (merge tahap 1). Banyak perbaikan upstream menyentuh clipboard dan paste, jadi F-b1 dicek ulang sesudahnya.
+2. F1 dan F2 (cepat, langsung terasa oleh agen).
+3. S2 (bump craft-libs/egui).
+4. F3, F4.
+5. F6, F7, F8.
+6. F5 setelah keputusan operator soal masa berlaku dan akses link.
+7. S3, dan setelahnya sinkron upstream rutin.
+
+Perkiraan kasar: 3–5 minggu.
+
+## Perlu keputusan operator
+- F5: masa berlaku URL ekspor dan siapa yang boleh membukanya (hanya pemilik sesi, atau siapa pun yang memegang link).
+- Jadwal sinkron upstream rutin (mingguan atau dua mingguan).
