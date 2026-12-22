@@ -258,7 +258,7 @@ fn portal_tools() -> Vec<Value> {
         json!({
             "name": "open_file",
             "title": "Open file",
-            "description": "Open a design file from list_files by its id and join it live: every other tool then works on it, and people who have it open see your changes as you make them. Your access is the person's who connected you.",
+            "description": "Open a design file from list_files by its id and join it live: every other tool then works on it, and people who have it open see your changes as you make them. Your access is the person's who connected you. What you copied stays on the clipboard: edit.paste in the next file brings it (copy main components with their instances).",
             "inputSchema": {"type": "object", "properties": {
                 "file": {"type": "string", "description": "a file id from list_files or create_file"},
                 "as": {"type": "string", "description": "a name for this session, when several of your agents work in the file at once (e.g. Builder-2): people see it on its cursor"},
@@ -1553,7 +1553,7 @@ impl Worker {
         Ok(json!({"file": file, "name": name, "access": role.id(), "document": format!("{}{file}", Session::FILE_LINK_PREFIX)}))
     }
 
-    /// Join `file` with a fresh engine session (nothing of the last one lingers): the agent's role
+    /// Join `file` with a fresh engine session (nothing of the last one lingers but the clipboard): the agent's role
     /// in it and the file's name. Err says why it couldn't.
     fn join(&mut self, file: &str) -> Result<(Role, String), String> {
         let db = &self.app.db;
@@ -1569,13 +1569,16 @@ impl Worker {
             }
         }
         self.leave();
-        // A fresh engine session per file: nothing of the last one lingers.
+        // A fresh engine session per file: nothing of the last one lingers but the clipboard.
         let mut session = Session::new();
         let who = match &self.label {
             Some(label) => format!("{label} · {} ({person})", self.agent),
             None => format!("{} ({person})", self.agent),
         };
         session.execute("pref.userName", &json!({"name": who})).map_err(|e| e.to_string())?;
+        // Except what the agent copied: a paste in the next file brings the layers, as a paste
+        // from another file does in the app.
+        session.clipboard = std::mem::take(&mut self.headless.borrow_mut().session.clipboard);
         *self.headless.borrow_mut() = Headless::with_session(session);
         let invite = Invite::new(format!("127.0.0.1:{}", self.app.hub.addr().port()), file, &token).link();
         self.headless.borrow_mut().session.execute("collab.join", &json!({"link": invite})).map_err(|e| e.to_string())?;

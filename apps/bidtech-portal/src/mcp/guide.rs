@@ -15,7 +15,7 @@ macro_rules! design_system_example {
         r##"{"commands": [
   {"command": "design.system", "params": {"spec": {"product": "KosKu", "description": "Kelola kos: kamar, penyewa, tagihan",
     "audience": "pemilik kos", "platform": "web", "language": "id", "primary": "#0F766E", "accent": "#F59E0B", "neutral": "cool",
-    "headingFont": "Plus Jakarta Sans", "bodyFont": "Inter", "radius": "soft", "modes": "light", "tone": "tenang, rapi"}}},
+    "headingFont": "Poppins", "bodyFont": "Inter", "radius": "soft", "modes": "light", "tone": "tenang, rapi"}}},
   {"command": "design.components", "params": {}}
 ]}"##
     };
@@ -36,7 +36,7 @@ const GUIDES: &[Guide] = &[
         description: "How a session goes: opening a file, building with structure in one batch, saving, speed and retrying.",
         text: r##"# Working on a design on the portal
 
-1. `list_files` (or `list_files {"search": "part of a name"}`), then `open_file {"file": "<id>"}`. One file per session.
+1. `list_files` (or `list_files {"search": "part of a name"}`), then `open_file {"file": "<id>"}`. One file per session. What you copied (`edit.copy`) stays on the clipboard when you open another file: `edit.paste` there brings the layers with their pictures. Copy a main component with the layers that use it, or their instances there show a missing main (a published library's components stay linked).
 2. `snapshot_save {"label": "Before …"}` before a large change; `snapshot_restore` puts the design back.
 3. Build with structure, from the outside in, in **one** `batch` (one undo step, one round trip):
 
@@ -57,7 +57,7 @@ const GUIDES: &[Guide] = &[
    - Spacing from one scale (8, 16, 24, 32 …). Anything that repeats: one component (`component.create`), then `instance.create`.
    - A step's answer is reachable by later steps: `{"$ref": "name"}` (its id) or `{"$ref": "name", "field": "ids/0"}`.
    - A layer that already exists can be named instead of its id: `"ids": ["Beranda/Header/Judul"]` (a path from the screen down) or its whole name when only one layer has it. A name several layers share is refused with the list. Every change answers with `layers`: the id, name and path of what it changed: check it is the layer you meant.
-4. Check: `screenshot {"id": <frame>}` (1400 px at most; `render_start`/`render_result` for long pages), `find_nodes` (`allPages: true` for every page), `compare_reference` against a picture of what it should be.
+4. Check: `run_command design.lint {"ids": [<frame>]}` names what is broken (text cut off or overflowing its box, layers outside their screen or clipped away, a font the server lacks, low contrast); then `screenshot {"id": <frame>}` (1400 px at most; `render_start`/`render_result` for long pages), `find_nodes` (`allPages: true` for every page), `compare_reference` against a picture of what it should be.
 5. Saving is automatic: `saved: true`, or `saved: "pending"` (on its way; carry on — a later answer says when it is saved, or `failed` with why).
 6. Speed: the calls of one session run one after another. Put work in one `batch` or in the `items` of `place_svg`, `place_icon` and `place_image_url`. `durationMs` in each answer is the server's time; the rest is the network.
 7. Retrying: give a call that changes the design an `opId`; the same `opId` again returns the first answer instead of running twice.
@@ -412,11 +412,11 @@ Each example is the calls in order: `tool` and its `args`, and what the answer t
     "fonts": "Plus Jakarta Sans + Inter", "style": "tenang, rapi, ramah", "references": "none"}},
     "expect": {"readiness.ready": true, "next.step": "design-system"}},
   {"tool": "design_brief", "args": {"version": "$version", "source": "assumed", "set": {"system": {"product": "KosKu", "platform": "mobile",
-    "language": "id", "primary": "#0F766E", "accent": "#F59E0B", "neutral": "cool", "headingFont": "Plus Jakarta Sans", "bodyFont": "Inter",
+    "language": "id", "primary": "#0F766E", "accent": "#F59E0B", "neutral": "cool", "headingFont": "Poppins", "bodyFont": "Inter",
     "radius": "round", "modes": "light", "tone": "tenang, rapi"}}}},
   {"tool": "batch", "args": {"commands": [
     {"command": "design.system", "params": {"spec": {"product": "KosKu", "platform": "mobile", "language": "id", "primary": "#0F766E",
-      "accent": "#F59E0B", "neutral": "cool", "headingFont": "Plus Jakarta Sans", "bodyFont": "Inter", "radius": "round", "modes": "light",
+      "accent": "#F59E0B", "neutral": "cool", "headingFont": "Poppins", "bodyFont": "Inter", "radius": "round", "modes": "light",
       "tone": "tenang, rapi"}}},
     {"command": "design.components", "params": {}}]}},
   {"tool": "batch", "args": {"commands": [

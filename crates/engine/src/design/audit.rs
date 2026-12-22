@@ -17,6 +17,7 @@ use crate::cmd::lists::paint_binding_key;
 
 use super::rules::{Severity, rule};
 
+mod broken_checks;
 mod system_checks;
 
 /// Most layers one audit looks at; past it the report says `truncated`. A call may raise it with
@@ -454,6 +455,7 @@ impl Ctx<'_> {
         self.check_clipping(n, path);
         self.note_accents(n);
         self.check_tokens(n, path);
+        self.check_broken(n, path);
     }
 
     fn check_naming(&mut self, n: &Node, path: &str) {

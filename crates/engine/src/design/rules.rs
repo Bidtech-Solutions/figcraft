@@ -114,6 +114,24 @@ pub(crate) const RULES: &[Rule] = &[
         description: "A fixed-size auto layout frame clips children that overflow it, so they are invisible",
     },
     Rule {
+        id: "layout.text-cut",
+        severity: Severity::High,
+        fixable: false,
+        description: "Text reaches past a clipping frame above it, so part of it is cut off. Fix: make the frame hug or larger, the text smaller, or move the text inside",
+    },
+    Rule {
+        id: "layout.outside-screen",
+        severity: Severity::Medium,
+        fixable: false,
+        description: "A layer falls outside its screen (the top-level frame it is in): hidden when the screen clips, beside it when not, and never shown in a prototype. Fix: move it inside, or resize the screen",
+    },
+    Rule {
+        id: "type.missing-font",
+        severity: Severity::High,
+        fixable: false,
+        description: "Text is set in a font that isn't available, so it draws in a stand-in whose widths and weights differ. Fix: pick an installed family (text.fonts), or install the font",
+    },
+    Rule {
         id: "layout.overlap",
         severity: Severity::Medium,
         fixable: false,
@@ -150,7 +168,16 @@ pub(crate) fn enabled(id: &str, preset: DesignPreset) -> bool {
         DesignPreset::Recommended => !matches!(id, "color.accents" | "layout.no-auto-layout"),
         DesignPreset::Strict => true,
         DesignPreset::Accessibility => {
-            matches!(id, "color.contrast" | "color.gradient-text" | "type.too-small" | "layout.text-overflow" | "layout.clipped")
+            matches!(
+                id,
+                "color.contrast"
+                    | "color.gradient-text"
+                    | "type.too-small"
+                    | "layout.text-overflow"
+                    | "layout.clipped"
+                    | "layout.text-cut"
+                    | "type.missing-font"
+            )
         }
     }
 }

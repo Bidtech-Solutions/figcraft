@@ -23,6 +23,8 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 - [x] S2 (2026-12-23): sisa upstream (bump craft-libs, egui, winit; sampai `f684d94e3`) digabung ke `main`; rincian di rencana.
 - [x] F1, F2 (2026-12-22): screenshot transparan, petunjuk saat menulis ke folder, pewarnaan ulang ikon, `anchor` di `node.set`; referensi batch ke `ids` tunggal, bentuk hasil, `dryRun`.
 - [x] F3 (2026-12-23): layer lewat nama atau jalur (`node.resolve`), `find_nodes {allPages}`, jawaban perubahan menyebut layer yang diubah.
+- [x] F4 (2026-12-23): `design.lint` dan aturan teks terpotong, layer keluar layar, font hilang.
+- [x] F6 (2026-12-23): clipboard agen bertahan antar `open_file`; tempel di file lain membawa gambar dan komponen yang ikut disalin.
 
 
 **Link prototipe HTML dan brief desain gabungan** (disetujui operator 2026-12-13). Rincian, ukuran dan keputusan: arsip di bawah ("Arsip: rencana link prototipe HTML dan brief desain").

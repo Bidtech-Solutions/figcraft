@@ -2110,3 +2110,62 @@ async fn an_agent_names_a_layer_by_its_path_and_the_answer_says_which_layer_chan
     let paths: Vec<&str> = found["layers"].as_array().unwrap().iter().filter_map(|l| l["path"].as_str()).collect();
     assert!(paths.contains(&"Beranda/Header/Judul") && paths.contains(&"Profil/Judul"), "find_nodes gives the paths: {found}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lint_tells_an_agent_what_is_broken_on_its_screen() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let made = tool(&w, &ada, &s, "batch", json!({"commands": [
+        {"command": "node.create", "params": {"type": "frame", "name": "Beranda", "width": 390, "height": 800}},
+        {"command": "node.create", "params": {"type": "frame", "name": "Promo", "parent": {"$step": 0}, "x": 420, "width": 200, "height": 100}},
+        {"command": "node.create", "params": {"type": "text", "text": "Sewa", "parent": {"$step": 0}, "y": 200, "props": {"fontFamily": "Nowhere Sans Zq"}}}
+    ]})).await;
+    assert!(!failed(&made), "{made}");
+    let screen = payload(&made)[0]["id"].as_u64().unwrap();
+    let lint = tool(&w, &ada, &s, "run_command", json!({"command": "design.lint", "params": {"ids": [screen]}})).await;
+    assert!(!failed(&lint), "{lint}");
+    let rules: Vec<String> = payload(&lint)["findings"].as_array().unwrap().iter().filter_map(|f| f["rule"].as_str().map(str::to_string)).collect();
+    assert!(rules.iter().any(|r| r == "layout.outside-screen"), "the promo is beside the screen: {lint}");
+    assert!(rules.iter().any(|r| r == "type.missing-font"), "the server lacks the font: {lint}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_agent_copied_in_one_file_pastes_in_the_next() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let built = tool(
+        &w,
+        &ada,
+        &s,
+        "batch",
+        json!({"commands": [
+            {"command": "node.create", "params": {"type": "frame", "name": "Tombol", "width": 120, "height": 40, "props": {"fill": "#0F766E"}}},
+            {"command": "component.create", "params": {"ids": [{"$step": 0}]}},
+            {"command": "node.create", "params": {"type": "frame", "name": "Kartu", "x": 300, "width": 320, "height": 200}},
+            {"command": "instance.create", "params": {"component": {"$step": 1}, "parent": {"$step": 2}}},
+            // The main with the card that uses it.
+            {"command": "edit.copy", "params": {"ids": [{"$step": 1}, {"$step": 2}]}}
+        ]}),
+    )
+    .await;
+    assert!(!failed(&built), "{built}");
+
+    let made = tool(&w, &ada, &s, "create_file", json!({"name": "Salinan"})).await;
+    let other = payload(&made)["id"].as_str().unwrap_or_else(|| panic!("{made}")).to_string();
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": other})).await));
+    let pasted = tool(&w, &ada, &s, "run_command", json!({"command": "edit.paste", "params": {}})).await;
+    assert!(!failed(&pasted), "the clipboard came along to the next file: {pasted}");
+    let card = payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "Kartu"})).await);
+    assert_eq!(card["layers"].as_array().map(Vec::len), Some(1), "{card}");
+    let button = payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "Tombol"})).await);
+    let kinds: Vec<&str> = button["layers"].as_array().unwrap().iter().filter_map(|l| l["type"].as_str()).collect();
+    assert!(kinds.iter().any(|k| k.eq_ignore_ascii_case("instance")), "the button came as an instance: {button}");
+    // The main came along with them, so the instance is of this file's copy of it, not missing.
+    let comps = payload(&tool(&w, &ada, &s, "run_command", json!({"command": "component.list", "params": {}})).await);
+    let main = comps.as_array().unwrap().iter().find(|c| c["name"] == "Tombol").unwrap_or_else(|| panic!("{comps}")).clone();
+    assert_eq!(main["instances"], json!(1), "{comps}");
+}

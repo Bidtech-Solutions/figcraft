@@ -16,6 +16,8 @@ pub mod system;
 mod tokenize;
 
 #[cfg(test)]
+mod broken_tests;
+#[cfg(test)]
 mod contrast_tests;
 #[cfg(test)]
 mod tests;
@@ -39,6 +41,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "{scope?: selection|page|document (default: selection when something is selected, else page), ids?: [layer ids] (instead of scope), rules?: [rule ids], minSeverity?: low|medium|high (default low), preset?: recommended|strict|accessibility (default: the file's), modes?: {collection: mode} (resolve bound colours in these variable modes; the contrast check uses them), limit?: 1000-1000000 (nodes before the report says truncated; default 50000)} → {preset, grid, modes?, scope, score, counts: {high, medium, low}, byRule: {rule: count}, nodes, limit, findings: [{rule, severity, node, path, message, fixable, suggestion?}], truncated, unchecked: [{rule, reason, layers?}]}  reads the design and reports the AI-slop tells; changes nothing (unchecked names the rules the run could not check: truncated, or a measure cap)",
             false,
             audit_cmd
+        ),
+        spec!(
+            "design.lint",
+            "Check for broken layout",
+            "{scope?: selection|page|document (default: selection when something is selected, else page), ids?: [layer ids] (instead of scope), limit?: 1000-1000000 (nodes before the report says truncated; default 50000)} → the design.audit report for only the rules that mean something is broken, not unpolished: layout.text-overflow (a fixed text box shorter than its text), layout.text-cut (text past a clipping frame above it), layout.clipped, layout.overlap, layout.outside-screen (a layer outside its top-level frame), type.missing-font (text drawn in a stand-in font), color.contrast; whatever the file's preset; changes nothing",
+            false,
+            lint_cmd
         ),
         spec!(
             "design.fix",
@@ -113,6 +122,19 @@ fn audit_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let modes = modes_arg("design.audit", p, s.doc()?)?;
     let limit = limit_arg("design.audit", p)?;
     Ok(audit::run(s.doc()?, &roots, &label, anchor, &path, min, filter.as_ref(), preset, modes, limit))
+}
+
+/// The rules `design.lint` runs: a design that is broken, whatever the file's review settings.
+pub const LINT_RULES: [&str; 7] =
+    ["layout.text-overflow", "layout.text-cut", "layout.clipped", "layout.overlap", "layout.outside-screen", "type.missing-font", "color.contrast"];
+
+fn lint_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "design.lint";
+    let (label, roots, anchor, path) = scope_of(s, CMD, p)?;
+    let limit = limit_arg(CMD, p)?;
+    let filter: BTreeSet<String> = LINT_RULES.iter().map(|r| r.to_string()).collect();
+    // Strict checks every rule; the filter keeps these.
+    Ok(audit::run(s.doc()?, &roots, &label, anchor, &path, Severity::Low, Some(&filter), Some(DesignPreset::Strict), BTreeMap::new(), limit))
 }
 
 fn contrast_cmd(s: &mut Session, p: &Value) -> Result<Value> {

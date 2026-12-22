@@ -107,18 +107,25 @@ Kesan umum: `batch` dengan `onError: continue`, `snapshot_save`, `place_asset` l
   - Hasil: perintah engine baru `node.resolve {ids: [id | nama | jalur], allPages?}` (nama utuh tanpa beda huruf besar/kecil; jalur dari layar ke bawah, tiap langkah anak langsung atau, bila tidak ada, layer lebih dalam; nama yang berisi `/` seperti varian tetap kena). Nama yang dipakai beberapa layer ditolak dengan daftar id dan jalurnya, tidak ditebak. `node.find {allPages}` mengembalikan `pages` per page.
   - Portal: `ids`, `parent`, `root` (wajib layer) serta `id` dan `target` (dibiarkan bila bukan nama layer) di argumen, di `params` `run_command` dan di tiap langkah `batch` diubah jadi id sebelum diteruskan; skema tool menerima string. Jawaban perubahan menambahkan `layers` (id, nama, jalur, maks. 12). `find_nodes` memberi `path` dan `page` tiap layer, dan `allPages`.
   - Tes: engine `selector_tests` (jalur, nama dengan garis miring, nama ganda ditolak, cari lintas page), portal `an_agent_names_a_layer_by_its_path_and_the_answer_says_which_layer_changed`.
-- [ ] **F4 — `design.lint` (F-s1):**
+- [x] **F4 — `design.lint` (F-s1):** Selesai 2026-12-23.
   - teks terpotong (isi melebihi kotak saat ukuran tetap, atau terpotong oleh clip induk);
   - layer keluar dari frame;
   - font yang hilang atau diganti.
   - Bergabung dengan aturan `design.audit` yang sudah ada dan tersedia di portal.
+  - Hasil: tiga aturan audit baru. `layout.text-cut` (teks keluar dari induk yang memotong isi, di tingkat mana pun). `layout.outside-screen` (layer keluar seluruhnya atau sebagian dari layarnya; hanya layer terluar yang disebut, yang sudah terpotong frame di antaranya tidak). `type.missing-font` (keluarga font gaya atau run yang tidak terpasang, dengan nama font pengganti). Teks yang melebihi kotak berukuran tetap sudah ditangani `layout.text-overflow`.
+  - Perintah baru `design.lint {scope?, ids?, limit?}` hanya menjalankan aturan "rusak": text-overflow, text-cut, clipped, overlap, outside-screen, missing-font, color.contrast. Preset Accessibility di `design.audit` ikut memuat text-cut dan missing-font.
+  - Portal: indeks font sistem dimatikan saat start (portal hanya memakai font bawaan), supaya pemeriksaan font hilang berjalan. Langkah 4 panduan agen dimulai dengan `design.lint`. Contoh sistem desain di panduan memakai Poppins untuk judul (font yang dibawa portal), bukan Plus Jakarta Sans yang kini dilaporkan hilang.
+  - Tes: engine `design::broken_tests` (teks terpotong clip dua tingkat di atas, layer keluar layar dan hanya yang terluar, lint hanya aturannya, memindahkan layer memperbaikinya; font hilang), portal `lint_tells_an_agent_what_is_broken_on_its_screen`.
 - [ ] **F5 — Ekspor ke URL sementara (F-s2):**
   - `export_assets {link: true}` di portal menyimpan hasilnya di blob dan mengembalikan URL acak yang tidak bisa ditebak.
   - **Keputusan operator (2026-12-22):** siapa pun yang memegang link bisa membukanya, tanpa login (agar Google Docs dan layanan lain bisa mengambil gambarnya). Link berlaku **24 jam**, lalu filenya dihapus otomatis.
   - Ada batas ukuran per file dan jumlah per sesi. Header `Cache-Control: private, no-transform` dan `X-Robots-Tag: noindex`. Deskripsi tool menyebut bahwa link bersifat publik selama 24 jam.
-- [ ] **F6 — Salin lintas file (F-s3):**
+- [x] **F6 — Salin lintas file (F-s3):** Selesai 2026-12-23.
   - clipboard layer per sesi agen yang bertahan antar `open_file`, membawa gambar, komponen lokal (jadi salinan atau tetap tertaut ke library) dan style.
   - Perubahan upstream "copy style/variables between files" (Jalur S) dipakai sebagai dasar.
+  - Hasil: `open_file` tetap membuat sesi engine baru per file, tapi clipboard sesi lama dibawa ke sesi baru. `edit.paste` di file berikutnya memakai jalur tempel-dari-file-lain milik engine (sama seperti di aplikasi): gambar ikut. Komponen utama yang disalin bersama instance-nya ikut menjadi komponen di file tujuan dan instance tertaut ke situ; komponen dari library yang diterbitkan tetap tertaut ke library. Instance tanpa komponen utamanya menunjukkan komponen hilang (bisa dipulihkan), dan binding variabel yang tidak ada di file tujuan dilepas dengan nilai yang tetap terlihat. Membawa style dan variabel tidak dikerjakan di sini.
+  - Panduan agen dan deskripsi `open_file` menyebut clipboard yang bertahan dan saran menyalin komponen utama bersama instance-nya.
+  - Tes portal `what_an_agent_copied_in_one_file_pastes_in_the_next` (gagal tanpa perubahan ini).
 - [ ] **F7 — Komponen mockup bawaan (F-s7):**
   - perintah `mockup.place {device: iphone|android|ipad|macbook|desktop, screen: <frame>, bars?: true}` menaruh perangkat dari geometri `device_body` + `device_bars` yang sudah dipakai presenter dan HTML, sebagai komponen di page design system;
   - layar diisi instance atau gambar frame yang dipilih.
