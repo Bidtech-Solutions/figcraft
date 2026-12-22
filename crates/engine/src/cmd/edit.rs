@@ -653,31 +653,40 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             ok()
         }),
-        spec!("command.batch", "Run several commands", "{label?, onError?, commands: [{command, params, as?}]} (one undo step)", false, |s, p| {
-            // `continue` rolls back only the failed steps and returns one outcome per step.
-            let continue_on_error = match get(p, "onError") {
-                None => false,
-                Some(Value::String(mode)) if mode == "abort" => false,
-                Some(Value::String(mode)) if mode == "continue" => true,
-                Some(_) => return Err(bad("command.batch", "`onError` must be \"abort\" or \"continue\"")),
-            };
-            let label = string(p, "label").unwrap_or_else(|| "Batch".into());
-            let cmds: Vec<BatchStep> = match get(p, "commands") {
-                Some(Value::Array(a)) => {
-                    let mut out = Vec::new();
-                    for (i, c) in a.iter().enumerate() {
-                        let cmd =
-                            c.get("command").and_then(Value::as_str).ok_or_else(|| bad("command.batch", format!("step {i} has no `command`")))?;
-                        crate::batch::refuse_unknown_step_keys(i, c)?;
-                        let params = c.get("params").cloned().unwrap_or(json!({}));
-                        out.push(BatchStep { name: crate::batch::step_name(i, c)?, ..BatchStep::new(cmd, params) });
+        spec!(
+            "command.batch",
+            "Run several commands",
+            "{label?, onError?, dryRun? (true: run the steps on a copy of the file and return {dryRun: true, results} without changing anything; the ids are those the steps would make now), commands: [{command, params, as?}]} (one undo step) → one result per step, in order. Result shapes: a command that makes one layer answers {id} (node.create, shape.*, instance.create, component.create); one that may make several answers {ids: [..]} (edit.duplicate, edit.paste); a reference {\"$step\": n} or {\"$ref\": name} without `field` takes `id`, or the one id of an `ids` that holds one; edits answer {ok: true} or {ok: true, warnings}",
+            false,
+            |s, p| {
+                // `continue` rolls back only the failed steps and returns one outcome per step.
+                let continue_on_error = match get(p, "onError") {
+                    None => false,
+                    Some(Value::String(mode)) if mode == "abort" => false,
+                    Some(Value::String(mode)) if mode == "continue" => true,
+                    Some(_) => return Err(bad("command.batch", "`onError` must be \"abort\" or \"continue\"")),
+                };
+                let label = string(p, "label").unwrap_or_else(|| "Batch".into());
+                let cmds: Vec<BatchStep> = match get(p, "commands") {
+                    Some(Value::Array(a)) => {
+                        let mut out = Vec::new();
+                        for (i, c) in a.iter().enumerate() {
+                            let cmd =
+                                c.get("command").and_then(Value::as_str).ok_or_else(|| bad("command.batch", format!("step {i} has no `command`")))?;
+                            crate::batch::refuse_unknown_step_keys(i, c)?;
+                            let params = c.get("params").cloned().unwrap_or(json!({}));
+                            out.push(BatchStep { name: crate::batch::step_name(i, c)?, ..BatchStep::new(cmd, params) });
+                        }
+                        out
                     }
-                    out
+                    _ => return Err(bad("command.batch", "`commands` must be an array")),
+                };
+                if boolean(p, "dryRun") == Some(true) {
+                    return dry_run(s, &label, &cmds, continue_on_error);
                 }
-                _ => return Err(bad("command.batch", "`commands` must be an array")),
-            };
-            Ok(Value::Array(if continue_on_error { s.batch_continue(&label, &cmds)? } else { s.batch(&label, &cmds)? }))
-        }),
+                Ok(Value::Array(if continue_on_error { s.batch_continue(&label, &cmds)? } else { s.batch(&label, &cmds)? }))
+            }
+        ),
         spec!("edit.repeat", "Repeat last command", "{}", true, |s, _| {
             let Some((id, p)) = s.last_command.clone().filter(|(id, _)| id != "edit.repeat") else {
                 return Err(EngineError::Disabled("edit.repeat".into(), "nothing to repeat".into()));
@@ -689,6 +698,21 @@ pub fn specs() -> Vec<CommandSpec> {
             }
         }),
     ]
+}
+
+/// `command.batch {dryRun: true}`: the steps run on a copy of the file (its page, selection and
+/// the clipboard as they are), and their results come back; the file is not changed.
+fn dry_run(s: &Session, label: &str, cmds: &[BatchStep], continue_on_error: bool) -> Result<Value> {
+    let ds = s.ds()?;
+    let mut scratch = Session::with_document((*ds.doc).clone());
+    let copy = scratch.ds_mut()?;
+    copy.page = ds.page;
+    // The same file for the clipboard: a paste is a paste within it, not from another file.
+    copy.uid = ds.uid;
+    scratch.clipboard = s.clipboard.clone();
+    scratch.set_selection(s.selection());
+    let results = if continue_on_error { scratch.batch_continue(label, cmds)? } else { scratch.batch(label, cmds)? };
+    Ok(json!({"dryRun": true, "results": results}))
 }
 
 /// Repeating an in-line duplicate (`marked`) inserts the next copies after the last ones, in the

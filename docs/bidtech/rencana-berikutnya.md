@@ -91,10 +91,11 @@ Kesan umum: `batch` dengan `onError: continue`, `snapshot_save`, `place_asset` l
   - Ikon: `color` di `place_icon` sudah mewarnai semua layer (dites di engine); deskripsi kini menyebutnya, dan cara mewarnai ulang ikon yang sudah ada (`selection.colors` lalu `selection.setPaint`). Namespace `selection.` (hanya cat) dibuka untuk agen portal.
   - `node.set {anchor: origin|topLeft|center}` (di samping `props` atau di dalamnya): x/y menempatkan kotak yang terlihat dari layer yang diputar; `transform.scale` (pivot kiri atas) disebut di deskripsi `set_properties`.
   - Uji: tes engine 4.202 + 93, mcp, portal 80 + 84 (empat tes baru), clippy `-D warnings` engine dan portal, fmt.
-- [ ] **F2 — Bentuk hasil terdokumentasi (F-s6):**
-  - tiap perintah menyebut bentuk hasilnya di `list_commands`;
-  - `{"$ref"}` menerima `id` untuk hasil yang memiliki `ids` tunggal;
-  - `batch {dryRun: true}` menjalankan semuanya pada salinan dokumen dan mengembalikan hasil tanpa mengubah file.
+- [x] **F2 — Bentuk hasil dan dry run.** Selesai 2026-12-22.
+  - Referensi `$ref`/`$step` tanpa `field` mengambil satu-satunya id dari `{ids: [id]}` (edit.duplicate, edit.paste); bila `ids` berisi lebih dari satu, error menyebut `"ids"` atau `"ids/0"`.
+  - Deskripsi `command.batch` dan tool `batch` menyebut bentuk hasil: satu layer `{id}`, mungkin beberapa `{ids}`, edit `{ok}`/`{ok, warnings}`. (Bentuk hasil per perintah untuk seluruh ~800 perintah tidak dikerjakan; yang paling sering dipakai agen disebut di sini.)
+  - `batch {dryRun: true}` menjalankan langkah di salinan file (page, seleksi dan clipboard yang sama) dan mengembalikan `{dryRun: true, results}`; file tidak berubah.
+  - Uji: engine 4.204 + 93, mcp, portal 80 + 85, clippy `-D warnings`, fmt.
 - [ ] **F3 — Pemilih yang tidak salah sasaran (F-s5):**
   - `find_nodes {allPages: true}`;
   - pemilih jalur `"Beranda/Header/Judul"` dan nama di semua perintah yang menerima `ids`;

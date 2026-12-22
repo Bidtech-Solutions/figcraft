@@ -2044,3 +2044,26 @@ async fn an_agent_recolours_every_layer_of_a_placed_group_in_two_calls() {
     assert!(c["b"].as_f64().unwrap() > 0.6 && c["r"].as_f64().unwrap() < 0.1, "the new blue: {after}");
     assert_eq!(list[0]["targets"].as_array().map(Vec::len), Some(2), "on both layers: {after}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dry_run_batch_shows_its_results_and_leaves_the_file_alone() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let steps = json!([
+        {"command": "node.create", "params": {"type": "frame", "name": "Trial", "width": 10, "height": 10}},
+        {"command": "edit.duplicate", "params": {"ids": [{"$step": 0}]}},
+        {"command": "node.set", "params": {"ids": [{"$step": 1}], "name": "Trial copy"}}
+    ]);
+    let tried = tool(&w, &ada, &s, "batch", json!({"commands": steps, "dryRun": true})).await;
+    assert!(!failed(&tried), "{tried}");
+    let r = payload(&tried);
+    assert_eq!(r["dryRun"], json!(true), "{r}");
+    assert_eq!(r["results"].as_array().map(Vec::len), Some(3), "{r}");
+    assert_eq!(named(&w, &ada, &s, "Trial").await, 0, "nothing was made");
+    // The same steps for real: the duplicate's lone id is what the reference took.
+    let done = tool(&w, &ada, &s, "batch", json!({"commands": steps})).await;
+    assert!(!failed(&done), "{done}");
+    assert_eq!(named(&w, &ada, &s, "Trial copy").await, 1);
+}

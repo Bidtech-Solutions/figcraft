@@ -198,12 +198,20 @@ impl BatchScope {
         if self.failed.contains(&n) {
             return Err(fail(format!("references {who}, which failed")));
         }
+        let result = self.results.get(n).ok_or_else(|| fail(format!("{who} has no result")))?;
         let path = match o.get("field") {
+            // A command that makes one layer may answer `{ids: [id]}` (duplicate, paste): that id.
+            None if result.get("id").is_none() && result.get("ids").and_then(Value::as_array).is_some_and(|a| a.len() == 1) => "ids/0",
+            None if let Some(many) = result.get("ids").and_then(Value::as_array).filter(|_| result.get("id").is_none()) => {
+                return Err(fail(format!(
+                    "{who} made {} layers (`ids`): add \"field\": \"ids\" for all of them or \"ids/0\" for the first",
+                    many.len()
+                )));
+            }
             None => "id",
             Some(Value::String(f)) => f.as_str(),
             Some(_) => return Err(fail("`field` must be a string".into())),
         };
-        let result = self.results.get(n).ok_or_else(|| fail(format!("{who} has no result")))?;
         let value = lookup(result, path).map_err(|why| fail(format!("{who}'s result has no `{path}`{why}")))?;
         // Counted before copying: a few references to one big result can't multiply it.
         *left = left.checked_sub(weight(value, *left)).ok_or_else(|| fail("the references copy more than the batch may expand".into()))?;
@@ -288,6 +296,18 @@ mod expansion_tests {
         assert!(scope.resolve(&refs(4)).is_ok());
         let err = scope.resolve(&refs(200)).unwrap_err().to_string();
         assert!(err.contains("more than the batch may expand"), "{err}");
+    }
+
+    #[test]
+    fn a_reference_without_a_field_takes_the_one_id_a_step_answered_in_a_list() {
+        let steps = [BatchStep::new("a", json!({})), BatchStep::new("b", json!({})), BatchStep::new("c", json!({}))];
+        let mut scope = BatchScope::new(&steps).unwrap();
+        scope.push(json!({"ids": [7]}));
+        assert_eq!(scope.resolve(&json!({"$step": 0})).unwrap(), json!(7), "duplicate and paste answer {{ids: [id]}}");
+        scope.push(json!({"ids": [8, 9]}));
+        let err = scope.resolve(&json!({"$step": 1})).unwrap_err().to_string();
+        assert!(err.contains("made 2 layers") && err.contains("ids/0"), "several: the error says how to pick: {err}");
+        assert_eq!(scope.resolve(&json!({"$step": 1, "field": "ids"})).unwrap(), json!([8, 9]));
     }
 
     #[test]

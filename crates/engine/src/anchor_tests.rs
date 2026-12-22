@@ -33,3 +33,26 @@ fn a_rotated_layer_goes_where_its_box_is_asked_to_be() {
 
     assert!(s.execute("node.set", &json!({"ids": [card], "props": {"x": 0}, "anchor": "middle"})).is_err(), "an unknown anchor is refused");
 }
+
+#[test]
+fn a_dry_run_batch_answers_without_changing_the_file() {
+    let mut s = Session::new();
+    let before = s.doc().unwrap().clone();
+    let r = s
+        .execute(
+            "command.batch",
+            &json!({"dryRun": true, "commands": [
+                {"command": "node.create", "params": {"type": "frame", "name": "Try", "width": 10, "height": 10}},
+                {"command": "edit.duplicate", "params": {"ids": [{"$step": 0}]}},
+                {"command": "node.set", "params": {"ids": [{"$step": 1}], "name": "Copy"}}
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(r["dryRun"], json!(true));
+    let results = r["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3, "{r}");
+    assert!(results[0]["id"].is_u64() && results[1]["ids"][0].is_u64(), "{r}");
+    let doc = s.doc().unwrap();
+    assert_eq!(doc.nodes().count(), before.nodes().count(), "nothing was made");
+    assert!(s.execute("node.find", &json!({"name": "Try"})).unwrap()["total"] == json!(0), "not even the frame");
+}
