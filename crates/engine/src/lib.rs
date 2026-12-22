@@ -851,6 +851,8 @@ mod selection_behaviour_tests;
 #[cfg(test)]
 mod selection_depth_tests;
 #[cfg(test)]
+mod selector_tests;
+#[cfg(test)]
 mod server_files_tests;
 #[cfg(test)]
 mod server_kept_tests;

@@ -424,6 +424,9 @@ fn touched(args: &Value, result: Option<&Value>) -> Vec<u64> {
     out
 }
 
+/// The most layers a change's answer names ([`Worker::changed_layers`]).
+const CHANGED_LISTED: usize = 12;
+
 fn num_arg(args: &Value, key: &str) -> f64 {
     args.get(key).and_then(Value::as_f64).unwrap_or(0.0)
 }
@@ -444,6 +447,26 @@ fn op_id_schema() -> Value {
 
 /// `tools/list` as agents here see it: the offered tools, with `opId` on those that change the
 /// design and `document` described as the portal takes it.
+/// Where a tool takes a layer id (`ids`, `id`, `parent`, `root`), it also takes the layer's name
+/// or path ([`Worker::resolve_selectors`]): say so in its schema, so a client lets a string through.
+fn names_layers(t: &mut Value) {
+    let name = t.get("name").and_then(Value::as_str).unwrap_or("");
+    if matches!(name, "snapshot_restore" | "ask_user" | "brief_answers" | "list_commands") {
+        return;
+    }
+    let Some(props) = t.pointer_mut("/inputSchema/properties").and_then(Value::as_object_mut) else { return };
+    const ALSO: &str =
+        " A layer can also be named: \"Title\" (its whole name, when one layer has it) or a path from the screen down, \"Home/Header/Title\".";
+    for key in ["ids", "id", "parent", "root"] {
+        let Some(p) = props.get_mut(key) else { continue };
+        let slot = if key == "ids" { p.get_mut("items") } else { Some(&mut *p) };
+        let Some(slot) = slot.filter(|s| s.get("type") == Some(&json!("integer"))) else { continue };
+        slot["type"] = json!(["integer", "string"]);
+        let said = p.get("description").and_then(Value::as_str).unwrap_or("").to_string();
+        p["description"] = json!(format!("{said}{ALSO}").trim().to_string());
+    }
+}
+
 fn adjust_tool(t: &mut Value) {
     let name = t.get("name").and_then(Value::as_str).unwrap_or("").to_string();
     let Some(props) = t.pointer_mut("/inputSchema/properties").and_then(Value::as_object_mut) else { return };
@@ -753,6 +776,7 @@ impl Worker {
                     tools.extend(tidy::tools());
                     tools.extend(brief::tools());
                     tools.extend(ask::tools(&self.caps));
+                    tools.iter_mut().for_each(names_layers);
                 }
                 Some(r)
             }
@@ -923,6 +947,9 @@ impl Worker {
         if let Err(e) = self.own_document(&mut args) {
             return tool_error(id, e);
         }
+        if let Err(e) = self.resolve_selectors(name, &mut args) {
+            return tool_error(id, e);
+        }
         let clear = name == "screenshot" && render::wants_transparent(&mut args);
         if name == "screenshot" {
             let asked = args.get("maxSize").and_then(Value::as_f64).unwrap_or(SCREENSHOT_MAX);
@@ -993,6 +1020,12 @@ impl Worker {
             self.status_given = true;
         }
         if r.pointer("/result/isError") != Some(&json!(true)) {
+            let changed = self.changed_layers(args, &r);
+            if !changed.is_empty()
+                && let Some(content) = r.pointer_mut("/result/content").and_then(Value::as_array_mut)
+            {
+                content.push(json!({"type": "text", "text": json!({"layers": changed}).to_string()}));
+            }
             self.point_at(name, args, &r);
             if let Some(hint) = self.brief_hint(name)
                 && let Some(content) = r.pointer_mut("/result/content").and_then(Value::as_array_mut)
@@ -1001,6 +1034,81 @@ impl Worker {
             }
         }
         r
+    }
+
+    /// Layer names and paths (`"Home/Header/Title"`) where a call names layers: `ids`, `id`,
+    /// `parent`, `root` and `target`, at the top and in run_command's and each batch step's
+    /// `params`, become the ids they name. Several layers by one name is an error that lists them.
+    /// An `id` or `target` that names no layer is left as it is, for the commands whose ids are not
+    /// layers'.
+    fn resolve_selectors(&mut self, name: &str, args: &mut Value) -> Result<(), String> {
+        if matches!(name, "snapshot_restore" | "ask_user" | "brief_answers" | "list_commands") {
+            return Ok(());
+        }
+        let mut found = std::mem::take(args);
+        let r = (|| {
+            self.resolve_in(&mut found)?;
+            if let Some(params) = found.get_mut("params") {
+                self.resolve_in(params)?;
+            }
+            if let Some(steps) = found.get_mut("commands").and_then(Value::as_array_mut) {
+                for step in steps {
+                    if let Some(params) = step.get_mut("params") {
+                        self.resolve_in(params)?;
+                    }
+                }
+            }
+            Ok(())
+        })();
+        *args = found;
+        r
+    }
+
+    fn resolve_in(&mut self, obj: &mut Value) -> Result<(), String> {
+        let Some(o) = obj.as_object_mut() else { return Ok(()) };
+        for key in ["ids", "id", "parent", "root", "target"] {
+            let Some(v) = o.get_mut(key) else { continue };
+            let always = matches!(key, "ids" | "parent" | "root");
+            match v {
+                Value::Array(a) if key == "ids" => {
+                    for e in a.iter_mut() {
+                        self.resolve_value(e, true)?;
+                    }
+                }
+                _ => self.resolve_value(v, always)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// A layer name or path in `v` becomes its id; `strict`: naming no layer is an error too.
+    fn resolve_value(&mut self, v: &mut Value, strict: bool) -> Result<(), String> {
+        let Some(sel) = v.as_str().filter(|t| !t.trim().is_empty() && t.trim().parse::<u64>().is_err()) else { return Ok(()) };
+        match self.exec("node.resolve", &json!({"ids": [sel]})) {
+            Ok(r) => {
+                if let Some(id) = r.pointer("/ids/0") {
+                    *v = id.clone();
+                }
+                Ok(())
+            }
+            Err(e) if !strict && e.contains("no layer is named") => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The layers a successful change worked on, each with its name and path, so a wrong target
+    /// shows in the answer (at most [`CHANGED_LISTED`]; layers it deleted are left out).
+    fn changed_layers(&self, args: &Value, r: &Value) -> Vec<Value> {
+        let result = r.pointer("/result/content/0/text").and_then(Value::as_str).and_then(|t| serde_json::from_str::<Value>(t).ok());
+        let ids = touched(args, result.as_ref());
+        let h = self.headless.borrow();
+        let Ok(doc) = h.session.doc() else { return Vec::new() };
+        ids.into_iter()
+            .map(NodeId)
+            .filter(|id| doc.node(*id).is_some_and(|n| !n.is_page()))
+            .take(CHANGED_LISTED)
+            .map(|id| json!({"id": id.0, "name": doc.node(id).map(|n| n.name.as_str()), "path": figcraft_engine::cmd::edit::resolve::layer_path(doc, id)}))
+            .collect()
     }
 
     /// Warnings for the font families a call names that the server doesn't have: their text is

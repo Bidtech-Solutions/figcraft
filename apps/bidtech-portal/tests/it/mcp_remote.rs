@@ -2067,3 +2067,46 @@ async fn a_dry_run_batch_shows_its_results_and_leaves_the_file_alone() {
     assert!(!failed(&done), "{done}");
     assert_eq!(named(&w, &ada, &s, "Trial copy").await, 1);
 }
+
+/// The text parts of a tool's answer, parsed: the payload first, then what the portal added.
+fn parts(v: &Value) -> Vec<Value> {
+    v["result"]["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).filter_map(|t| serde_json::from_str(t).ok()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_names_a_layer_by_its_path_and_the_answer_says_which_layer_changed() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let made = tool(
+        &w,
+        &ada,
+        &s,
+        "batch",
+        json!({"commands": [
+            {"command": "node.create", "params": {"type": "frame", "name": "Beranda", "width": 400, "height": 400}},
+            {"command": "node.create", "params": {"type": "frame", "name": "Header", "parent": {"$step": 0}, "width": 400, "height": 80}},
+            {"command": "node.create", "params": {"type": "text", "name": "Judul", "text": "Halo", "parent": {"$step": 1}}},
+            {"command": "node.create", "params": {"type": "frame", "name": "Profil", "width": 400, "height": 400}},
+            {"command": "node.create", "params": {"type": "text", "name": "Judul", "text": "Profil", "parent": {"$step": 3}}}
+        ]}),
+    )
+    .await;
+    assert!(!failed(&made), "{made}");
+    let title = payload(&made)[2]["id"].as_u64().unwrap();
+
+    let set = tool(&w, &ada, &s, "set_properties", json!({"ids": ["Beranda/Header/Judul"], "props": {"opacity": 0.5}})).await;
+    assert!(!failed(&set), "{set}");
+    let said = parts(&set).into_iter().find_map(|p| p.get("layers").cloned()).unwrap_or_else(|| panic!("the answer names the layers: {set}"));
+    assert_eq!(said[0]["id"].as_u64(), Some(title), "{said}");
+    assert_eq!(said[0]["path"], "Beranda/Header/Judul", "{said}");
+
+    let both = tool(&w, &ada, &s, "set_properties", json!({"ids": ["Judul"], "props": {"opacity": 0.2}})).await;
+    assert!(failed(&both), "two layers are called Judul: the call is refused, nothing guessed: {both}");
+    assert!(both.to_string().contains("Profil/Judul"), "the refusal lists them: {both}");
+
+    let found = payload(&tool(&w, &ada, &s, "find_nodes", json!({"name": "judul"})).await);
+    let paths: Vec<&str> = found["layers"].as_array().unwrap().iter().filter_map(|l| l["path"].as_str()).collect();
+    assert!(paths.contains(&"Beranda/Header/Judul") && paths.contains(&"Profil/Judul"), "find_nodes gives the paths: {found}");
+}

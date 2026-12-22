@@ -21,6 +21,8 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 
 - [x] S1 (2026-12-22): upstream 0.21 sampai sebelum bump craft-libs digabung ke `main` dan dideploy; rincian di rencana.
 - [x] S2 (2026-12-23): sisa upstream (bump craft-libs, egui, winit; sampai `f684d94e3`) digabung ke `main`; rincian di rencana.
+- [x] F1, F2 (2026-12-22): screenshot transparan, petunjuk saat menulis ke folder, pewarnaan ulang ikon, `anchor` di `node.set`; referensi batch ke `ids` tunggal, bentuk hasil, `dryRun`.
+- [x] F3 (2026-12-23): layer lewat nama atau jalur (`node.resolve`), `find_nodes {allPages}`, jawaban perubahan menyebut layer yang diubah.
 
 
 **Link prototipe HTML dan brief desain gabungan** (disetujui operator 2026-12-13). Rincian, ukuran dan keputusan: arsip di bawah ("Arsip: rencana link prototipe HTML dan brief desain").

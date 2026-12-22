@@ -100,10 +100,13 @@ Kesan umum: `batch` dengan `onError: continue`, `snapshot_save`, `place_asset` l
   - Deskripsi `command.batch` dan tool `batch` menyebut bentuk hasil: satu layer `{id}`, mungkin beberapa `{ids}`, edit `{ok}`/`{ok, warnings}`. (Bentuk hasil per perintah untuk seluruh ~800 perintah tidak dikerjakan; yang paling sering dipakai agen disebut di sini.)
   - `batch {dryRun: true}` menjalankan langkah di salinan file (page, seleksi dan clipboard yang sama) dan mengembalikan `{dryRun: true, results}`; file tidak berubah.
   - Uji: engine 4.204 + 93, mcp, portal 80 + 85, clippy `-D warnings`, fmt.
-- [ ] **F3 — Pemilih yang tidak salah sasaran (F-s5):**
+- [x] **F3 — Pemilih yang tidak salah sasaran (F-s5):** Selesai 2026-12-23.
   - `find_nodes {allPages: true}`;
   - pemilih jalur `"Beranda/Header/Judul"` dan nama di semua perintah yang menerima `ids`;
   - setiap hasil perubahan menyebut nama dan jalur layer yang diubah, bukan hanya id, supaya salah sasaran langsung terlihat.
+  - Hasil: perintah engine baru `node.resolve {ids: [id | nama | jalur], allPages?}` (nama utuh tanpa beda huruf besar/kecil; jalur dari layar ke bawah, tiap langkah anak langsung atau, bila tidak ada, layer lebih dalam; nama yang berisi `/` seperti varian tetap kena). Nama yang dipakai beberapa layer ditolak dengan daftar id dan jalurnya, tidak ditebak. `node.find {allPages}` mengembalikan `pages` per page.
+  - Portal: `ids`, `parent`, `root` (wajib layer) serta `id` dan `target` (dibiarkan bila bukan nama layer) di argumen, di `params` `run_command` dan di tiap langkah `batch` diubah jadi id sebelum diteruskan; skema tool menerima string. Jawaban perubahan menambahkan `layers` (id, nama, jalur, maks. 12). `find_nodes` memberi `path` dan `page` tiap layer, dan `allPages`.
+  - Tes: engine `selector_tests` (jalur, nama dengan garis miring, nama ganda ditolak, cari lintas page), portal `an_agent_names_a_layer_by_its_path_and_the_answer_says_which_layer_changed`.
 - [ ] **F4 — `design.lint` (F-s1):**
   - teks terpotong (isi melebihi kotak saat ukuran tetap, atau terpotong oleh clip induk);
   - layer keluar dari frame;

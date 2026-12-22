@@ -20,6 +20,7 @@ pub mod design_images;
 pub mod generate_vector;
 mod props;
 pub mod rename_content;
+pub mod resolve;
 pub mod source_renditions;
 pub(crate) use props::font_warnings;
 pub(crate) use props::{edit_region_fills, fill_regions};
@@ -101,6 +102,10 @@ pub(crate) fn node_find(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v.as_u64().filter(|n| *n >= 1).ok_or_else(|| bad(cmd, "`depth` must be an integer from 1 (direct children only)"))? as usize,
     };
     let explicit = opt_id(cmd, p, "root")?;
+    let all_pages = boolean(p, "allPages").unwrap_or(false);
+    if all_pages && (explicit.is_some() || get(p, "screen").is_some()) {
+        return Err(bad(cmd, "`allPages` searches every page: leave out `root` and `screen`"));
+    }
     let root = match (get(p, "screen"), explicit) {
         (Some(_), Some(_)) => return Err(bad(cmd, "give `screen` or `root`, not both")),
         (Some(screen), None) => screen_on_page(cmd, s, screen)?,
@@ -109,38 +114,51 @@ pub(crate) fn node_find(s: &mut Session, p: &Value) -> Result<Value> {
     // A root or a screen was asked for: the search stayed inside it.
     let asked_root = (explicit.is_some() || get(p, "screen").is_some()).then_some(root);
     let doc = s.doc()?;
-    // Keep one child iterator per ancestor, not a materialised subtree or all pending siblings.
-    let mut stack = vec![doc.get(root)?.children.iter()];
+    // Every page, the one shown first, or only the root.
+    let roots: Vec<NodeId> =
+        if all_pages { std::iter::once(root).chain(doc.pages.iter().copied().filter(|p| *p != root)).collect() } else { vec![root] };
     let mut ids = Vec::new();
     let mut total = 0usize;
-    while let Some(children) = stack.last_mut() {
-        let Some(&id) = children.next() else {
-            stack.pop();
-            continue;
-        };
-        let n = doc.get(id)?;
-        if stack.len() < depth {
-            stack.push(n.children.iter());
+    let mut on_pages = Vec::new();
+    for root in roots {
+        let before = total;
+        // Keep one child iterator per ancestor, not a materialised subtree or all pending siblings.
+        let mut stack = vec![doc.get(root)?.children.iter()];
+        while let Some(children) = stack.last_mut() {
+            let Some(&id) = children.next() else {
+                stack.pop();
+                continue;
+            };
+            let n = doc.get(id)?;
+            if stack.len() < depth {
+                stack.push(n.children.iter());
+            }
+            if name.as_ref().is_some_and(|q| !fold(&n.name).contains(q))
+                || kind.as_ref().is_some_and(|q| !n.kind.type_name().eq_ignore_ascii_case(q))
+                || text.as_ref().is_some_and(|q| !matches!(&n.kind, NodeKind::Text(t) if fold(&t.characters).contains(q)))
+                || component.as_ref().is_some_and(
+                    |q| !matches!(&n.kind, NodeKind::Instance { component, .. } if doc.node(*component).is_some_and(|c| fold(&c.name).contains(q))),
+                )
+                || orphaned.is_some_and(|want| !matches!(&n.kind, NodeKind::Instance { component, .. } if doc.contains(*component) != want))
+            {
+                continue;
+            }
+            total += 1;
+            if ids.len() < limit {
+                ids.push(id);
+            }
         }
-        if name.as_ref().is_some_and(|q| !fold(&n.name).contains(q))
-            || kind.as_ref().is_some_and(|q| !n.kind.type_name().eq_ignore_ascii_case(q))
-            || text.as_ref().is_some_and(|q| !matches!(&n.kind, NodeKind::Text(t) if fold(&t.characters).contains(q)))
-            || component.as_ref().is_some_and(
-                |q| !matches!(&n.kind, NodeKind::Instance { component, .. } if doc.node(*component).is_some_and(|c| fold(&c.name).contains(q))),
-            )
-            || orphaned.is_some_and(|want| !matches!(&n.kind, NodeKind::Instance { component, .. } if doc.contains(*component) != want))
-        {
-            continue;
-        }
-        total += 1;
-        if ids.len() < limit {
-            ids.push(id);
+        if all_pages && total > before {
+            on_pages.push(json!({"id": root, "name": doc.get(root)?.name, "total": total - before}));
         }
     }
     let mut out = json!({"ids": ids, "total": total});
-    // Without a root only the page shown was searched: say which, and how many pages were not, so
-    // a layer on another page isn't taken for missing (#3930).
-    if asked_root.is_none() {
+    if all_pages {
+        // Which page each match is on: the ids come page by page, in this order.
+        out["pages"] = json!(on_pages);
+    } else if asked_root.is_none() {
+        // Without a root only the page shown was searched: say which, and how many pages were not, so
+        // a layer on another page isn't taken for missing (#3930).
         out["page"] = json!({"id": root, "name": doc.get(root)?.name, "otherPages": doc.pages.len().saturating_sub(1)});
     }
     Ok(out)
@@ -491,9 +509,16 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "node.find",
             "Find layers",
-            "{root? (strict descendants; default current page) | screen? (a top-level frame of the page shown, by id or name: look inside it), depth? (how many levels below the root: 1 = direct children), name?, type? (canonical layer type), text?, component? (main component name), orphaned?: bool (instances without a main if true, with a main if false), limit? (0-10000; default 100)}: every filter must match; name, text and component are case-insensitive substrings, type is exact (any case); returns {ids, total, page? {id, name, otherPages} (without root: the page searched, and how many others were not; pass a page id as root to search it)} and does not select",
+            "{root? (strict descendants; default current page) | screen? (a top-level frame of the page shown, by id or name: look inside it), depth? (how many levels below the root: 1 = direct children), name?, type? (canonical layer type), text?, component? (main component name), orphaned?: bool (instances without a main if true, with a main if false), limit? (0-10000; default 100), allPages?: bool (every page, the one shown first; not with root or screen)}: every filter must match; name, text and component are case-insensitive substrings, type is exact (any case); returns {ids, total, page? {id, name, otherPages} (without root: the page searched, and how many others were not; pass a page id as root to search it), pages? [{id, name, total}] (allPages: the pages with matches, in the order their ids come)} and does not select",
             false,
             node_find
+        ),
+        spec!(
+            "node.resolve",
+            "Resolve layers",
+            "{ids: [id | name | path] (a name matches a whole layer name in any case; a path goes from the screen down, \"Home/Header/Title\", each step a child or, when no child has that name, a layer deeper inside), allPages?: bool (search every page, the one shown first)} → {ids, layers [{id, name, path, page? (when not the page shown)}]}; a name that several layers have is an error listing them",
+            false,
+            resolve::node_resolve
         ),
         spec!(
             "node.reparent",

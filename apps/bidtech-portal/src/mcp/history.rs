@@ -47,7 +47,7 @@ pub(super) fn tools() -> Vec<Value> {
         json!({
             "name": "find_nodes",
             "title": "Find layers",
-            "description": "Find layers of the open file by name, type, text or main component (case-insensitive parts of them; type exact), on the current page, inside `root`, or inside one screen (`screen`: a top-level frame by id or name), at most `depth` levels down. Returns each layer's id, name, type, bounds, parent and screen (the top-level frame it is on; the first 200), and how many matched.",
+            "description": "Find layers of the open file by name, type, text or main component (case-insensitive parts of them; type exact), on the current page, inside `root`, or inside one screen (`screen`: a top-level frame by id or name), at most `depth` levels down, or on every page (`allPages`). Returns each layer's id, name, path (\"Screen/Header/Title\": the same path works in place of an id in `ids`), type, bounds, parent, screen (the top-level frame it is on) and page when it is not the page shown (the first 200), and how many matched.",
             "inputSchema": {"type": "object", "properties": {
                 "name": {"type": "string"},
                 "type": {"type": "string", "description": "a layer type, e.g. FRAME, TEXT, INSTANCE"},
@@ -57,6 +57,7 @@ pub(super) fn tools() -> Vec<Value> {
                 "screen": {"description": "instead of root: a top-level frame of the page shown, by id or name (exact, else the only one containing it)"},
                 "depth": {"type": "integer", "description": "how many levels below the root or screen (1 = its direct children; default any)"},
                 "limit": {"type": "integer", "description": "the most to return (default 100, at most 10000)"},
+                "allPages": {"type": "boolean", "description": "search every page, the one shown first (not with root or screen); `pages` says how many matched on each"},
             }, "additionalProperties": false},
             "annotations": annotations("Find layers", true, true),
         }),
@@ -169,7 +170,7 @@ impl Worker {
 
     fn find_nodes(&mut self, args: &Value) -> Result<Value, String> {
         let mut p = json!({});
-        for key in ["name", "type", "text", "component", "root", "screen", "depth", "limit"] {
+        for key in ["name", "type", "text", "component", "root", "screen", "depth", "limit", "allPages"] {
             if let Some(v) = args.get(key).filter(|v| !v.is_null()) {
                 p[key] = v.clone();
             }
@@ -178,6 +179,7 @@ impl Worker {
         let ids: Vec<u64> = found.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
         let h = self.headless.borrow();
         let doc = h.session.doc().map_err(|e| e.to_string())?;
+        let shown = h.session.page().ok();
         let layers: Vec<Value> = ids
             .iter()
             .take(FIND_DETAILS)
@@ -186,7 +188,11 @@ impl Worker {
                 let mut v = json!({"id": id});
                 if let Some(node) = doc.node(n) {
                     v["name"] = json!(node.name);
+                    v["path"] = json!(figcraft_engine::cmd::edit::resolve::layer_path(doc, n));
                     v["type"] = json!(node.kind.type_name());
+                    if let Some(page) = doc.page_of(n).filter(|p| Some(*p) != shown).and_then(|p| doc.node(p)) {
+                        v["page"] = json!({"id": page.id.0, "name": page.name});
+                    }
                     if let Some(parent) = node.parent.and_then(|p| doc.node(p)) {
                         v["parent"] = json!({"id": parent.id.0, "name": parent.name});
                     }
@@ -205,6 +211,11 @@ impl Worker {
         let mut out = json!({"layers": layers, "total": found.get("total").cloned().unwrap_or(json!(ids.len()))});
         if ids.len() > FIND_DETAILS {
             out["moreIds"] = json!(ids[FIND_DETAILS..]);
+        }
+        for key in ["pages", "page"] {
+            if let Some(v) = found.get(key) {
+                out[key] = v.clone();
+            }
         }
         Ok(out)
     }
