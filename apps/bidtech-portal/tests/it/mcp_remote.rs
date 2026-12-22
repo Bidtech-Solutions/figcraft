@@ -2114,6 +2114,9 @@ async fn an_agent_names_a_layer_by_its_path_and_the_answer_says_which_layer_chan
 #[tokio::test(flavor = "multi_thread")]
 async fn lint_tells_an_agent_what_is_broken_on_its_screen() {
     let w = web();
+    // The machine's fonts are indexed: the image installs the brand typefaces there, and a portal
+    // that skipped them drew Plus Jakarta Sans and the others with a stand-in.
+    assert!(figcraft_text::system_fonts_scanned(), "the portal indexes the fonts installed on its machine");
     let ada = token_for(&w, "ada@example.com").await;
     let s = initialize(&w, &ada).await;
     assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));

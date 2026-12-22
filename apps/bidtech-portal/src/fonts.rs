@@ -97,10 +97,11 @@ pub fn remove(db: &Db, blobs: &dyn Blobs, user: i64, id: &str) -> Result<bool> {
 /// Load every library font into this process's fonts; the families loaded. A font whose file
 /// can't be read is skipped with a log line, so one bad file doesn't stop the portal.
 pub fn load_all(db: &Db, blobs: &dyn Blobs) -> Result<Vec<String>> {
-    // The portal draws only the embedded fonts and these: it never indexes the machine's own, so
-    // the fonts it has are all known once these are loaded, and a family outside them is missing
+    // The machine's fonts first: the image installs Bidtech's brand typefaces there
+    // (packaging/bidtech/fonts.lock). Indexed now rather than when a file first loads, so every
+    // font the portal has is known from the start, and a family outside them is missing
     // (design.lint's type.missing-font), not merely not scanned yet.
-    figcraft_text::opt_out_of_system_fonts();
+    figcraft_text::scan_system_fonts();
     let mut families = Vec::new();
     for f in db.fonts()? {
         match blobs.get(&blob_key(&f.id)) {
