@@ -92,11 +92,10 @@ Kesan umum: `batch` dengan `onError: continue`, `snapshot_save`, `place_asset` l
   - layer keluar dari frame;
   - font yang hilang atau diganti.
   - Bergabung dengan aturan `design.audit` yang sudah ada dan tersedia di portal.
-- [ ] **F5 — Ekspor ke URL privat sementara (F-s2):**
-  - `export_assets {link: true}` di portal menyimpan hasilnya di blob dan mengembalikan URL bertanda tangan yang kedaluwarsa (misalnya 24 jam), hanya untuk pemilik sesi;
-  - batas ukuran dan jumlah;
-  - dibersihkan otomatis.
-  - Ini tindakan yang terlihat dari luar, jadi masa berlaku dan aksesnya diputuskan operator sebelum dibangun.
+- [ ] **F5 — Ekspor ke URL sementara (F-s2):**
+  - `export_assets {link: true}` di portal menyimpan hasilnya di blob dan mengembalikan URL acak yang tidak bisa ditebak.
+  - **Keputusan operator (2026-12-22):** siapa pun yang memegang link bisa membukanya, tanpa login (agar Google Docs dan layanan lain bisa mengambil gambarnya). Link berlaku **24 jam**, lalu filenya dihapus otomatis.
+  - Ada batas ukuran per file dan jumlah per sesi. Header `Cache-Control: private, no-transform` dan `X-Robots-Tag: noindex`. Deskripsi tool menyebut bahwa link bersifat publik selama 24 jam.
 - [ ] **F6 — Salin lintas file (F-s3):**
   - clipboard layer per sesi agen yang bertahan antar `open_file`, membawa gambar, komponen lokal (jadi salinan atau tetap tertaut ke library) dan style.
   - Perubahan upstream "copy style/variables between files" (Jalur S) dipakai sebagai dasar.
@@ -114,11 +113,10 @@ Kesan umum: `batch` dengan `onError: continue`, `snapshot_save`, `place_asset` l
 3. S2 (bump craft-libs/egui).
 4. F3, F4.
 5. F6, F7, F8.
-6. F5 setelah keputusan operator soal masa berlaku dan akses link.
+6. F5.
 7. S3, dan setelahnya sinkron upstream rutin.
 
 Perkiraan kasar: 3–5 minggu.
 
 ## Perlu keputusan operator
-- F5: masa berlaku URL ekspor dan siapa yang boleh membukanya (hanya pemilik sesi, atau siapa pun yang memegang link).
 - Jadwal sinkron upstream rutin (mingguan atau dua mingguan).
