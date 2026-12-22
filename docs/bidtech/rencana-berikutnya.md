@@ -49,7 +49,12 @@ Setiap langkah mengikuti alur di `AGENT-HANDOFF.md`: build, uji lokal (tes Rust,
 
 ### Langkah
 
-- [ ] **S1 — Merge sampai sebelum bump craft-libs.**
+- [x] **S1 — Merge sampai sebelum bump craft-libs.** Selesai 2026-12-22 (`b44aca578`, deploy run 51070773363 hijau).
+  - 360 commit sampai `04a36a36b`. Lima konflik diselesaikan dengan perilaku Bidtech dipertahankan: deskripsi ekspor HTML dan `unclipped` (`file.rs`), device bars di presenter berdampingan dengan outline fokus hotspot upstream (`player.rs`), tes kedua sisi (`present/tests.rs`), `var_create` tetap `pub(crate)`, parity checklist dibuat ulang. Workflow upstream dikeluarkan oleh `sync-upstream.sh <commit>`.
+  - Ditemukan dan diperbaiki: build native `figcraft-web` (untuk tesnya) gagal karena pemuat font prototipe portal; kini hanya untuk wasm. Tes Playwright undangan usang sejak 12 Des (dua elemen `status`).
+  - Uji lokal: `cargo check --workspace --all-targets`, fmt, clippy server+portal `-D warnings`, clippy figcraft-web native dan wasm, tes doc/format/engine/mcp/ui-egui/server/portal/web (sekitar 8.000 tes; tes waktu template dan `figcraft-format` paralel gagal karena VM Docker 6 GB, lulus saat diulang sendiri/serial), `xtask layers/parity/assets`, wasm 36,0 MB (batas 40 MiB), Playwright 11/11 + 1 setelah restart di stack lokal (setelah data lokal yang usang dihapus).
+  - CI: push image ke GHCR gagal sekali (`unknown blob`, gangguan registry); job diulang, lalu deploy hijau.
+  - Production: `/healthz` 200, login dan pengalihan editor normal. Link `/e14e0abb` mengalihkan ke page yang sudah dihapus dari file MasterSewa dan menampilkan pesan "page-nya dihapus" (perilaku A12, bukan regresi; link perlu dibuat ulang). **Belum diuji di production:** editor, prototipe link yang hidup dan alur MCP (konektor MCP sesi ini belum diotorisasi, tidak ada kredensial).
   - Merge upstream sampai commit tepat sebelum `deps: craft-libs at storytold/craft-libs#10106 (craft-agent)`, lewat `packaging/bidtech/dev/sync-upstream.sh <commit>` langsung di `main` (keputusan operator 2026-12-22: semua pekerjaan di `main`).
   - Selesaikan konflik, lalu jalankan `cargo fmt`, clippy dan tes untuk engine, doc, format, mcp, ui-egui dan bidtech-portal.
   - Jalankan juga `cargo xtask layers`, `cargo xtask parity`, `cargo check -p figcraft-web --target wasm32-unknown-unknown`, Playwright `tests/e2e-bidtech` dan contoh guide portal.

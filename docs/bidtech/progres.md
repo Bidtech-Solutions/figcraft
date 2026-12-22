@@ -19,6 +19,8 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 
 **Rencana aktif:** [rencana-berikutnya.md](rencana-berikutnya.md) (sinkron upstream 0.21 dan evaluasi MCP kedua, disetujui operator 2026-12-22). Checklist di bawah ini adalah rencana sebelumnya yang sudah selesai.
 
+- [x] S1 (2026-12-22): upstream 0.21 sampai sebelum bump craft-libs digabung ke `main` dan dideploy; rincian di rencana.
+
 
 **Link prototipe HTML dan brief desain gabungan** (disetujui operator 2026-12-13). Rincian, ukuran dan keputusan: arsip di bawah ("Arsip: rencana link prototipe HTML dan brief desain").
 - [x] 0. Rencana dicatat.
