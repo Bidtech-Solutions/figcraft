@@ -57,10 +57,10 @@ const GUIDES: &[Guide] = &[
    - Spacing from one scale (8, 16, 24, 32 …). Anything that repeats: one component (`component.create`), then `instance.create`.
    - A step's answer is reachable by later steps: `{"$ref": "name"}` (its id) or `{"$ref": "name", "field": "ids/0"}`.
    - A layer that already exists can be named instead of its id: `"ids": ["Beranda/Header/Judul"]` (a path from the screen down) or its whole name when only one layer has it. A name several layers share is refused with the list. Every change answers with `layers`: the id, name and path of what it changed: check it is the layer you meant.
-4. Check: `run_command design.lint {"ids": [<frame>]}` names what is broken (text cut off or overflowing its box, layers outside their screen or clipped away, a font the server lacks, low contrast); then `screenshot {"id": <frame>}` (1400 px at most; `render_start`/`render_result` for long pages), `find_nodes` (`allPages: true` for every page), `compare_reference` against a picture of what it should be.
+4. Check: `run_command design.lint {"ids": [<frame>]}` names what is broken (text cut off or overflowing its box, layers outside their screen or clipped away, a font the server lacks, low contrast); then `screenshot {"ids": [<frame>]}` (1400 px at most; `render_start`/`render_result` for long pages), `find_nodes` (`allPages: true` for every page), `compare_reference` against a picture of what it should be.
 5. Saving is automatic: `saved: true`, or `saved: "pending"` (on its way; carry on — a later answer says when it is saved, or `failed` with why).
 6. Speed: the calls of one session run one after another. Put work in one `batch` or in the `items` of `place_svg`, `place_icon` and `place_image_url`. `durationMs` in each answer is the server's time; the rest is the network.
-7. Retrying: give a call that changes the design an `opId`; the same `opId` again returns the first answer instead of running twice.
+7. Retrying: give a call that changes the design an `opId`; the same `opId` again returns the first answer instead of running twice. After a long pause or a connection error, `ping` says whether the session is alive and which file it has open; a session the server lost (it restarted) goes on with the same id, on the file you opened last. A server that is full answers 503 with `Retry-After`: wait that long.
 8. Fonts: `run_command text.fonts` lists what the server has; a call naming another family answers with a warning. `measure_text` sizes text before you size its box.
 "##,
     },
@@ -146,6 +146,7 @@ Put all of a flow's interactions in **one** `batch` (one undo step).
 1. `run_command proto.flow.add {"start": <first screen>, "name": "Login"}`.
 2. `get_node {"id": <button>}` shows its `interactions`; `inspect_document` shows the page's `flows`.
 3. `run_command proto.link {"start": <first screen>}` gives a link that presents it from there; people open it from the file.
+4. A picture of a screen on a device, for a deck or a store page: `run_command mockup.place {"device": "iphone", "screen": <frame>}` (android, ipad, macbook, desktop or a device's name; `bars: false` without the status bar) puts the device beside the frame with the screen on it. A screen that is a component stays live on it; another frame goes on as a picture of it now, so place it again after changing it.
 
 ## A login flow, for example
 Screens: Login, Login — error, Forgot password, Home. On Login: the "Sign in" button navigates to Home (or, with a variable and `conditional`, to Login — error after a wrong password); "Forgot password?" navigates to Forgot password; there, "Back" goes back. Mark Login as the flow's start.

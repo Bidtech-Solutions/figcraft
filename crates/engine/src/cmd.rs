@@ -12,6 +12,7 @@ pub mod image;
 pub mod layout;
 pub mod library;
 pub mod lists;
+pub mod mockup;
 pub mod page;
 pub mod projects;
 pub mod props;
@@ -104,6 +105,7 @@ fn registry() -> &'static Registry {
         list.extend(variables_io::specs());
         list.extend(crate::assets::variable_suggest::specs());
         list.extend(component::specs());
+        list.extend(mockup::specs());
         list.extend(library::specs());
         list.extend(proto::specs());
         list.extend(proto_actions::specs());

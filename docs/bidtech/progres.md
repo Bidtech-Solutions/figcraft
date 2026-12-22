@@ -25,6 +25,8 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 - [x] F3 (2026-12-23): layer lewat nama atau jalur (`node.resolve`), `find_nodes {allPages}`, jawaban perubahan menyebut layer yang diubah.
 - [x] F4 (2026-12-23): `design.lint` dan aturan teks terpotong, layer keluar layar, font hilang.
 - [x] F6 (2026-12-23): clipboard agen bertahan antar `open_file`; tempel di file lain membawa gambar dan komponen yang ikut disalin.
+- [x] F7 (2026-12-23): `mockup.place` menaruh layar di perangkat (iPhone, Android, iPad, MacBook, desktop) sebagai komponen dengan slot layar.
+- [x] F8 (2026-12-23): tool `ping`, sesi agen berlanjut setelah portal restart (file terakhir disimpan di database), `Retry-After` saat server penuh.
 
 
 **Link prototipe HTML dan brief desain gabungan** (disetujui operator 2026-12-13). Rincian, ukuran dan keputusan: arsip di bawah ("Arsip: rencana link prototipe HTML dan brief desain").

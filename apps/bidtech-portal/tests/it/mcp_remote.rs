@@ -2169,3 +2169,81 @@ async fn what_an_agent_copied_in_one_file_pastes_in_the_next() {
     let main = comps.as_array().unwrap().iter().find(|c| c["name"] == "Tombol").unwrap_or_else(|| panic!("{comps}")).clone();
     assert_eq!(main["instances"], json!(1), "{comps}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_puts_a_screen_on_a_phone() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let made = tool(
+        &w,
+        &ada,
+        &s,
+        "batch",
+        json!({"commands": [
+            {"command": "node.create", "params": {"type": "frame", "name": "Beranda", "width": 402, "height": 874, "props": {"fill": "#FFFFFF"}}}
+        ]}),
+    )
+    .await;
+    let screen = payload(&made)[0]["id"].as_u64().unwrap_or_else(|| panic!("{made}"));
+    let placed = tool(&w, &ada, &s, "run_command", json!({"command": "mockup.place", "params": {"device": "iphone", "screen": "Beranda"}})).await;
+    assert!(!failed(&placed), "{placed}");
+    let r = payload(&placed);
+    assert_eq!(r["content"], "picture", "{r}");
+    assert_ne!(r["id"].as_u64(), Some(screen), "a new layer beside the screen: {r}");
+    let shot = tool(&w, &ada, &s, "screenshot", json!({"ids": [r["id"]]})).await;
+    assert!(!failed(&shot), "the mockup draws: {shot}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ping_says_whether_the_session_is_alive_and_what_it_has_open() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    let before = payload(&tool(&w, &ada, &s, "ping", json!({})).await);
+    assert_eq!(before["ok"], json!(true), "{before}");
+    assert!(before["file"].is_null(), "nothing open yet: {before}");
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let after = payload(&tool(&w, &ada, &s, "ping", json!({})).await);
+    assert_eq!(after["file"], json!(w.f.file), "{after}");
+    assert!(after.get("saved").is_some(), "it says whether the changes are saved: {after}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_the_server_lost_goes_on_with_its_file_and_one_closed_on_purpose_does_not() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    // As after a restart: the server forgets the session, the client still has its id.
+    assert!(w.forget_mcp(&s), "the session was open");
+    let mut waited = 0;
+    while w.mcp_open() > 0 && waited < 100 {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        waited += 1;
+    }
+    let found = tool(&w, &ada, &s, "find_nodes", json!({})).await;
+    assert!(!failed(&found), "the same id goes on: {found}");
+    assert!(found.to_string().contains("opened"), "on the file the connection had open: {found}");
+
+    // Closed by its client: it stays closed.
+    let close =
+        Request::builder().method(Method::DELETE).uri("/mcp").header(header::AUTHORIZATION, format!("Bearer {ada}")).header("mcp-session-id", &s);
+    assert_eq!(w.send(close.body(Body::empty()).unwrap()).await.status(), StatusCode::NO_CONTENT);
+    let call = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "ping", "arguments": {}}});
+    assert_eq!(post_json(&w, "/mcp", &call, Some(&ada), Some(&s)).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_server_says_when_to_try_again() {
+    let w = web_with(&[("PORTAL_MCP_SESSIONS", "1")], None);
+    let ada = token_for(&w, "ada@example.com").await;
+    let cy = token_for(&w, "cy@example.com").await;
+    let _first = initialize(&w, &ada).await;
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "Claude Code"}}});
+    let r = post_json(&w, "/mcp", &init, Some(&cy), None).await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let after: u64 = r.headers().get(header::RETRY_AFTER).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).expect("Retry-After");
+    assert!(after > 0);
+}

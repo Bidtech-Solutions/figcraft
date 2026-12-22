@@ -667,6 +667,8 @@ mod menu_gaps_tests;
 #[cfg(test)]
 mod mind_map_handle_tests;
 #[cfg(test)]
+mod mockup_tests;
+#[cfg(test)]
 mod motion_svg_tests;
 #[cfg(test)]
 mod motion_video_tests;

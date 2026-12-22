@@ -325,6 +325,9 @@ CREATE TABLE proto_builds (
     // 13: a brief's version, so a change made from an older one is refused.
     r"
 ALTER TABLE briefs ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
+", // 14: the file each agent connection opened last, so its sessions find it after a restart.
+    r"
+ALTER TABLE oauth_grants ADD COLUMN last_file TEXT;
 ",
 ];
 
@@ -1646,6 +1649,21 @@ impl Db {
 
     /// The live grant a token of `kind` stands for: unexpired, the grant not revoked, its account
     /// enabled. An access token also marks the grant used.
+    /// Remember `file` as the one agent connection `grant` opened last.
+    pub fn set_grant_file(&self, grant: i64, file: &str) -> Result<()> {
+        self.c().execute("UPDATE oauth_grants SET last_file = ?2 WHERE id = ?1", params![grant, file]).map_err(sql)?;
+        Ok(())
+    }
+
+    /// The file agent connection `grant` opened last, if it opened one.
+    pub fn grant_file(&self, grant: i64) -> Result<Option<String>> {
+        self.c()
+            .query_row("SELECT last_file FROM oauth_grants WHERE id = ?1", params![grant], |r| r.get::<_, Option<String>>(0))
+            .optional()
+            .map(Option::flatten)
+            .map_err(sql)
+    }
+
     pub fn token_grant(&self, token: &str, kind: &str) -> Result<Option<OAuthGrant>> {
         let id: Option<i64> = self
             .c()

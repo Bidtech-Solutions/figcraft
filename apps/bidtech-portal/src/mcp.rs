@@ -141,6 +141,7 @@ const ALLOWED_PREFIXES: &[&str] = &[
     "instance.",
     "layers.",
     "layout.",
+    "mockup.",
     "motion.",
     "node.",
     "object.",
@@ -238,6 +239,13 @@ fn annotations(title: &str, read_only: bool, idempotent: bool) -> Value {
 /// The tools the portal answers itself.
 fn portal_tools() -> Vec<Value> {
     vec![
+        json!({
+            "name": "ping",
+            "title": "Check the connection",
+            "description": "A quick check that the portal answers and this session is alive: the file it has open (none yet: open_file, or the next call opens the one this connection opened last) and whether your changes are saved. It costs nothing and changes nothing; use it after a long pause or an error about the connection.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "annotations": annotations("Check the connection", true, true),
+        }),
         json!({
             "name": "list_files",
             "title": "List files",
@@ -879,6 +887,7 @@ impl Worker {
 
     fn run_tool(&mut self, id: &Value, name: &str, mut args: Value, msg: &mut Value) -> Value {
         let portal = match name {
+            "ping" => Some(Ok(self.ping())),
             "list_files" => Some(self.list_files(&args)),
             "create_file" => Some(self.create_file(&args)),
             "open_file" => Some(self.open_file(&args)),
@@ -922,14 +931,14 @@ impl Worker {
             let open = match (wanted, &self.file) {
                 (Some(w), Some(f)) if &w == f => None,
                 (Some(w), _) => Some(w),
-                (None, None) => self.app.mcp.last_file(self.grant),
+                (None, None) => self.app.mcp.last_file(&self.app.db, self.grant),
                 (None, Some(_)) => None,
             };
             if let Some(file) = open {
                 match self.join(&file) {
                     Ok(_) => {
                         let _ = self.app.db.audit(Some(self.user), "agent opened file", &file, &self.agent);
-                        self.app.mcp.remember(self.grant, &file);
+                        self.app.mcp.remember(&self.app.db, self.grant, &file);
                         log::info!("mcp {}: opened file {file} for a {name} call", self.tag);
                         self.opened = Some(file);
                     }
@@ -1037,10 +1046,10 @@ impl Worker {
     }
 
     /// Layer names and paths (`"Home/Header/Title"`) where a call names layers: `ids`, `id`,
-    /// `parent`, `root` and `target`, at the top and in run_command's and each batch step's
-    /// `params`, become the ids they name. Several layers by one name is an error that lists them.
-    /// An `id` or `target` that names no layer is left as it is, for the commands whose ids are not
-    /// layers'.
+    /// `parent`, `root`, `target`, `screen`, `start` and `component`, at the top and in
+    /// run_command's and each batch step's `params`, become the ids they name. Several layers by
+    /// one name is an error that lists them. Any of them but `ids`, `parent` and `root` that names
+    /// no layer is left as it is, for the commands whose values there are not layers'.
     fn resolve_selectors(&mut self, name: &str, args: &mut Value) -> Result<(), String> {
         if matches!(name, "snapshot_restore" | "ask_user" | "brief_answers" | "list_commands") {
             return Ok(());
@@ -1066,7 +1075,7 @@ impl Worker {
 
     fn resolve_in(&mut self, obj: &mut Value) -> Result<(), String> {
         let Some(o) = obj.as_object_mut() else { return Ok(()) };
-        for key in ["ids", "id", "parent", "root", "target"] {
+        for key in ["ids", "id", "parent", "root", "target", "screen", "start", "component"] {
             let Some(v) = o.get_mut(key) else { continue };
             let always = matches!(key, "ids" | "parent" | "root");
             match v {
@@ -1541,6 +1550,24 @@ impl Worker {
         Ok(json!({"id": id, "name": name}))
     }
 
+    /// `ping`: whether the session has a file open, which, and whether its changes are saved.
+    fn ping(&mut self) -> Value {
+        let Some(file) = self.file.clone() else {
+            let last = self.app.mcp.last_file(&self.app.db, self.grant);
+            return json!({"ok": true, "file": null, "lastFile": last});
+        };
+        self.poll();
+        let mut v = json!({"ok": true, "file": file});
+        if let Some(name) = self.app.db.file(&file).ok().flatten().map(|f| f.name) {
+            v["name"] = json!(name);
+        }
+        if let (Value::Object(status), Some(o)) = (self.save_status(), v.as_object_mut()) {
+            o.extend(status);
+        }
+        self.status_given = true;
+        v
+    }
+
     fn open_file(&mut self, args: &Value) -> Result<Value, String> {
         let file = args.get("file").and_then(Value::as_str).ok_or("`file` must be a file id")?.to_string();
         if let Some(label) = args.get("as").and_then(Value::as_str) {
@@ -1549,7 +1576,7 @@ impl Worker {
         }
         let (role, name) = self.join(&file)?;
         self.app.db.audit(Some(self.user), "agent opened file", &file, &self.agent)?;
-        self.app.mcp.remember(self.grant, &file);
+        self.app.mcp.remember(&self.app.db, self.grant, &file);
         Ok(json!({"file": file, "name": name, "access": role.id(), "document": format!("{}{file}", Session::FILE_LINK_PREFIX)}))
     }
 
@@ -1684,6 +1711,9 @@ struct Handle {
     used: Instant,
 }
 
+/// How many sessions ended on purpose are remembered, so they don't start again.
+const ENDED_KEPT: usize = 4096;
+
 /// The MCP sessions open now.
 #[derive(Default)]
 pub struct Sessions {
@@ -1691,6 +1721,9 @@ pub struct Sessions {
     /// The file each agent connection (grant) opened last: a session of it that hasn't opened one
     /// works on that ([`Worker::tool`]).
     last: Mutex<HashMap<i64, String>>,
+    /// Sessions ended on purpose since the portal started (closed by their client, or the quietest
+    /// past a person's limit), latest last: those don't start again ([`Sessions::resume`]).
+    ended: Mutex<std::collections::VecDeque<String>>,
     /// Renders running now, across sessions ([`RENDERS_AT_ONCE`]).
     renders: Mutex<usize>,
     render_done: Condvar,
@@ -1727,21 +1760,51 @@ impl Sessions {
     }
 
     /// Remember `file` as the one agent connection `grant` opened last.
-    fn remember(&self, grant: i64, file: &str) {
+    fn remember(&self, db: &crate::db::Db, grant: i64, file: &str) {
         self.last.lock().unwrap_or_else(PoisonError::into_inner).insert(grant, file.to_string());
+        // Kept in the database too, so the connection finds its file after the portal restarts.
+        if let Err(e) = db.set_grant_file(grant, file) {
+            log::warn!("mcp: couldn't keep the file connection {grant} opened: {e}");
+        }
     }
 
-    /// The file agent connection `grant` opened last, if any.
-    fn last_file(&self, grant: i64) -> Option<String> {
-        self.last.lock().unwrap_or_else(PoisonError::into_inner).get(&grant).cloned()
+    /// The file agent connection `grant` opened last, if any (since the portal started, else as
+    /// the database kept it).
+    fn last_file(&self, db: &crate::db::Db, grant: i64) -> Option<String> {
+        let known = self.last.lock().unwrap_or_else(PoisonError::into_inner).get(&grant).cloned();
+        known.or_else(|| db.grant_file(grant).ok().flatten())
     }
 
     /// Start a session for `user` under `grant`: its id. Refused past the limits.
     pub fn start(app: &Arc<App>, user: i64, grant: i64) -> Result<String, String> {
-        let id = crate::secret::token()?;
+        Self::start_as(app, user, grant, crate::secret::token()?)
+    }
+
+    /// Start session `id` again for `user` under `grant` when the server doesn't know it (the portal
+    /// restarted, or it ended): the client goes on with the id it has, and the session works on the
+    /// file the connection opened last. Refused for an id that isn't one the portal gives out, one
+    /// open now, and past the limits.
+    pub fn resume(app: &Arc<App>, user: i64, grant: i64, id: &str) -> Result<(), String> {
+        let ours = id.len() == 43 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if !ours {
+            return Err("no such session: start again with initialize".into());
+        }
+        if app.mcp.open().contains_key(id) {
+            return Err("that session is open".into());
+        }
+        if app.mcp.ended.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|e| e == id) {
+            return Err("no such session: start again with initialize".into());
+        }
+        Self::start_as(app, user, grant, id.to_string()).map(|_| ())
+    }
+
+    fn start_as(app: &Arc<App>, user: i64, grant: i64, id: String) -> Result<String, String> {
         let (tx, rx) = mpsc::channel();
         {
             let mut open = app.mcp.open();
+            if open.contains_key(&id) {
+                return Err("that session is open".into());
+            }
             let (per_user, in_all) = (app.cfg.mcp_per_user, app.cfg.mcp_sessions);
             // At their limit, the person's quietest session ends to make room (agents that
             // reconnect leave their old sessions behind).
@@ -1751,6 +1814,7 @@ impl Sessions {
                 && let Some(h) = open.remove(&quiet)
             {
                 let _ = h.jobs.send(Job::Stop);
+                app.mcp.mark_ended(&quiet);
                 log::info!("mcp: a person opened more than {per_user} agent sessions: their quietest one ended");
             }
             if open.len() >= in_all {
@@ -1831,6 +1895,11 @@ impl Sessions {
     }
 
     /// Hand `msg` to session `id` if it belongs to `grant`: its answer comes on the receiver.
+    /// Whether session `id` of `grant` is open.
+    pub fn has(&self, id: &str, grant: i64) -> bool {
+        self.open().get(id).is_some_and(|h| h.grant == grant)
+    }
+
     pub fn send(&self, id: &str, grant: i64, msg: Value, outgoing: Option<Outgoing>) -> Option<oneshot::Receiver<Option<Value>>> {
         let mut open = self.open();
         let h = open.get_mut(id).filter(|h| h.grant == grant)?;
@@ -1865,8 +1934,20 @@ impl Sessions {
 
     /// End session `id` if it belongs to `grant`.
     pub fn end(&self, id: &str, grant: i64) -> bool {
-        let open = self.open();
-        open.get(id).filter(|h| h.grant == grant).is_some_and(|h| h.jobs.send(Job::Stop).is_ok())
+        let ended = self.open().get(id).filter(|h| h.grant == grant).is_some_and(|h| h.jobs.send(Job::Stop).is_ok());
+        if ended {
+            self.mark_ended(id);
+        }
+        ended
+    }
+
+    /// Remember that session `id` ended on purpose (the latest [`ENDED_KEPT`]).
+    fn mark_ended(&self, id: &str) {
+        let mut ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+        if ended.len() >= ENDED_KEPT {
+            ended.pop_front();
+        }
+        ended.push_back(id.to_string());
     }
 
     /// End every session under `grant`.
@@ -1881,6 +1962,12 @@ impl Sessions {
         for h in self.open().values().filter(|h| h.user == user) {
             let _ = h.jobs.send(Job::Stop);
         }
+    }
+
+    /// End session `id` as a restart would (tests): it is not remembered as ended, so a request
+    /// with its id starts it again. False when it wasn't open.
+    pub fn drop_session(&self, id: &str) -> bool {
+        self.open().remove(id).is_some_and(|h| h.jobs.send(Job::Stop).is_ok())
     }
 
     /// How many sessions are open (tests).

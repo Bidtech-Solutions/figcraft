@@ -30,6 +30,16 @@ fn rpc_error(status: StatusCode, code: i64, message: &str) -> Response {
     (status, axum::Json(json!({"jsonrpc": "2.0", "id": null, "error": {"code": code, "message": message}}))).into_response()
 }
 
+/// How long a client waits before trying again when the server is full.
+const RETRY_AFTER_SECS: u64 = 30;
+
+/// The server is full: try again after [`RETRY_AFTER_SECS`] (said in the header and the message).
+fn busy(message: &str) -> Response {
+    let mut r = rpc_error(StatusCode::SERVICE_UNAVAILABLE, -32000, &format!("{message} (retry after {RETRY_AFTER_SECS} seconds)"));
+    r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(RETRY_AFTER_SECS));
+    r
+}
+
 fn unauthorized(app: &Shared, error: Option<&str>) -> Response {
     let mut v = format!("Bearer resource_metadata=\"{}\", scope=\"figcraft\"", resource_metadata_url(app));
     if let Some(e) = error {
@@ -98,7 +108,7 @@ pub async fn post(State(app): State<Shared>, headers: HeaderMap, body: Bytes) ->
         (Some(id), _) => (id, false),
         (None, true) => match Sessions::start(&app, grant.user, grant.id) {
             Ok(id) => (id, true),
-            Err(e) => return rpc_error(StatusCode::SERVICE_UNAVAILABLE, -32000, &e),
+            Err(e) => return busy(&e),
         },
         (None, false) => return rpc_error(StatusCode::BAD_REQUEST, -32600, "no Mcp-Session-Id: start with initialize"),
     };
@@ -110,6 +120,15 @@ pub async fn post(State(app): State<Shared>, headers: HeaderMap, body: Bytes) ->
     let request_id = msg.get("id").cloned().unwrap_or(Value::Null);
     let stream = streams && tool_call && !new;
     let (events, queued) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    // A session the server doesn't know (the portal restarted since, or it ended) starts again
+    // under the same id, on the file the connection opened last, so the client goes on.
+    if !new && !app.mcp.has(&id, grant.id) {
+        match Sessions::resume(&app, grant.user, grant.id, &id) {
+            Ok(()) => log::info!("mcp: a session the server didn't know started again for connection {}", grant.id),
+            Err(e) if e.contains("too many") => return busy(&e),
+            Err(_) => {}
+        }
+    }
     let Some(answer) = app.mcp.send(&id, grant.id, msg, stream.then(|| events.clone())) else {
         return rpc_error(StatusCode::NOT_FOUND, -32001, "no such session: start again with initialize");
     };

@@ -126,13 +126,24 @@ Kesan umum: `batch` dengan `onError: continue`, `snapshot_save`, `place_asset` l
   - Hasil: `open_file` tetap membuat sesi engine baru per file, tapi clipboard sesi lama dibawa ke sesi baru. `edit.paste` di file berikutnya memakai jalur tempel-dari-file-lain milik engine (sama seperti di aplikasi): gambar ikut. Komponen utama yang disalin bersama instance-nya ikut menjadi komponen di file tujuan dan instance tertaut ke situ; komponen dari library yang diterbitkan tetap tertaut ke library. Instance tanpa komponen utamanya menunjukkan komponen hilang (bisa dipulihkan), dan binding variabel yang tidak ada di file tujuan dilepas dengan nilai yang tetap terlihat. Membawa style dan variabel tidak dikerjakan di sini.
   - Panduan agen dan deskripsi `open_file` menyebut clipboard yang bertahan dan saran menyalin komponen utama bersama instance-nya.
   - Tes portal `what_an_agent_copied_in_one_file_pastes_in_the_next` (gagal tanpa perubahan ini).
-- [ ] **F7 — Komponen mockup bawaan (F-s7):**
+- [x] **F7 — Komponen mockup bawaan (F-s7):** Selesai 2026-12-23.
   - perintah `mockup.place {device: iphone|android|ipad|macbook|desktop, screen: <frame>, bars?: true}` menaruh perangkat dari geometri `device_body` + `device_bars` yang sudah dipakai presenter dan HTML, sebagai komponen di page design system;
   - layar diisi instance atau gambar frame yang dipilih.
-- [ ] **F8 — Koneksi (F-s8):**
+  - Hasil: perintah engine `mockup.place {device, screen, bars?, color?, landscape?}`. `device` menerima iphone, android, ipad, macbook, desktop atau nama perangkat presenter (iPhone 17 Pro, Android Compact…). Badan perangkat dari `device_body` dibuat sekali sebagai komponen `Mockup / <perangkat>` di page `00 · Design System` (page dibuat bila belum ada, komponen dipakai ulang), layarnya slot. Instance ditaruh di samping frame layar.
+  - Isi layar: frame yang berupa komponen masuk sebagai instance (ikut berubah); frame biasa masuk sebagai gambar saat itu (tempatkan ulang setelah mengubahnya). Bar sistem dari `device_bars` (status bar, home bar, jendela browser dan taskbar/menu bar) digambar sebagai layer di atas layar, dengan tinta yang terbaca di warna layar; di laptop dan desktop isi halaman mulai di bawah bar browser.
+  - Portal: namespace `mockup.` diizinkan untuk agen. Pemilih nama/jalur kini juga berlaku untuk `screen`, `start` dan `component`. Panduan prototipe menambah langkah mockup. Contoh `screenshot` di panduan diperbaiki ke `{"ids": [...]}` (dulu `{"id"}`, yang ditolak).
+  - Diperiksa visual: render kelima perangkat (iPhone, Android, iPad, MacBook, desktop) dilihat satu per satu. Catatan: angka jam di status bar Android sedikit terpotong sudut layar; geometrinya sama dengan presenter, tidak diubah di sini.
+  - Tes: engine `mockup_tests` (2), portal `an_agent_puts_a_screen_on_a_phone`.
+- [x] **F8 — Koneksi (F-s8):** Selesai 2026-12-23.
   - tool `ping`/health yang murah;
   - sesi MCP portal bertahan atas restart dan reconnect (dokumen terbuka diingat per sesi);
   - `Retry-After` yang jelas saat server sibuk.
+  - Hasil: tool portal `ping` (tidak mengubah apa pun dan tidak membuka file): `{ok, file, name, saved…}`, atau `{file: null, lastFile}` sebelum file dibuka.
+  - File yang terakhir dibuka tiap koneksi agen (grant OAuth) kini disimpan juga di database (migrasi 14, kolom `oauth_grants.last_file`), jadi setelah portal restart sesi menemukannya lagi.
+  - Permintaan dengan `Mcp-Session-Id` yang tidak dikenal server (portal restart, atau worker sesinya berhenti) tidak lagi dijawab 404: sesi dimulai lagi dengan id yang sama dan bekerja di file terakhir koneksi itu. Yang tidak dihidupkan lagi: sesi yang ditutup kliennya (DELETE), yang dihentikan karena batas per orang, dan id yang bukan buatan portal.
+  - Server penuh (batas sesi) menjawab 503 dengan header `Retry-After: 30` dan pesan yang menyebut waktunya.
+  - Panduan agen (langkah 7) menyebut `ping`, sesi yang berlanjut, dan `Retry-After`.
+  - Tes portal: `ping_says_whether_the_session_is_alive_and_what_it_has_open`, `a_session_the_server_lost_goes_on_with_its_file_and_one_closed_on_purpose_does_not`, `a_full_server_says_when_to_try_again`.
 
 ## Urutan gabungan
 

@@ -125,6 +125,16 @@ impl Web {
         }
     }
 
+    /// Agent sessions open on the server.
+    pub fn mcp_open(&self) -> usize {
+        self.app.mcp.count()
+    }
+
+    /// End agent session `id` as a restart would: the server no longer knows it.
+    pub fn forget_mcp(&self, id: &str) -> bool {
+        self.app.mcp.drop_session(id)
+    }
+
     pub async fn send(&self, r: Request<Body>) -> Response {
         web::router(self.app.clone()).oneshot(r).await.unwrap()
     }
