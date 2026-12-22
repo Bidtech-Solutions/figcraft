@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Bring storytold/figcraft's main into this fork's branch:
 #
-#   packaging/bidtech/dev/sync-upstream.sh
+#   packaging/bidtech/dev/sync-upstream.sh [commit]
+#
+# With a commit (one on upstream/main), merges only up to it: a large sync can go in steps.
 #
 # Adds the `upstream` remote when it is missing, fetches, and merges upstream/main with a merge
 # commit (nothing is rebased, nothing is pushed). The fork runs only its own workflows (KEEP below):
@@ -21,14 +23,19 @@ if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
   exit 1
 fi
 git fetch -q upstream main
-behind="$(git rev-list --count HEAD..upstream/main)"
+target="${1:-upstream/main}"
+if ! git merge-base --is-ancestor "$target" upstream/main 2>/dev/null; then
+  echo "error: $target is not a commit on upstream/main" >&2
+  exit 1
+fi
+behind="$(git rev-list --count "HEAD..$target")"
 if (( behind == 0 )); then
   echo "up to date with upstream"
   exit 0
 fi
 echo "merging $behind upstream commit(s)"
 merged=1
-git merge --no-ff --no-edit upstream/main || merged=0
+git merge --no-ff --no-edit "$target" || merged=0
 
 # Every workflow in the tree or in conflict that isn't one of the fork's own.
 drop=()
