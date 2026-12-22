@@ -14,15 +14,23 @@ pub use figcraft_engine::design::system::{
 /// The tool the model reads and makes the design system page with.
 pub const TOOL_NAME: &str = "design_system";
 
+/// Where a file keeps that the person chose to go without the design system page: document data
+/// (`document.setPluginData`) under this id and key, so it is saved with the file and every later
+/// conversation sees it.
+const DECLINED_PLUGIN: &str = "figcraft.agent";
+const DECLINED_KEY: &str = "designSystem";
+const DECLINED: &str = "declined";
+
 /// The `design_system` tool, as the tool list has it.
 pub fn tool_definition() -> Value {
     json!({
         "name": TOOL_NAME,
-        "description": "The file's design system, which lives on the page '00 · Design System'. With no arguments: whether that page exists, its frames, its design guidelines and the variable collections. With `spec`: make or update it in one undo step: the page (first in the file), the variables (colour ramps, Theme roles with Light/Dark, Sizes), text and shadow styles, the review settings design.audit uses, and a 'Design guidelines' text on the page with the choices tokens can't hold. Spec fields (all optional): product, description, audience, platform (mobile|web|both), language, primary, secondary, accent (hex), neutral (cool|neutral|warm), success, warning, danger, info (hex), modes (light|dark|both), headingFont, bodyFont, monoFont, scale (compact|default|large), spacing (4|8), radius (sharp|soft|round|pill), elevation (flat|subtle|raised), border, iconSet (e.g. Lucide, Heroicons, Tabler Icons, Phosphor, Feather, Material Symbols), iconStyle (outline|filled|duotone), iconStroke, iconSize, tone, imagery, contrast (aa|aaa), notes.",
+        "description": "The file's design system, which lives on the page '00 · Design System'. With no arguments: whether that page exists, its frames, its design guidelines, the variable collections, and whether the user chose to go without one in this file. With `skip`: true keeps in the file that the user declined a design system (later conversations then don't propose one); false asks again. With `spec`: make or update it in one undo step: the page (first in the file), the variables (colour ramps, Theme roles with Light/Dark, Sizes), text and shadow styles, the review settings design.audit uses, and a 'Design guidelines' text on the page with the choices tokens can't hold. Spec fields (all optional): product, description, audience, platform (mobile|web|both), language, primary, secondary, accent (hex), neutral (cool|neutral|warm), success, warning, danger, info (hex), modes (light|dark|both), headingFont, bodyFont, monoFont, scale (compact|default|large), spacing (4|8), radius (sharp|soft|round|pill), elevation (flat|subtle|raised), border, iconSet (e.g. Lucide, Heroicons, Tabler Icons, Phosphor, Feather, Material Symbols), iconStyle (outline|filled|duotone), iconStroke, iconSize, tone, imagery, contrast (aa|aaa), notes.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "spec": {"type": "object", "description": "Design system choices to make (others take defaults)"}
+                "spec": {"type": "object", "description": "Design system choices to make (others take defaults)"},
+                "skip": {"type": "boolean", "description": "true: this file goes without a design system page, don't propose one again; false: propose one again"}
             }
         }
     })
@@ -61,19 +69,29 @@ pub fn call(b: &mut dyn figcraft_mcp::Backend, args: &Value) -> (String, bool) {
 
 fn run(b: &mut dyn figcraft_mcp::Backend, args: &Value) -> Result<String, String> {
     let doc = front_document(b);
+    if let Some(skip) = args.get("skip") {
+        let skip = skip.as_bool().ok_or("`skip` is true or false")?;
+        exec(b, doc, "document.setPluginData", json!({"plugin": DECLINED_PLUGIN, "key": DECLINED_KEY, "value": skip.then_some(DECLINED)}))?;
+        return Ok(if skip {
+            format!("Kept in the file: it goes without a '{PAGE}' page, so later conversations won't propose one.")
+        } else {
+            format!("Kept in the file: a design request without a '{PAGE}' page proposes one again.")
+        });
+    }
     let spec = args.get("spec").or_else(|| args.get("brief")).filter(|v| v.is_object());
     let params = spec.map_or_else(|| json!({}), |s| json!({"spec": s}));
     let r = exec(b, doc, "design.system", params)?;
     let collections = r.get("collections").cloned().unwrap_or(json!([]));
     let guidelines = r.get("guidelines").and_then(Value::as_str);
     if spec.is_none() {
+        let listed = if collections.as_array().is_none_or(Vec::is_empty) { "none".to_string() } else { collections.to_string() };
         return Ok(match r.get("page").and_then(Value::as_u64) {
-            None => format!(
-                "This file has no '{PAGE}' page yet. Variable collections: {}.",
-                if collections.as_array().is_none_or(Vec::is_empty) { "none".to_string() } else { collections.to_string() }
+            None if exec(b, doc, "document.pluginData", json!({"plugin": DECLINED_PLUGIN, "key": DECLINED_KEY}))?["value"] == DECLINED => format!(
+                "This file has no '{PAGE}' page, and the user chose to go without one: don't propose a design system. Design with the file's own variables, styles and components; make one with `spec` only when the user asks for it. Variable collections: {listed}."
             ),
+            None => format!("This file has no '{PAGE}' page yet. Variable collections: {listed}."),
             Some(id) => format!(
-                "'{PAGE}' is page {id}; read its frames with design_context. Variable collections: {collections}.\n{}",
+                "'{PAGE}' is page {id}; read its frames with design_context. Variable collections: {listed}.\n{}",
                 guidelines.unwrap_or("It has no 'Design guidelines' text yet.")
             ),
         });
@@ -150,5 +168,33 @@ mod tests {
         assert!(text.contains("Lucide"));
         let found = engine.0.execute("node.find", &json!({"name": GUIDELINES, "root": pages[0]["id"]})).expect("find");
         assert_eq!(found["total"], json!(1));
+    }
+
+    #[test]
+    fn a_declined_design_system_stays_declined_in_the_file_until_asked_again() {
+        let mut engine = Engine(figcraft_engine::Session::new());
+        let proposes = |engine: &mut Engine| !call(engine, &json!({})).0.contains("don't propose");
+        assert!(proposes(&mut engine), "a file without the page gets a proposal");
+
+        let undo_to = engine.0.undo_depth().0;
+        let (text, ok) = call(&mut engine, &json!({"skip": true}));
+        assert!(ok, "{text}");
+        assert_eq!(engine.0.undo_depth().0, undo_to + 1, "the choice is an edit of the file, undone like one");
+        // Every later check reads it from the file itself, whichever conversation asks.
+        assert!(!proposes(&mut engine));
+        assert!(!proposes(&mut engine));
+        let pages = engine.0.execute("page.list", &json!({})).expect("pages");
+        assert!(!pages.as_array().into_iter().flatten().any(|p| p["name"] == PAGE), "declining makes no page: {pages}");
+
+        assert!(!call(&mut engine, &json!({"skip": "yes"})).1, "only true or false");
+        let (_, ok) = call(&mut engine, &json!({"skip": false}));
+        assert!(ok && proposes(&mut engine), "asking again brings the proposal back");
+
+        // Declined, then asked for after all: the page is made and read as usual.
+        call(&mut engine, &json!({"skip": true}));
+        let (_, ok) = call(&mut engine, &json!({"spec": {"product": "Klinik"}}));
+        assert!(ok);
+        let (text, _) = call(&mut engine, &json!({}));
+        assert!(text.contains("Klinik") && !text.contains("don't propose"), "{text}");
     }
 }

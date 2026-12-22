@@ -60,9 +60,13 @@ Setiap langkah mengikuti alur di `AGENT-HANDOFF.md`: build, uji lokal (tes Rust,
   - Jalankan juga `cargo xtask layers`, `cargo xtask parity`, `cargo check -p figcraft-web --target wasm32-unknown-unknown`, Playwright `tests/e2e-bidtech` dan contoh guide portal.
   - Ukur ukuran wasm sebelum dan sesudah merge (pengecualian ukuran wasm di README).
   - Setelah hijau: push, uji production (link MasterSewa dan Page 1 Masterkos, alur brief KosKu, `proto.test` Sat Nusa).
-- [ ] **S2 — Bump craft-libs, egui dan winit, lalu merge sisanya.**
+- [x] **S2 — Bump craft-libs, egui dan winit, lalu merge sisanya.** Selesai 2026-12-23 (215 commit sampai upstream `f684d94e3`).
   - Agen command-line lewat `craft-agent`.
   - Perbaiki perubahan API egui di `ui-egui` dan `apps/*`. Cek ulang performa presenter: scroll ≥ 50 FPS.
+  - Sembilan konflik diselesaikan dengan perilaku Bidtech dipertahankan: `file.rs` (ekspor HTML), `edit/props.rs` (anchor F1 di atas mekanisme posisi `explicit` upstream), `node.find` (screen/depth Bidtech dan info page upstream), `live.rs` dan `right.rs` (avatar tamu dan share portal), `brief.rs` (opsi skip upstream lalu jalur `design.system` dan tolak Bidtech), `en.toml`, `Cargo.lock`, parity checklist (dibuat ulang, 218/218). Tidak ada perubahan API egui yang memecah build.
+  - Ditemukan dan diperbaiki: dua kunci terjemahan dobel di `en.toml` hasil merge (TOML gagal di-parse); tes preset frame upstream menganggap hanya satu preset 1920×1080, padahal preset Desktop Bidtech juga 16:9 (tes kini memeriksa semua preset ukuran itu).
+  - Uji lokal: `cargo check --workspace --all-targets`, fmt, clippy workspace, tes seluruh workspace (59 biner lulus; `figcraft-format` serial 952 lulus), `xtask layers/parity/assets`, wasm check, wasm 37,0 MB (batas 40 MiB), Playwright 11/11 + 1 setelah restart.
+  - **Belum diukur:** FPS scroll presenter (butuh jendela GPU; `present/` tidak tersentuh konflik dan lapisannya tetap).
 - [ ] **S3 — Dokumentasi sinkron.**
   - Catat versi upstream yang sudah diserap di `packaging/bidtech/README.md`.
   - Perbarui baris `docs/*-parity.md` yang berubah.

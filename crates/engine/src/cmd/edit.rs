@@ -100,11 +100,14 @@ pub(crate) fn node_find(s: &mut Session, p: &Value) -> Result<Value> {
         None => usize::MAX,
         Some(v) => v.as_u64().filter(|n| *n >= 1).ok_or_else(|| bad(cmd, "`depth` must be an integer from 1 (direct children only)"))? as usize,
     };
-    let root = match (get(p, "screen"), opt_id(cmd, p, "root")?) {
+    let explicit = opt_id(cmd, p, "root")?;
+    let root = match (get(p, "screen"), explicit) {
         (Some(_), Some(_)) => return Err(bad(cmd, "give `screen` or `root`, not both")),
         (Some(screen), None) => screen_on_page(cmd, s, screen)?,
         (None, root) => root.map_or_else(|| s.page(), Ok)?,
     };
+    // A root or a screen was asked for: the search stayed inside it.
+    let asked_root = (explicit.is_some() || get(p, "screen").is_some()).then_some(root);
     let doc = s.doc()?;
     // Keep one child iterator per ancestor, not a materialised subtree or all pending siblings.
     let mut stack = vec![doc.get(root)?.children.iter()];
@@ -134,7 +137,13 @@ pub(crate) fn node_find(s: &mut Session, p: &Value) -> Result<Value> {
             ids.push(id);
         }
     }
-    Ok(json!({"ids": ids, "total": total}))
+    let mut out = json!({"ids": ids, "total": total});
+    // Without a root only the page shown was searched: say which, and how many pages were not, so
+    // a layer on another page isn't taken for missing (#3930).
+    if asked_root.is_none() {
+        out["page"] = json!({"id": root, "name": doc.get(root)?.name, "otherPages": doc.pages.len().saturating_sub(1)});
+    }
+    Ok(out)
 }
 
 /// A top-level frame of the page shown, by id or by name (exact, any case; else the one whose name
@@ -482,7 +491,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "node.find",
             "Find layers",
-            "{root? (strict descendants; default current page) | screen? (a top-level frame of the page shown, by id or name: look inside it), depth? (how many levels below the root: 1 = direct children), name?, type? (canonical layer type), text?, component? (main component name), orphaned?: bool (instances without a main if true, with a main if false), limit? (0-10000; default 100)}: every filter must match; name, text and component are case-insensitive substrings, type is exact (any case); returns {ids, total} and does not select",
+            "{root? (strict descendants; default current page) | screen? (a top-level frame of the page shown, by id or name: look inside it), depth? (how many levels below the root: 1 = direct children), name?, type? (canonical layer type), text?, component? (main component name), orphaned?: bool (instances without a main if true, with a main if false), limit? (0-10000; default 100)}: every filter must match; name, text and component are case-insensitive substrings, type is exact (any case); returns {ids, total, page? {id, name, otherPages} (without root: the page searched, and how many others were not; pass a page id as root to search it)} and does not select",
             false,
             node_find
         ),
@@ -610,7 +619,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "export.add",
             "Add export setting",
-            "{ids?, setting? {size: 2x|512w|512h|{by: scale|width|height, value}, suffix?, format?: png|jpg|svg|pdf|webp|xml (Android Vector Drawable), bleed? (PDF: points, or with a unit: \"3mm\", \"0.125in\", \"9pt\"), cropMarks?, bleedMarks?, cmyk?, outputIntent? (PDF print options; outputIntent: CMYK colour with the profile of its conversion as the output intent), vdCompat? (XML: bestEffort|exact|ignore), colorProfile? (PNG, JPG and WebP: sameAsFile|srgb|displayP3), quality? (JPG: 1-100, default 90)}} (without a setting: 1x, then one scale step up with an \"@2x\"-style suffix)",
+            "{ids?, setting? {size: 2x|512w|512h|{by: scale|width|height, value}, suffix?, format?: png|jpg|svg|pdf|webp|xml (Android Vector Drawable), bleed? (PDF: points, or with a unit: \"3mm\", \"0.125in\", \"9pt\"), cropMarks?, bleedMarks?, cmyk?, outputIntent? (PDF print options; outputIntent: CMYK colour with the profile of its conversion as the output intent), pdfQuality? (PDF: low|medium|high, default medium: how much images are compressed), vdCompat? (XML: bestEffort|exact|ignore),colorProfile? (PNG, JPG and WebP: sameAsFile|srgb|displayP3), quality? (JPG: 1-100, default 90)}} (without a setting: 1x, then one scale step up with an \"@2x\"-style suffix)",
             true,
             |s, p| {
                 let cmd = "export.add";
@@ -628,7 +637,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "export.update",
             "Edit export setting",
-            "{ids?, index, size? (2x|512w|512h|{by, value}), suffix?, format? (png|jpg|svg|pdf|webp|xml: Android Vector Drawable), bleed? (PDF: points, or with a unit: \"3mm\", \"0.125in\", \"9pt\"), cropMarks?, bleedMarks?, cmyk?, outputIntent? (PDF print options; outputIntent: CMYK colour with the profile of its conversion as the output intent), vdCompat? (XML: bestEffort|exact|ignore), colorProfile? (PNG, JPG and WebP: sameAsFile (the document's profile when it exports)|srgb|displayP3; kept when the format changes), quality? (JPG: 1-100), contentsOnly?, includeBoundingBox?, svgOutlineText?, svgIdAttribute?, svgSimplifyStroke?}",
+            "{ids?, index, size? (2x|512w|512h|{by, value}), suffix?, format? (png|jpg|svg|pdf|webp|xml: Android Vector Drawable), bleed? (PDF: points, or with a unit: \"3mm\", \"0.125in\", \"9pt\"), cropMarks?, bleedMarks?, cmyk?, outputIntent? (PDF print options; outputIntent: CMYK colour with the profile of its conversion as the output intent), pdfQuality? (PDF: low|medium|high, default medium: how much images are compressed), vdCompat? (XML: bestEffort|exact|ignore),colorProfile? (PNG, JPG and WebP: sameAsFile (the document's profile when it exports)|srgb|displayP3; kept when the format changes), quality? (JPG: 1-100), contentsOnly?, includeBoundingBox?, svgOutlineText?, svgIdAttribute?, svgSimplifyStroke?}",
             true,
             |s, p| {
                 let cmd = "export.update";

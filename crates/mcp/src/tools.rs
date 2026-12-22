@@ -215,7 +215,7 @@ fn tools() -> Vec<Value> {
                     "y": num("Top, relative to the parent frame (default 0). For a vector with `path` or `points`, their own top is added, as for x"),
                     "width": num("Width (default 100; text hugs its content unless width is set, which makes it wrap; for a vector with path, width/height scale the path, one alone keeping its proportion, and without them the path's own box is used)"),
                     "height": num("Height (default 100; ignored for lines/arrows and auto-height text)"),
-                    "parent": id_schema("Parent frame/group/component id (default: the current page)"),
+                    "parent": id_schema("Parent frame/group/component id, or a page id to put the layer on that page whichever page is shown (default: the current page, which a person or another agent may switch at any time)"),
                     "index": int("Z-index among the parent's children (default: on top)"),
                     "name": string("Layer name"),
                     "text": string("Characters, for type text"),
@@ -389,7 +389,7 @@ fn tools() -> Vec<Value> {
         tool(
             "export",
             "Export",
-            "Export layers (default: the selection, else every top-level layer of the current page) as png, jpg, svg, webp, pdf or xml (an Android Vector Drawable, with `warnings` for what it changed or left out, per `vdCompat`) at `scale`, or the whole file as `fig` (experimental: written from public format knowledge, with `warnings` for what was left out; other apps may not open every file), or the page's Motion timeline as a `webm` video with its audio tracks mixed in (of the one layer in `ids`, else of the whole current page; desktop only) (PDF: with `bleed`, `cropMarks`, `bleedMarks`, `cmyk` and `outputIntent` for print; options `contentsOnly`, `includeBoundingBox`, and for SVG `svgOutlineText`, `svgIdAttribute`, `svgSimplifyStroke`; for XML `svgIdAttribute` and `vdCompat`; for png, jpg and webp `colorProfile`). With `path` the file is written there (absolute path recommended) and the result says where. Without `path`: png/jpg/webp come back as an image content block, svg as text, xml as text followed by `{format, warnings}`, other formats as base64 `data`.",
+            "Export layers (default: the selection, else every top-level layer of the current page) as png, jpg, svg, webp, pdf or xml (an Android Vector Drawable, with `warnings` for what it changed or left out, per `vdCompat`) at `scale`, or the whole file as `fig` (experimental: written from public format knowledge, with `warnings` for what was left out; other apps may not open every file), or the page's Motion timeline as a `webm` video with its audio tracks mixed in (of the one layer in `ids`, else of the whole current page; desktop only) (PDF: with `bleed`, `cropMarks`, `bleedMarks`, `cmyk` and `outputIntent` for print, and `pdfQuality` for its images; options `contentsOnly`, `includeBoundingBox`, and for SVG `svgOutlineText`, `svgIdAttribute`, `svgSimplifyStroke`; for XML `svgIdAttribute` and `vdCompat`; for png, jpg and webp `colorProfile`). With `path` the file is written there (absolute path recommended) and the result says where. Without `path`: png/jpg/webp come back as an image content block, svg as text, xml as text followed by `{format, warnings}`, other formats as base64 `data`.",
             obj(
                 json!({
                     "ids": ids_schema("Layers to export (several are composited into one image)"),
@@ -402,6 +402,7 @@ fn tools() -> Vec<Value> {
                     "bleedMarks": boolean("PDF: bleed marks"),
                     "cmyk": boolean("PDF: CMYK colour instead of RGB"),
                     "outputIntent": boolean("PDF: CMYK colour (turns `cmyk` on) with the profile of its conversion as the file's output intent, so viewers and print software know which colours the CMYK stands for"),
+                    "pdfQuality": {"type": "string", "enum": ["low", "medium", "high"], "description": "PDF: how much images are compressed (default medium; high keeps them as they are). Page size stays the same, and text and vectors too, except those a layer effect draws into one image with a picture, compressed with it"},
                     "contentsOnly": boolean("Only the layers themselves (default true); false also draws every other layer that shows in their area"),
                     "includeBoundingBox": boolean("Export the layers' own boxes, cutting off shadows and outside strokes (default false)"),
                     "svgOutlineText": boolean("SVG: text as outlines (default true); false keeps `<text>` elements"),
@@ -409,7 +410,7 @@ fn tools() -> Vec<Value> {
                     "svgSimplifyStroke": boolean("SVG: strokes as `stroke` attributes where exact (default true); false writes outlines"),
                     "vdCompat": {"type": "string", "enum": ["bestEffort", "exact", "ignore"], "description": "XML: what a Vector Drawable can't draw exactly is approximated with a warning (bestEffort, default), left out with a warning (exact), or written as far as it maps without warnings (ignore: overlapping layer opacity dropped, even-odd fills kept as fillType=evenOdd, diamond gradients left out)"},
                     "colorProfile": {"type": "string", "enum": ["sameAsFile", "srgb", "displayP3"], "description": "PNG, JPG and WebP: the color profile of the file (default sameAsFile: the document's); colors are converted and out-of-gamut ones clip. SVG, XML and RGB PDF output are always sRGB; PDF with cmyk is DeviceCMYK"},
-                    "quality": {"type": "integer", "minimum": 1, "maximum": 100, "description": "JPG: the encoder's quality, 1 (smallest file) to 100; default 90"},
+                    "quality": {"type": "integer", "minimum": 1, "maximum": 100, "description": "JPG and WebM: the encoder's quality, 1 (smallest file) to 100; default 90 for JPG, 80 for WebM"},
                 }),
                 &[],
             ),
@@ -892,7 +893,19 @@ fn run_command(b: &mut dyn Backend, a: &Map<String, Value>) -> Result<ToolResult
     };
     let mut params = params;
     friendly_params(&mut params);
-    exec(b, cmd, params).map(|v| ToolResult::json(&v))
+    exec(b, cmd, params).map(|v| ToolResult::json(&v)).map_err(|e| if e.starts_with("unknown command") { e + &tool_hint(cmd) } else { e })
+}
+
+/// What an unknown command's error adds when `cmd` names one of these tools in other words
+/// (`doc.inspect` is `inspect_document`): every word of the tool's name starts with one of its words.
+fn tool_hint(cmd: &str) -> String {
+    let words: Vec<String> = cmd.to_ascii_lowercase().split(['.', '_']).filter(|w| w.len() >= 3).map(str::to_owned).collect();
+    let tools = tools();
+    let found = tools.iter().filter_map(|t| t["name"].as_str()).find(|name| {
+        let parts: Vec<&str> = name.split('_').collect();
+        parts.len() == words.len() && parts.iter().all(|p| words.iter().any(|w| p.starts_with(w.as_str())))
+    });
+    found.map(|name| format!("; for this, call the `{name}` tool instead of run_command")).unwrap_or_default()
 }
 
 fn batch(b: &mut dyn Backend, a: &Map<String, Value>) -> Result<ToolResult, String> {
@@ -1339,6 +1352,7 @@ fn export(b: &mut dyn Backend, a: &Map<String, Value>) -> Result<ToolResult, Str
         "bleedMarks",
         "cmyk",
         "outputIntent",
+        "pdfQuality",
         "contentsOnly",
         "includeBoundingBox",
         "svgOutlineText",
@@ -1395,7 +1409,7 @@ fn export_video(b: &mut dyn Backend, a: &Map<String, Value>, ids: Option<Vec<u64
     if let Some(s) = scale {
         params["scale"] = json!(s);
     }
-    for k in ["size", "path", "contentsOnly", "includeBoundingBox"] {
+    for k in ["size", "path", "contentsOnly", "includeBoundingBox", "quality"] {
         if let Some(v) = a.get(k).filter(|v| !v.is_null()) {
             params[k] = v.clone();
         }
