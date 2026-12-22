@@ -50,11 +50,11 @@ Setiap langkah mengikuti alur di `AGENT-HANDOFF.md`: build, uji lokal (tes Rust,
 ### Langkah
 
 - [ ] **S1 — Merge sampai sebelum bump craft-libs.**
-  - Merge upstream sampai commit tepat sebelum `deps: craft-libs at storytold/craft-libs#10106 (craft-agent)`, lewat `packaging/bidtech/dev/sync-upstream.sh` di branch `sync/upstream-0.21-s1`.
+  - Merge upstream sampai commit tepat sebelum `deps: craft-libs at storytold/craft-libs#10106 (craft-agent)`, lewat `packaging/bidtech/dev/sync-upstream.sh <commit>` langsung di `main` (keputusan operator 2026-12-22: semua pekerjaan di `main`).
   - Selesaikan konflik, lalu jalankan `cargo fmt`, clippy dan tes untuk engine, doc, format, mcp, ui-egui dan bidtech-portal.
   - Jalankan juga `cargo xtask layers`, `cargo xtask parity`, `cargo check -p figcraft-web --target wasm32-unknown-unknown`, Playwright `tests/e2e-bidtech` dan contoh guide portal.
   - Ukur ukuran wasm sebelum dan sesudah merge (pengecualian ukuran wasm di README).
-  - Setelah hijau: merge ke `main`, push, uji production (link MasterSewa dan Page 1 Masterkos, alur brief KosKu, `proto.test` Sat Nusa).
+  - Setelah hijau: push, uji production (link MasterSewa dan Page 1 Masterkos, alur brief KosKu, `proto.test` Sat Nusa).
 - [ ] **S2 — Bump craft-libs, egui dan winit, lalu merge sisanya.**
   - Agen command-line lewat `craft-agent`.
   - Perbaiki perubahan API egui di `ui-egui` dan `apps/*`. Cek ulang performa presenter: scroll ≥ 50 FPS.
