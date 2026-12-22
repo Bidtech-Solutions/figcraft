@@ -23,10 +23,13 @@
 //! ([`prototype_view`]); the page then only presents it, full-window with no bars, like the
 //! website it stands for. `bidtech-fonts` names the fonts it loads ([`PrototypeFonts`]).
 
+#[cfg(target_arch = "wasm32")]
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+#[cfg(target_arch = "wasm32")]
 use std::rc::Rc;
 
+#[cfg(target_arch = "wasm32")]
 use figcraft_ui_egui::present::{PresentScale, PresentView};
 
 use figcraft_collab_net::{Endpoint, Invite};
@@ -204,6 +207,60 @@ impl Guard {
     }
 }
 
+/// How a page's prototype link shows its prototype (`view`: `bidtech-present-view`): `fit` the
+/// whole frame in the window; `device` on its device; anything else (`fill`, the default) fills
+/// the window's width and scrolls down, as a web page does. Never with the presenter's bars.
+#[cfg(target_arch = "wasm32")]
+pub fn prototype_view(v: &mut PresentView, view: Option<&str>) {
+    let (scale, device_frame) = match view.map(str::trim) {
+        Some("fit") => (PresentScale::Fit, false),
+        Some("device") => (PresentScale::Fit, true),
+        _ => (PresentScale::FitWidth, false),
+    };
+    *v = PresentView { scale, device_frame, hide_ui: true, comments: false, inspect: false, ..PresentView::default() };
+}
+
+/// The organisation's fonts a prototype page loads, as they arrive (the browser build only: the
+/// native build of this crate is for its tests).
+#[cfg(target_arch = "wasm32")]
+pub struct PrototypeFonts {
+    arrived: Rc<RefCell<Vec<Vec<u8>>>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl PrototypeFonts {
+    /// Fetch the fonts `meta` (`bidtech-fonts`: paths on this site separated by spaces) names.
+    pub fn start(meta: &str, ctx: &egui::Context) -> Self {
+        let arrived: Rc<RefCell<Vec<Vec<u8>>>> = Rc::default();
+        for path in meta.split_whitespace().filter(|p| on_this_site(p)).take(200) {
+            let (path, into, ctx) = (path.to_string(), arrived.clone(), ctx.clone());
+            wasm_bindgen_futures::spawn_local(async move {
+                match crate::web::fetch_bytes(path.clone(), path.clone()).await {
+                    Ok(bytes) => {
+                        into.borrow_mut().push(bytes);
+                        ctx.request_repaint();
+                    }
+                    Err(e) => log::warn!("font {path} not loaded: {e}"),
+                }
+            });
+        }
+        Self { arrived }
+    }
+
+    /// Load the fonts that arrived since the last frame.
+    pub fn frame(&self, fig: &mut figcraft_ui_egui::FigApp) {
+        let fonts: Vec<Vec<u8>> = std::mem::take(&mut *self.arrived.borrow_mut());
+        for bytes in fonts {
+            use base64::Engine as _;
+            if let Err(e) =
+                fig.session.execute("text.loadFont", &serde_json::json!({"data": base64::engine::general_purpose::STANDARD.encode(&bytes)}))
+            {
+                log::warn!("a font of the organisation's library didn't load: {e}");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,55 +371,5 @@ mod tests {
         assert!(Portal::read(page(&link("wss://elsewhere.example/ws/"), "Ada"), SERVER).is_none());
         assert!(Portal::read(page("not a link", "Ada"), SERVER).is_none());
         assert!(Portal::read(|_| None, SERVER).is_none(), "an ordinary page");
-    }
-}
-
-/// How a page's prototype link shows its prototype (`view`: `bidtech-present-view`): `fit` the
-/// whole frame in the window; `device` on its device; anything else (`fill`, the default) fills
-/// the window's width and scrolls down, as a web page does. Never with the presenter's bars.
-pub fn prototype_view(v: &mut PresentView, view: Option<&str>) {
-    let (scale, device_frame) = match view.map(str::trim) {
-        Some("fit") => (PresentScale::Fit, false),
-        Some("device") => (PresentScale::Fit, true),
-        _ => (PresentScale::FitWidth, false),
-    };
-    *v = PresentView { scale, device_frame, hide_ui: true, comments: false, inspect: false, ..PresentView::default() };
-}
-
-/// The organisation's fonts a prototype page loads, as they arrive.
-pub struct PrototypeFonts {
-    arrived: Rc<RefCell<Vec<Vec<u8>>>>,
-}
-
-impl PrototypeFonts {
-    /// Fetch the fonts `meta` (`bidtech-fonts`: paths on this site separated by spaces) names.
-    pub fn start(meta: &str, ctx: &egui::Context) -> Self {
-        let arrived: Rc<RefCell<Vec<Vec<u8>>>> = Rc::default();
-        for path in meta.split_whitespace().filter(|p| on_this_site(p)).take(200) {
-            let (path, into, ctx) = (path.to_string(), arrived.clone(), ctx.clone());
-            wasm_bindgen_futures::spawn_local(async move {
-                match crate::web::fetch_bytes(path.clone(), path.clone()).await {
-                    Ok(bytes) => {
-                        into.borrow_mut().push(bytes);
-                        ctx.request_repaint();
-                    }
-                    Err(e) => log::warn!("font {path} not loaded: {e}"),
-                }
-            });
-        }
-        Self { arrived }
-    }
-
-    /// Load the fonts that arrived since the last frame.
-    pub fn frame(&self, fig: &mut figcraft_ui_egui::FigApp) {
-        let fonts: Vec<Vec<u8>> = std::mem::take(&mut *self.arrived.borrow_mut());
-        for bytes in fonts {
-            use base64::Engine as _;
-            if let Err(e) =
-                fig.session.execute("text.loadFont", &serde_json::json!({"data": base64::engine::general_purpose::STANDARD.encode(&bytes)}))
-            {
-                log::warn!("a font of the organisation's library didn't load: {e}");
-            }
-        }
     }
 }

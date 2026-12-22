@@ -45,6 +45,7 @@ mod chrome;
 mod detail;
 mod device;
 mod draw;
+mod flow_text;
 mod input;
 mod layers;
 mod layout;
@@ -66,6 +67,7 @@ pub use chrome::{Pane, PresentTab, PresentWindow, open_window, pane_id, show, sh
 pub(crate) use chrome::{own_title_bar, pane_captions, pane_title_bar, pane_window};
 #[cfg(test)]
 use figcraft_doc::proto::name_path;
+pub(crate) use flow_text::flow_description_plain;
 pub use layout::Place;
 #[cfg(test)]
 use layout::{FULL, layout};
@@ -673,6 +675,9 @@ mod overlay_anchor_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod flow_picker_tests;
 
 #[cfg(test)]
 mod touch_tests;
