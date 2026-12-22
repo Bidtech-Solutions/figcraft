@@ -329,6 +329,10 @@ ALTER TABLE briefs ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
     r"
 ALTER TABLE oauth_grants ADD COLUMN last_file TEXT;
 ",
+    // 15: an export anyone with its link may open (`export_link {public: true}`).
+    r"
+ALTER TABLE exports ADD COLUMN public INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -559,6 +563,8 @@ pub struct ExportRow {
     pub name: String,
     pub mime: String,
     pub expires: i64,
+    /// Anyone with the link may open it, signed in or not.
+    pub public: bool,
 }
 
 /// A picture kept for designs ([`crate::assets`]); its bytes are the blob `assets/<id>`.
@@ -1146,8 +1152,8 @@ impl Db {
     pub fn add_export(&self, hash: &str, e: &ExportRow) -> Result<()> {
         self.c()
             .execute(
-                "INSERT INTO exports (hash, blob, user_id, file_id, name, mime, expires) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![hash, e.blob, e.user, e.file, e.name, e.mime, e.expires],
+                "INSERT INTO exports (hash, blob, user_id, file_id, name, mime, expires, public) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![hash, e.blob, e.user, e.file, e.name, e.mime, e.expires, e.public],
             )
             .map_err(sql)
             .map(|_| ())
@@ -1155,8 +1161,16 @@ impl Db {
 
     pub fn export(&self, hash: &str) -> Result<Option<ExportRow>> {
         self.c()
-            .query_row("SELECT blob, user_id, file_id, name, mime, expires FROM exports WHERE hash = ?1", [hash], |r| {
-                Ok(ExportRow { blob: r.get(0)?, user: r.get(1)?, file: r.get(2)?, name: r.get(3)?, mime: r.get(4)?, expires: r.get(5)? })
+            .query_row("SELECT blob, user_id, file_id, name, mime, expires, public FROM exports WHERE hash = ?1", [hash], |r| {
+                Ok(ExportRow {
+                    blob: r.get(0)?,
+                    user: r.get(1)?,
+                    file: r.get(2)?,
+                    name: r.get(3)?,
+                    mime: r.get(4)?,
+                    expires: r.get(5)?,
+                    public: r.get(6)?,
+                })
             })
             .optional()
             .map_err(sql)

@@ -27,6 +27,8 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 - [x] F6 (2026-12-23): clipboard agen bertahan antar `open_file`; tempel di file lain membawa gambar dan komponen yang ikut disalin.
 - [x] F7 (2026-12-23): `mockup.place` menaruh layar di perangkat (iPhone, Android, iPad, MacBook, desktop) sebagai komponen dengan slot layar.
 - [x] F8 (2026-12-23): tool `ping`, sesi agen berlanjut setelah portal restart (file terakhir disimpan di database), `Retry-After` saat server penuh.
+- [x] F5 (2026-12-23): `export_link {public: true}`: link ekspor yang bisa dibuka siapa pun yang memegangnya selama 24 jam.
+- [x] S3 (2026-12-23): dokumentasi sinkron: upstream yang diserap dan pengecualian baru dicatat di `packaging/bidtech/README.md`.
 
 
 **Link prototipe HTML dan brief desain gabungan** (disetujui operator 2026-12-13). Rincian, ukuran dan keputusan: arsip di bawah ("Arsip: rencana link prototipe HTML dan brief desain").

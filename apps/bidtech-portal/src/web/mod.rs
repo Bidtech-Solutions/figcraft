@@ -169,6 +169,7 @@ pub fn router(app: Shared) -> Router {
         .route("/file/{id}/share", get(manage::file_page).post(manage::file_act))
         .route("/file/{id}/download", get(downloads::file))
         .route("/x/{token}", get(downloads::export))
+        .route("/p/{token}", get(downloads::public_export))
         .route("/folder/{id}/share", get(manage::folder_page).post(manage::folder_act))
         .route("/s/{token}", get(manage::open_link))
         .route("/trash", get(trash::trash_page).post(trash::act))

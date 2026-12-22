@@ -49,6 +49,7 @@ pub(super) fn tools() -> Vec<Value> {
                 "kind": {"type": "string", "enum": ["screenshot", "export"]},
                 "args": {"type": "object", "description": "the arguments screenshot or export takes"},
                 "link": {"type": "boolean", "description": "export: keep it for the person and return a link"},
+                "public": {"type": "boolean", "description": "export: a link anyone who has it may open for 24 hours, without signing in (implies link)"},
             }, "required": ["kind"], "additionalProperties": false},
             "annotations": annotations("Start a render", true, false),
         }),
@@ -145,20 +146,34 @@ pub(super) fn export_params(args: &Value) -> Result<(Value, &'static str, &'stat
     Ok((p, mime, ext))
 }
 
-/// Keep what `file.export` returned for the person who connected the agent; the link's details.
-pub(super) fn keep_export(app: &App, user: i64, file: &str, rendered: &Value, mime: &str, ext: &str) -> Result<Value, String> {
+/// Keep what `file.export` returned for the person who connected the agent (`public`: for anyone
+/// with the link); the link's details.
+pub(super) fn keep_export(app: &App, user: i64, file: &str, rendered: &Value, mime: &str, ext: &str, public: bool) -> Result<Value, String> {
     use base64::Engine as _;
     let data = rendered.get("data").and_then(Value::as_str).ok_or("the export returned nothing")?;
     let data = data.split_once(',').map_or(data, |(_, b)| b);
     let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|e| format!("the export couldn't be read: {e}"))?;
+    if public && bytes.len() > crate::exports::PUBLIC_MAX_BYTES {
+        return Err(format!(
+            "the export is {} MB: a public link takes at most {} MB (a smaller scale or JPG is lighter)",
+            bytes.len().div_ceil(1024 * 1024),
+            crate::exports::PUBLIC_MAX_BYTES / (1024 * 1024)
+        ));
+    }
     let name = format!("{}.{ext}", app.db.file(file)?.map(|f| f.name).unwrap_or_else(|| "Export".into()));
-    let token = crate::exports::keep(&app.db, app.blobs.as_ref(), user, file, &name, mime, &bytes)?;
+    let token = crate::exports::keep(&app.db, app.blobs.as_ref(), user, file, &name, mime, &bytes, public)?;
+    let (path, who) = if public {
+        ("p", "anyone who has the link, without signing in, for 24 hours: treat it as public")
+    } else {
+        ("x", "the person who connected you, signed in to the portal")
+    };
     Ok(json!({
-        "url": format!("{}/x/{token}", app.cfg.public_url),
+        "url": format!("{}/{path}/{token}", app.cfg.public_url),
         "name": name,
         "bytes": bytes.len(),
         "expiresInSeconds": crate::exports::EXPORT_SECS,
-        "who": "the person who connected you, signed in to the portal",
+        "public": public,
+        "who": who,
     }))
 }
 
@@ -167,7 +182,7 @@ enum Work {
     /// An MCP tool (screenshot, export) and its arguments.
     Tool(&'static str, Value),
     /// `file.export` kept behind a link.
-    Link { params: Value, mime: &'static str, ext: &'static str, user: i64, file: String },
+    Link { params: Value, mime: &'static str, ext: &'static str, user: i64, file: String, public: bool },
 }
 
 fn run(app: &App, doc: figcraft_engine::doc::Document, page: figcraft_engine::doc::NodeId, work: Work) -> Value {
@@ -196,8 +211,9 @@ fn run(app: &App, doc: figcraft_engine::doc::Document, page: figcraft_engine::do
             }
             r
         }
-        Work::Link { params, mime, ext, user, file } => {
-            let done = session.execute("file.export", &params).map_err(|e| e.to_string()).and_then(|r| keep_export(app, user, &file, &r, mime, ext));
+        Work::Link { params, mime, ext, user, file, public } => {
+            let done =
+                session.execute("file.export", &params).map_err(|e| e.to_string()).and_then(|r| keep_export(app, user, &file, &r, mime, ext, public));
             match done {
                 Ok(v) => ToolResult::json(&v).to_value(),
                 Err(e) => ToolResult::error(e).to_value(),
@@ -227,7 +243,8 @@ impl Worker {
         if !given.is_object() {
             return Err("`args` must be an object".into());
         }
-        let link = args.get("link").and_then(Value::as_bool) == Some(true);
+        let public = args.get("public").and_then(Value::as_bool) == Some(true);
+        let link = public || args.get("link").and_then(Value::as_bool) == Some(true);
         let (kind, work) = match args.get("kind").and_then(Value::as_str) {
             Some("screenshot") => {
                 let mut a = given;
@@ -240,7 +257,10 @@ impl Worker {
                 let (params, mime, ext) = export_params(&given)?;
                 if link || matches!(ext, "svg" | "pdf") {
                     let file = self.file.clone().ok_or("Open a file first")?;
-                    ("export", Work::Link { params, mime, ext, user: self.user, file })
+                    if public {
+                        self.count_public_link()?;
+                    }
+                    ("export", Work::Link { params, mime, ext, user: self.user, file, public })
                 } else {
                     ("export", Work::Tool("export", given))
                 }

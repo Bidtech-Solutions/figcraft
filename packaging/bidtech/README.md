@@ -258,6 +258,10 @@ packaging/bidtech/dev/sync-upstream.sh
 
 Skrip ini menambah remote `upstream` bila belum ada, lalu menggabungkan `upstream/main` dengan commit merge (tidak ada rebase, tidak ada push). Workflow yang diubah atau ditambah upstream otomatis dibuang lagi. Konflik lain menghentikan skrip: selesaikan, lalu `git commit`. Setelah itu jalankan pengecekan biasa dan stack lokal sebelum push, karena push ke `main` langsung men-deploy.
 
+Sinkron dijalankan **manual, hanya bila operator memintanya** (keputusan operator 2026-12-22).
+
+**Upstream yang sudah diserap:** storytold/figcraft sampai `f684d94e3` (versi 0.21.0, termasuk bump craft-libs, egui dan winit), digabung 2026-12-22 (S1) dan 2026-12-23 (S2). Rinciannya di `docs/bidtech/rencana-berikutnya.md`. Saat sinkron berikutnya, perbarui baris ini.
+
 ## Pengecualian aturan khusus fork Bidtech
 
 Fork ini mengikuti `AGENTS.md` (salinan aturan Craft dari storytold; jangan diedit). Operator Bidtech memutuskan pengecualian berikut, yang hanya berlaku di fork ini:
@@ -270,7 +274,9 @@ Fork ini mengikuti `AGENTS.md` (salinan aturan Craft dari storytold; jangan died
 - **Aturan #11 (prototipe HTML):** ekspor prototipe HTML (`file.exportPrototypeHtml`, juga halaman link prototipe portal) membawa skrip halaman yang ditulis tangan sebagai file di `crates/engine/src/cmd/file/export_html/runtime/*.js` (navigasi, variabel, layer fixed/sticky, teks, overlay, video, change to, smart animate), disisipkan dengan `include_str!`. Skrip hanya berjalan di halaman yang diekspor, tidak memuat apa pun dari luar, dan setiap modul hanya disertakan bila halaman memakainya.
 - **Smart animate di prototipe HTML:** player menggambar ulang setiap frame transisi dari dokumen yang diinterpolasi. Halaman HTML memecahnya menjadi gambar: layer berpasangan yang berubah menjadi sprite yang digerakkan dari kotak ke kotak sambil di-crossfade, dan sisa layar memudar. Putaran, warna dan sudut didekati dengan crossfade gambar kotak pembatasnya, dan layer di dalam sprite ikut bergerak bersamanya.
 - **Pembuat design system pindah ke engine:** generator design system dari agen di aplikasi (`crates/agent`) dipindah ke `figcraft-engine` (`crates/engine/src/design/system.rs`, perintah `design.system` dan `design.components`), supaya aplikasi, CLI dan MCP memakai satu jalur.
-- **Namespace `design.` terbuka untuk agen portal:** allowlist MCP portal (`apps/bidtech-portal/src/mcp.rs`) mengizinkan semua perintah `design.` (design system, komponen dasar, audit, perbaikan, aturan), sehingga agen portal bisa membuat dan memeriksa design system di file portal.
+- **Namespace `design.` terbuka untuk agen portal:** allowlist MCP portal (`apps/bidtech-portal/src/mcp.rs`) mengizinkan semua perintah `design.` (design system, komponen dasar, audit, `design.lint`, perbaikan, aturan), sehingga agen portal bisa membuat dan memeriksa design system di file portal.
+- **Namespace `mockup.` dan mockup perangkat sebagai layer:** `mockup.place` (`crates/engine/src/cmd/mockup.rs`) menggambar badan perangkat presenter dan bar sistemnya sebagai layer di file, sehingga logo pada bar (tombol start Windows di Desktop, logo Apple di MacBook; lihat pengecualian bar sistem di bawah) ikut masuk ke desain. Allowlist MCP portal mengizinkan `mockup.`.
+- **Link ekspor publik (keputusan operator 2026-12-22):** `export_link {public: true}` di portal membuat link `/p/<token>` yang bisa dibuka siapa pun yang memegangnya tanpa login selama 24 jam (agar Google Docs dan layanan lain bisa mengambil gambarnya), dengan batas 25 MB per file dan 100 link per sesi agen.
 - **Aturan #22–#24 (merek dan clean room) untuk bar sistem perangkat:** toggle bar sistem prototipe (`proto.settings {systemBars}`, menu Options presenter "Show safe area"/"Show browser preview", tombol di halaman link) menggambar bar sendiri di `crates/doc/src/device_bars.rs`. Atas keputusan operator (2026-12-14), taskbar mockup Desktop menampilkan logo empat panel biru Windows di tombol start agar mirip aslinya. Atas keputusan operator (2026-12-16), menu bar mockup MacBook menampilkan logo Apple dari `apps/bidtech-portal/assets/apps/black-apple.svg`. Bar lain (status bar ponsel/tablet, jendela browser laptop) tetap gambar generik tanpa logo pembuat.
 - **Ditunda:** audio video (AAC/Opus). Video diputar tanpa suara.
 

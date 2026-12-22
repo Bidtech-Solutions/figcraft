@@ -2247,3 +2247,34 @@ async fn a_full_server_says_when_to_try_again() {
     let after: u64 = r.headers().get(header::RETRY_AFTER).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).expect("Retry-After");
     assert!(after > 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_export_link_opens_for_anyone_with_it_and_is_shown_not_run() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let card = json!({"command": "node.create", "params": {"type": "rectangle", "name": "Card", "width": 40, "height": 30}});
+    assert!(!failed(&tool(&w, &ada, &s, "batch", json!({"commands": [card]})).await));
+    let made = tool(&w, &ada, &s, "export_link", json!({"format": "svg", "public": true})).await;
+    assert!(!failed(&made), "{made}");
+    let r = payload(&made);
+    assert_eq!(r["public"], json!(true), "{r}");
+    assert!(r["who"].as_str().unwrap_or_default().contains("anyone"), "it says who can open it: {r}");
+    let path = r["url"].as_str().unwrap().strip_prefix(SITE).unwrap().to_string();
+
+    // No sign-in, shown in place, kept from search engines, its scripts sandboxed.
+    let got = w.get(&path, None).await;
+    assert_eq!(got.status(), StatusCode::OK);
+    let h = got.headers();
+    assert!(h[header::CONTENT_DISPOSITION].to_str().unwrap().starts_with("inline"));
+    assert!(h["x-robots-tag"].to_str().unwrap().contains("noindex"));
+    assert!(h[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("sandbox"));
+    assert!(h[header::CACHE_CONTROL].to_str().unwrap().contains("no-transform"));
+    // A private link's token isn't a public one, and the trash ends the public link.
+    let private = payload(&tool(&w, &ada, &s, "export_link", json!({"format": "png"})).await);
+    let token = private["url"].as_str().unwrap().rsplit('/').next().unwrap().to_string();
+    assert_eq!(w.get(&format!("/p/{token}"), None).await.status(), StatusCode::NOT_FOUND);
+    w.f.db.set_file_trashed(&w.f.file, true).unwrap();
+    assert_eq!(w.get(&path, None).await.status(), StatusCode::NOT_FOUND);
+}

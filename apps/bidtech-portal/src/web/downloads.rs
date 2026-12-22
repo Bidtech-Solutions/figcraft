@@ -1,5 +1,5 @@
 //! Downloads: a design file as `.figcraft` for those who may edit it, and the exports agents made
-//! (`export_link`) for the person who connected them.
+//! (`export_link`) for the person who connected them, or public ones for anyone with the link.
 
 use std::time::Duration;
 
@@ -61,6 +61,32 @@ pub async fn file(State(app): State<Shared>, me: Signed, Path(id): Path<String>)
         Download::Refused => Err(Problem::new(StatusCode::FORBIDDEN, lang.t("Only the file's editors and owners can download it."))),
         Download::Busy => Err(Problem::new(StatusCode::SERVICE_UNAVAILABLE, lang.t("The server is busy: try again in a minute."))),
     }
+}
+
+/// `GET /p/{token}`: an export an agent made public, for anyone with the link, signed in or not,
+/// while it lasts. Shown in place (a document or a chat fetches the picture), never run: a sandbox
+/// keeps an SVG's or PDF's scripts from acting on the portal, and search engines don't keep it.
+pub async fn public_export(State(app): State<Shared>, Path(token): Path<String>) -> Response {
+    let a = app.clone();
+    let found = match blocking(move || crate::exports::find_public(&a.db, a.blobs.as_ref(), &token)).await {
+        Ok(Ok(f)) => f,
+        Ok(Err(e)) => return internal(e).into_response(),
+        Err(p) => return p.into_response(),
+    };
+    let Some((e, bytes)) = found else { return StatusCode::NOT_FOUND.into_response() };
+    let mut r = bytes.into_response();
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_str(&e.mime).unwrap_or(HeaderValue::from_static("application/octet-stream")));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-transform"));
+    h.insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    let plain: String = e.name.chars().map(|c| if c.is_ascii_alphanumeric() || " ._-()".contains(c) { c } else { '_' }).collect();
+    if let Ok(v) = HeaderValue::from_str(&format!("inline; filename=\"{plain}\"")) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    r
 }
 
 /// `GET /x/{token}`: an export an agent made, for the person who connected it, while they may

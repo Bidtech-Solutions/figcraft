@@ -67,10 +67,12 @@ Setiap langkah mengikuti alur di `AGENT-HANDOFF.md`: build, uji lokal (tes Rust,
   - Ditemukan dan diperbaiki: dua kunci terjemahan dobel di `en.toml` hasil merge (TOML gagal di-parse); tes preset frame upstream menganggap hanya satu preset 1920×1080, padahal preset Desktop Bidtech juga 16:9 (tes kini memeriksa semua preset ukuran itu).
   - Uji lokal: `cargo check --workspace --all-targets`, fmt, clippy workspace, tes seluruh workspace (59 biner lulus; `figcraft-format` serial 952 lulus), `xtask layers/parity/assets`, wasm check, wasm 37,0 MB (batas 40 MiB), Playwright 11/11 + 1 setelah restart.
   - **Belum diukur:** FPS scroll presenter (butuh jendela GPU; `present/` tidak tersentuh konflik dan lapisannya tetap).
-- [ ] **S3 — Dokumentasi sinkron.**
+- [x] **S3 — Dokumentasi sinkron.** Selesai 2026-12-23.
   - Catat versi upstream yang sudah diserap di `packaging/bidtech/README.md`.
   - Perbarui baris `docs/*-parity.md` yang berubah.
   - Tambahkan pengecualian baru bila ada.
+  - Hasil: README Bidtech mencatat upstream yang diserap (`f684d94e3`, 0.21.0) dan bahwa sinkron dijalankan manual atas permintaan operator. Pengecualian baru: namespace `mockup.` dengan logo bar yang ikut masuk ke desain, dan link ekspor publik 24 jam; namespace `design.` menyebut `design.lint`.
+  - `docs/*-parity.md` datang dari upstream dan ikut merge apa adanya; fitur portal Bidtech (F1–F8) tidak punya baris di sana, jadi tidak ada baris yang diubah. `docs/parity-checklist.md` dibuat ulang oleh `cargo xtask parity` (218/218).
 
 Sinkron upstream berikutnya **manual**: hanya dijalankan bila operator memintanya (keputusan operator 2026-12-22). Agen tidak menjadwalkannya sendiri.
 
@@ -116,10 +118,16 @@ Kesan umum: `batch` dengan `onError: continue`, `snapshot_save`, `place_asset` l
   - Perintah baru `design.lint {scope?, ids?, limit?}` hanya menjalankan aturan "rusak": text-overflow, text-cut, clipped, overlap, outside-screen, missing-font, color.contrast. Preset Accessibility di `design.audit` ikut memuat text-cut dan missing-font.
   - Portal: indeks font sistem dimatikan saat start (portal hanya memakai font bawaan), supaya pemeriksaan font hilang berjalan. Langkah 4 panduan agen dimulai dengan `design.lint`. Contoh sistem desain di panduan memakai Poppins untuk judul (font yang dibawa portal), bukan Plus Jakarta Sans yang kini dilaporkan hilang.
   - Tes: engine `design::broken_tests` (teks terpotong clip dua tingkat di atas, layer keluar layar dan hanya yang terluar, lint hanya aturannya, memindahkan layer memperbaikinya; font hilang), portal `lint_tells_an_agent_what_is_broken_on_its_screen`.
-- [ ] **F5 — Ekspor ke URL sementara (F-s2):**
+- [x] **F5 — Ekspor ke URL sementara (F-s2):** Selesai 2026-12-23.
   - `export_assets {link: true}` di portal menyimpan hasilnya di blob dan mengembalikan URL acak yang tidak bisa ditebak.
   - **Keputusan operator (2026-12-22):** siapa pun yang memegang link bisa membukanya, tanpa login (agar Google Docs dan layanan lain bisa mengambil gambarnya). Link berlaku **24 jam**, lalu filenya dihapus otomatis.
   - Ada batas ukuran per file dan jumlah per sesi. Header `Cache-Control: private, no-transform` dan `X-Robots-Tag: noindex`. Deskripsi tool menyebut bahwa link bersifat publik selama 24 jam.
+  - Hasil: berbeda dari rencana, yang dipakai `export_link {public: true}` (dan `render_start {kind: "export", public: true}`), bukan `export_assets {link: true}`. Alasannya, `export_assets` menulis file ke folder dan tidak mengembalikan isinya, sedangkan `export_link` sudah merender dan menyimpan hasil 24 jam; cukup ditambah mode publik.
+  - Link publik berbentuk `/p/<token>` (token acak 256 bit; di database hanya hash-nya), terbuka tanpa login selama 24 jam lalu dihapus oleh sapuan yang sudah ada. Link berhenti lebih awal bila file dihapus atau masuk Sampah. Token link privat (`/x/…`) tidak berlaku di `/p/`.
+  - Header: `Content-Disposition: inline`, `Cache-Control: private, no-transform`, `X-Robots-Tag: noindex, nofollow`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, dan `Content-Security-Policy … sandbox` supaya skrip di SVG/PDF tidak berjalan di domain portal.
+  - Batas: 25 MB per file publik, 100 link publik per sesi agen. Deskripsi tool dan instruksi agen menyebut bahwa link itu publik selama 24 jam dan hanya untuk gambar yang boleh dilihat orang lain.
+  - Database: migrasi 15, kolom `exports.public`.
+  - Tes portal `a_public_export_link_opens_for_anyone_with_it_and_is_shown_not_run`.
 - [x] **F6 — Salin lintas file (F-s3):** Selesai 2026-12-23.
   - clipboard layer per sesi agen yang bertahan antar `open_file`, membawa gambar, komponen lokal (jadi salinan atau tetap tertaut ke library) dan style.
   - Perubahan upstream "copy style/variables between files" (Jalur S) dipakai sebagai dasar.
@@ -143,6 +151,7 @@ Kesan umum: `batch` dengan `onError: continue`, `snapshot_save`, `place_asset` l
   - Permintaan dengan `Mcp-Session-Id` yang tidak dikenal server (portal restart, atau worker sesinya berhenti) tidak lagi dijawab 404: sesi dimulai lagi dengan id yang sama dan bekerja di file terakhir koneksi itu. Yang tidak dihidupkan lagi: sesi yang ditutup kliennya (DELETE), yang dihentikan karena batas per orang, dan id yang bukan buatan portal.
   - Server penuh (batas sesi) menjawab 503 dengan header `Retry-After: 30` dan pesan yang menyebut waktunya.
   - Panduan agen (langkah 7) menyebut `ping`, sesi yang berlanjut, dan `Retry-After`.
+  - CI pertama F8 gagal di tes sesi yang dihidupkan lagi: worker lama yang baru berhenti menghapus sesi baru dengan id yang sama. Diperbaiki: tiap start sesi punya nomor seri, dan worker yang berhenti hanya menghapus entrinya sendiri (tes dijalankan 10 kali, lulus semua).
   - Tes portal: `ping_says_whether_the_session_is_alive_and_what_it_has_open`, `a_session_the_server_lost_goes_on_with_its_file_and_one_closed_on_purpose_does_not`, `a_full_server_says_when_to_try_again`.
 
 ## Urutan gabungan

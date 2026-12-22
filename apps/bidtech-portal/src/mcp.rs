@@ -63,6 +63,8 @@ const RENDER_WAIT: Duration = Duration::from_secs(60);
 const SCREENSHOT_MAX: f64 = 1400.0;
 /// Answers kept per session for `opId`, so a call retried after a lost answer isn't run twice.
 const KEPT_ANSWERS: usize = 128;
+/// The most public export links one session makes.
+const PUBLIC_LINKS: usize = 100;
 /// The longest `opId`.
 const MAX_OP_ID: usize = 64;
 /// Tools that only read: no `saved` status after them, no cursor.
@@ -330,13 +332,14 @@ fn file_tools() -> Vec<Value> {
         json!({
             "name": "export_link",
             "title": "Export as a download link",
-            "description": "Render layers of the open file (PNG, JPG, WebP, SVG or PDF) and keep the result on the portal for a day: returns a link for the person who connected you to download it (signed in, while they may open the file). Use it to hand over finished pictures instead of export, which sends the picture back to you.",
+            "description": "Render layers of the open file (PNG, JPG, WebP, SVG or PDF) and keep the result on the portal for a day: returns a link for the person who connected you to download it (signed in, while they may open the file). Use it to hand over finished pictures instead of export, which sends the picture back to you. With public: true the link works for anyone who has it, without signing in, for 24 hours (to put the picture in Google Docs or Slides, a chat or another tool that fetches it): treat that link as public, and make one only when the picture may be seen by others.",
             "inputSchema": {"type": "object", "properties": {
                 "ids": {"type": "array", "items": {"type": "integer"}, "description": "the layers (default the selection, else the page)"},
                 "format": {"type": "string", "enum": ["png", "jpg", "webp", "svg", "pdf"]},
                 "scale": {"type": "number"},
                 "size": {"type": "string", "description": "e.g. 2x, 1200w, 800h"},
                 "quality": {"type": "number", "description": "JPG and WebP, 0 to 100"},
+                "public": {"type": "boolean", "description": "a link anyone who has it may open for 24 hours, without signing in (default false: only the person, signed in)"},
             }, "additionalProperties": false},
             "annotations": annotations("Export as a download link", true, false),
         }),
@@ -560,7 +563,7 @@ network needs the portal's address allowed.
 call: batch (SVG inside it with edit.pasteReplace, icons with icons.insert then node.reparent), or the items of \
 place_svg, place_icon and place_image_url (one undo step each; place_image_url fetches its pictures at the same \
 time). For work truly side by side, open more sessions, each with its own name (open_file {as}).
-- Handing over finished pictures or PDFs: export_link gives the person a download link (export sends the picture to you instead).
+- Handing over finished pictures or PDFs: export_link gives the person a download link (export sends the picture to you instead). For a picture another tool fetches (Google Docs or Slides, a chat), export_link {public: true}: anyone with that link can open it for 24 hours, so only for pictures that may be seen.
 - Videos: create_upload, `curl -T clip.mp4 <url>`, place_asset; then edit_video {id, x, y, scale, rotation, opacity, cornerRadius, mode, autoplay, loop} changes it in one undo step.
 - New designs: for any new design request (a screen, a page, an app), call design_brief first and follow bidtech://guide/design-brief, without being asked to. Gather what the design needs in the person's language: ask first (your own question form if you have one, else ask_user), with 3-4 concrete options and room for their own answer; when they refuse or say skip, decide yourself (autopilot) and mark it assumed; when they gave a detailed spec, ask only for what is missing and invent nothing (systematic). Make the design system before the screens (run_command design.system with a spec from the brief, then design.components: the page \"00 · Design System\" with colour, size and text variables, styles, guidelines and base components), tie every screen to it, then check (design.audit, proto.check) and review each page's cases, saving each step in the brief until its next.step is done; summarise what they said, chose and what you assumed. A file that already has a design system, or an older \"Design System\" frame: bidtech://guide/design-system.
 - Sharing (editors and owners): share_link reads the file's one share link; owners set it with {\"access\": \"viewer\"|\"commenter\"|\"editor\"|\"off\"}; people without an account join through it as guests named after an Indonesian dish. prototype_link {page, view: fill|fit|device, device} gives a page's public prototype link, which anyone opens without signing in. Recipe: resource bidtech://guide/sharing, or the prompt share_prototype.
@@ -668,16 +671,27 @@ struct Worker {
     asked_client: u64,
     /// Files whose first build in this session was already reminded of the brief.
     brief_hinted: std::collections::HashSet<String>,
+    /// Public export links this session made ([`PUBLIC_LINKS`] at most).
+    public_links: usize,
 }
 
 /// Takes a worker's session off the open ones when its thread ends, however it ends.
-struct Gone(Arc<App>, String);
+/// Removes session `.1` from the open ones when its worker ends: only its own entry (serial `.2`),
+/// not a session started again under the same id meanwhile.
+struct Gone(Arc<App>, String, u64);
 
 impl Drop for Gone {
     fn drop(&mut self) {
-        self.0.mcp.open().remove(&self.1);
+        let mut open = self.0.mcp.open();
+        if open.get(&self.1).is_some_and(|h| h.serial == self.2) {
+            open.remove(&self.1);
+        }
     }
 }
+
+/// A serial per session started, so a worker that ends tells its entry from a later one of the
+/// same id.
+static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// What a caught panic said (at most 200 characters), for the log and the agent.
 fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
@@ -750,6 +764,7 @@ impl Worker {
             outgoing: None,
             asked_client: 0,
             brief_hinted: Default::default(),
+            public_links: 0,
         }
     }
 
@@ -1274,6 +1289,10 @@ impl Worker {
     fn export_link(&mut self, args: &Value) -> Result<Value, String> {
         let (p, mime, ext) = render::export_params(args)?;
         let file = self.file.clone().ok_or("Open a file first")?;
+        let public = args.get("public").and_then(Value::as_bool).unwrap_or(false);
+        if public {
+            self.count_public_link()?;
+        }
         let app = self.app.clone();
         let rendered = {
             let Some(_turn) = app.mcp.render_turn() else {
@@ -1281,7 +1300,16 @@ impl Worker {
             };
             self.exec("file.export", &p)?
         };
-        render::keep_export(&app, self.user, &file, &rendered, mime, ext)
+        render::keep_export(&app, self.user, &file, &rendered, mime, ext, public)
+    }
+
+    /// Count one more public export link in this session: refused past [`PUBLIC_LINKS`].
+    fn count_public_link(&mut self) -> Result<(), String> {
+        if self.public_links >= PUBLIC_LINKS {
+            return Err(format!("this session made {PUBLIC_LINKS} public links already, the most one session makes: use export_link without public"));
+        }
+        self.public_links += 1;
+        Ok(())
     }
 
     /// Layer `id`'s fills without its pictures (its colours and gradients), as `node.set` takes them.
@@ -1705,6 +1733,8 @@ pub type Outgoing = tokio::sync::mpsc::UnboundedSender<Value>;
 struct Handle {
     user: i64,
     grant: i64,
+    /// Which start of the session this is ([`Gone`]).
+    serial: u64,
     jobs: mpsc::Sender<Job>,
     /// When it last had a request: the person's quietest session goes first when they open more
     /// than they may.
@@ -1799,6 +1829,7 @@ impl Sessions {
     }
 
     fn start_as(app: &Arc<App>, user: i64, grant: i64, id: String) -> Result<String, String> {
+        let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         {
             let mut open = app.mcp.open();
@@ -1820,13 +1851,13 @@ impl Sessions {
             if open.len() >= in_all {
                 return Err("too many agent sessions are open on the server: try again in a few minutes".into());
             }
-            open.insert(id.clone(), Handle { user, grant, jobs: tx, used: Instant::now() });
+            open.insert(id.clone(), Handle { user, grant, serial, jobs: tx, used: Instant::now() });
         }
         let (a, sid) = (app.clone(), id.clone());
         let spawned = std::thread::Builder::new().name("mcp-worker".into()).spawn(move || {
             // However the thread ends (a panic included), the session goes: a call to it then
             // says "start again with initialize" instead of waiting on a worker that is gone.
-            let _gone = Gone(a.clone(), sid.clone());
+            let _gone = Gone(a.clone(), sid.clone(), serial);
             let mut w = Worker::new(a.clone(), user, grant, &sid);
             let mut last = Instant::now();
             loop {
