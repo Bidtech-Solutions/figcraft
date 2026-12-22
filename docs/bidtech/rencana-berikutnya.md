@@ -59,7 +59,7 @@ Setiap langkah mengikuti alur di `AGENT-HANDOFF.md`: build, uji lokal (tes Rust,
   - Perbarui baris `docs/*-parity.md` yang berubah.
   - Tambahkan pengecualian baru bila ada.
 
-Sesudah ini, sinkron upstream sebaiknya rutin, misalnya tiap minggu, supaya selisihnya tidak menumpuk sampai ratusan commit lagi.
+Sinkron upstream berikutnya **manual**: hanya dijalankan bila operator memintanya (keputusan operator 2026-12-22). Agen tidak menjadwalkannya sendiri.
 
 ## Jalur F: evaluasi pengguna MCP kedua (claude.ai, mockup MasterSewa/MoU, 2026-12-22)
 
@@ -114,9 +114,9 @@ Kesan umum: `batch` dengan `onError: continue`, `snapshot_save`, `place_asset` l
 4. F3, F4.
 5. F6, F7, F8.
 6. F5.
-7. S3, dan setelahnya sinkron upstream rutin.
+7. S3. Sinkron berikutnya hanya atas permintaan operator.
 
 Perkiraan kasar: 3–5 minggu.
 
 ## Perlu keputusan operator
-- Jadwal sinkron upstream rutin (mingguan atau dua mingguan).
+- Belum ada.
