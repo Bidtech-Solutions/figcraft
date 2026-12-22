@@ -175,7 +175,7 @@ Screens: Login, Login — error, Forgot password, Home. On Login: the "Sign in" 
 - From the person's computer or your sandbox: `create_upload`, `curl -T file <url>`, then `place_asset {"asset": "<id>"}`. Kept pictures: `list_assets`.
 - Icons: `run_command icons.search {"query": "arrow"}`, then `place_icon {"items": [{"name": "arrow-right", "size": 20, "color": "#1E40AF", "parent": <button>}]}`. In your own batch: `icons.insert` with `as`, then `node.reparent` into the frame.
 - SVG markup (logos): `place_svg {"items": [{"svg": "<svg …>", "parent": <frame>, "width": 120}]}`.
-- Screenshots you are shown draw transparent parts over a light checkerboard: they are transparent in the design.
+- Screenshots you are shown draw transparent parts over a light checkerboard: they are transparent in the design. `screenshot {transparent: true}` keeps them transparent; for a picture to use elsewhere, `export` (it can give a download link).
 - Videos (MP4 or MOV with H.264 or HEVC, WebM with VP9 or AV1): `create_upload`, `curl -T clip.mp4 <url>`, then `place_asset {"asset": "<id>", "width": 640}` — a layer filled with the video. Change it with `edit_video {"id": <layer>, "x": 0, "y": 0, "scale": 1.5, "rotation": 15, "opacity": 0.9, "cornerRadius": 16, "mode": "fit", "autoplay": true, "loop": true}` (any of them, one undo step; `scale` and `rotation` keep its centre). Screenshots show its first frame; people play it on the canvas and in a presented prototype. No sound is played.
 
 ## A video, step by step

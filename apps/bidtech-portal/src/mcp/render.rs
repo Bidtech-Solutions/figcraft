@@ -84,6 +84,12 @@ pub(super) fn tools() -> Vec<Value> {
 /// A screenshot as the agent sees it: a model shows the transparent parts of a picture as black,
 /// so a frame without a fill or a picture with a clear background looked broken. Transparent parts
 /// are drawn over a light checkerboard instead, with a word on it; files and exports keep theirs.
+/// Takes the portal's own `transparent` argument out of a screenshot's arguments: true keeps the
+/// picture's alpha as the design has it (for a picture to use as an asset), with no checkerboard.
+pub(super) fn wants_transparent(args: &mut Value) -> bool {
+    args.as_object_mut().and_then(|o| o.remove("transparent")).and_then(|v| v.as_bool()) == Some(true)
+}
+
 pub(super) fn show_transparency(result: &mut Value) {
     use base64::Engine as _;
     let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) else { return };
@@ -178,7 +184,9 @@ fn run(app: &App, doc: figcraft_engine::doc::Document, page: figcraft_engine::do
         Work::Tool(name, args) => {
             let headless = Rc::new(RefCell::new(Headless::with_session(session)));
             let mut server = Server::new(Box::new(Guard { inner: headless })).with_roots(Some(Roots::none()));
-            let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+            // `screenshot_clear`: a screenshot that keeps its transparency.
+            let tool = if name == "screenshot_clear" { "screenshot" } else { name };
+            let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}});
             let mut r = server
                 .handle(msg)
                 .and_then(|mut r| r.get_mut("result").map(Value::take))
@@ -223,9 +231,10 @@ impl Worker {
         let (kind, work) = match args.get("kind").and_then(Value::as_str) {
             Some("screenshot") => {
                 let mut a = given;
+                let clear = wants_transparent(&mut a);
                 let asked = a.get("maxSize").and_then(Value::as_f64).unwrap_or(SCREENSHOT_MAX);
                 a["maxSize"] = json!(asked.min(SCREENSHOT_MAX));
-                ("screenshot", Work::Tool("screenshot", a))
+                ("screenshot", Work::Tool(if clear { "screenshot_clear" } else { "screenshot" }, a))
             }
             Some("export") => {
                 let (params, mime, ext) = export_params(&given)?;

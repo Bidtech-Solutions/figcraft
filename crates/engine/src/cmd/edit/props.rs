@@ -171,9 +171,51 @@ pub(super) fn find_replace(s: &mut Session, p: &Value) -> Result<Value> {
 /// Keys only some layer types take, the test for those layers, and why the others skip them.
 type TypedKeys<'a> = (&'a [&'a str], &'a dyn Fn(&Node) -> bool, &'a str);
 
+/// What `x` and `y` place (`anchor`): the layer's own origin, its rotated top-left (the default);
+/// or the top-left or the centre of the box it shows in its frame, whatever its rotation.
+#[derive(Clone, Copy, PartialEq)]
+enum Anchor {
+    Origin,
+    TopLeft,
+    Center,
+}
+
+fn anchor_of(v: Option<&Value>) -> Result<Anchor> {
+    match v.map(|v| v.as_str()) {
+        None | Some(Some("origin")) => Ok(Anchor::Origin),
+        Some(Some("topLeft")) => Ok(Anchor::TopLeft),
+        Some(Some("center")) => Ok(Anchor::Center),
+        _ => Err(bad(
+            "node.set",
+            "`anchor` is origin (the layer's own top-left, rotated with it; the default), topLeft or center (of the box it shows)",
+        )),
+    }
+}
+
+/// Move `id` so the point `anchor` names of the box it shows in its frame is at the `x` and `y`
+/// of `props` (those given).
+fn place_by_anchor(doc: &mut figcraft_doc::Document, id: NodeId, anchor: Anchor, props: &Map<String, Value>) -> Result<()> {
+    let n = doc.get(id)?;
+    let group = n.parent.filter(|p| doc.node(*p).is_some_and(|pn| pn.kind.bounds_follow_children()));
+    let space = group.map_or(figcraft_geom::Affine::IDENTITY, |g| doc.frame_relative(g));
+    let at = space * n.transform;
+    let corners = [(0.0, 0.0), (n.width, 0.0), (0.0, n.height), (n.width, n.height)].map(|(x, y)| at * figcraft_geom::Point::new(x, y));
+    let (x0, x1) = corners.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+    let (y0, y1) = corners.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
+    let now = match anchor {
+        Anchor::Center => ((x0 + x1) / 2.0, (y0 + y1) / 2.0),
+        _ => (x0, y0),
+    };
+    let want = |k: &str, cur: f64| props.get(k).and_then(Value::as_f64).unwrap_or(cur);
+    let (dx, dy) = (want("x", now.0) - now.0, want("y", now.1) - now.1);
+    let moved = figcraft_geom::Affine::translate((dx, dy)) * at;
+    doc.get_mut(id)?.transform = space.inverse() * moved;
+    Ok(())
+}
+
 pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = req_targets("node.set", s, p)?;
-    let props = match get(p, "props") {
+    let mut props = match get(p, "props") {
         Some(Value::Object(m)) => m.clone(),
         _ => {
             // Allow flat params: {"id": 3, "fill": "#f00"}.
@@ -183,6 +225,8 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
             m
         }
     };
+    // `anchor` beside `props` or among them.
+    let anchor = anchor_of(props.remove("anchor").as_ref().or_else(|| get(p, "anchor")))?;
     if props.is_empty() {
         return Err(bad("node.set", "no properties given"));
     }
@@ -253,7 +297,11 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
         ids.sort_by_key(|i| doc.ancestors(*i).len());
     }
     for i in ids {
-        crate::cmd::props::apply("node.set", doc, i, skipped.get(&i).unwrap_or(&props))?;
+        let own = skipped.get(&i).unwrap_or(&props);
+        crate::cmd::props::apply("node.set", doc, i, own)?;
+        if anchor != Anchor::Origin && (own.contains_key("x") || own.contains_key("y")) {
+            place_by_anchor(doc, i, anchor, own)?;
+        }
     }
     crate::cmd::styles::detach_edited(doc, &before);
     if let Some(o) = pivot {

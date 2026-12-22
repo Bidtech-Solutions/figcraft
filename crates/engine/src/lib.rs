@@ -254,6 +254,8 @@ mod al_keys_tests;
 #[cfg(test)]
 mod al_nesting_tests;
 #[cfg(test)]
+mod anchor_tests;
+#[cfg(test)]
 mod animation_style_tests;
 #[cfg(test)]
 mod annotation_categories_tests;
@@ -721,6 +723,8 @@ mod paste_over_tests;
 mod paste_place_tests;
 #[cfg(test)]
 mod paste_sibling_tests;
+#[cfg(test)]
+mod paste_whole_frame_tests;
 #[cfg(test)]
 mod path_read_caps_tests;
 #[cfg(test)]

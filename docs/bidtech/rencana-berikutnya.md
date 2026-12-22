@@ -84,12 +84,13 @@ Kesan umum: `batch` dengan `onError: continue`, `snapshot_save`, `place_asset` l
 
 ### Saran (urutan kerja)
 
-- [ ] **F1 — Paket cepat:**
-  - F-b1 (paste kehilangan layer);
-  - F-b3 (screenshot transparan);
-  - F-b4 (error yang menunjuk jalan lain);
-  - ikon Phosphor/ikon lain bisa langsung diberi warna: `place_icon {color}` mewarnai semua layer anak;
-  - pilihan `anchor: "topLeft"|"center"` di `node.set` untuk x/y dan pivot skala, dengan default yang tertulis di deskripsi.
+- [x] **F1 — Paket cepat.** Selesai 2026-12-22.
+  - F-b1 (paste kehilangan layer): **tidak bisa direproduksi**. Dicoba di engine (layar dengan header dan judul, instance dengan teks di-override, main component di dalam layar seperti hasil `tidy_structure`, layer absolut di auto layout, teks multi-gaya; dengan dan tanpa seleksi) dan lewat portal (`batch` copy/paste, dicek di dokumen orang lain di file yang sama): judul selalu ikut. Tes dipertahankan sebagai penjaga (`paste_whole_frame_tests`, `a_screen_an_agent_copies_and_pastes_keeps_its_title_for_everyone`). Perlu file/langkah asli dari sesi itu untuk melanjutkan.
+  - F-b3: `screenshot {transparent: true}` mengirim PNG ber-alpha tanpa papan catur (juga lewat `render_start`); deskripsi dan guide menyebut `export` untuk aset.
+  - F-b4: tool yang ditolak menulis ke folder kini menunjuk `export` dan `export_link`.
+  - Ikon: `color` di `place_icon` sudah mewarnai semua layer (dites di engine); deskripsi kini menyebutnya, dan cara mewarnai ulang ikon yang sudah ada (`selection.colors` lalu `selection.setPaint`). Namespace `selection.` (hanya cat) dibuka untuk agen portal.
+  - `node.set {anchor: origin|topLeft|center}` (di samping `props` atau di dalamnya): x/y menempatkan kotak yang terlihat dari layer yang diputar; `transform.scale` (pivot kiri atas) disebut di deskripsi `set_properties`.
+  - Uji: tes engine 4.202 + 93, mcp, portal 80 + 84 (empat tes baru), clippy `-D warnings` engine dan portal, fmt.
 - [ ] **F2 — Bentuk hasil terdokumentasi (F-s6):**
   - tiap perintah menyebut bentuk hasilnya di `list_commands`;
   - `{"$ref"}` menerima `id` untuk hasil yang memiliki `ids` tunggal;

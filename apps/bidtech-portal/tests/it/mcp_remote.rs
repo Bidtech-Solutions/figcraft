@@ -1484,6 +1484,15 @@ async fn a_transparent_webp_stays_transparent_and_a_new_picture_replaces_the_old
     let p = seen.get_pixel(seen.width() * 3 / 4, seen.height() / 2);
     assert!(p[3] == 255 && p[0] > 200 && p[1] > 200 && p[2] > 200, "light, not black: {p:?}");
     assert!(shot.to_string().contains("checkerboard"), "and said so");
+    // Asked for, the screenshot keeps the clear half clear, as an asset needs.
+    let clear = tool(&w, &ada, &s, "screenshot", json!({"ids": [id], "transparent": true})).await;
+    assert!(!failed(&clear), "{clear}");
+    let block = clear["result"]["content"].as_array().unwrap().iter().find(|c| c["type"] == "image").unwrap().clone();
+    let kept =
+        image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(block["data"].as_str().unwrap()).unwrap()).unwrap().to_rgba8();
+    let p = kept.get_pixel(kept.width() * 3 / 4, kept.height() / 2);
+    assert!(p[3] < 30, "the clear half stays clear: {p:?}");
+    assert!(!clear.to_string().contains("checkerboard"), "and no checkerboard is mentioned");
 
     // Placing on a layer that has a picture swaps the picture; `append` adds one over it.
     let fills = |v: &Value| v["fills"].as_array().map(Vec::len).unwrap_or(0);
@@ -1946,4 +1955,92 @@ async fn a_client_that_draws_forms_is_asked_on_the_call_s_stream_and_its_answers
     assert!(brief["roundsAllowed"].as_i64().unwrap() > allowed, "{brief}");
     let (_, skipped) = elicited(&w, &ada, &s, json!({"action": "accept", "content": {"__skip": true}})).await;
     assert_eq!(payload(&skipped)["mode"], "autopilot", "{skipped}");
+}
+
+/// Every text under the layer `id` in `doc`, in order.
+fn texts_under(doc: &figcraft_collab::Document, id: figcraft_collab::NodeId) -> Vec<String> {
+    doc.subtree(id).into_iter().filter_map(|n| Some(doc.node(n)?.kind.text()?.characters.clone())).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_an_agent_copies_and_pastes_keeps_its_title_for_everyone() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    let mut a = join(&w.f.link(&w.f.file, &w.f.ticket(w.f.owner)), "Ada");
+    pump(&mut [&mut a], "Ada in", |s| live(s[0]));
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    // A phone screen as an agent builds one: its top bar made a component in place, as
+    // tidy_structure does, with the title in it, and content below.
+    let built = tool(&w, &ada, &s, "batch", json!({"commands": [
+        {"command": "node.create", "params": {"type": "frame", "name": "Beranda", "width": 390, "height": 844, "props": {"layoutMode": "VERTICAL"}}},
+        {"command": "node.create", "params": {"type": "frame", "name": "Top bar", "parent": {"$step": 0}, "width": 390, "height": 56, "props": {"layoutMode": "HORIZONTAL"}}},
+        {"command": "node.create", "params": {"type": "text", "name": "Title", "parent": {"$step": 1}, "characters": "Beranda"}},
+        {"command": "component.create", "params": {"ids": [{"$step": 1}]}},
+        {"command": "node.create", "params": {"type": "text", "name": "Body", "parent": {"$step": 0}, "characters": "Kamar tersedia"}}
+    ]})).await;
+    assert!(!failed(&built), "{built}");
+    let home = figcraft_collab::NodeId(payload(&built)[0]["id"].as_u64().unwrap_or_else(|| panic!("{built}")));
+    let pasted = tool(
+        &w,
+        &ada,
+        &s,
+        "batch",
+        json!({"commands": [
+            {"command": "edit.copy", "params": {"ids": [home.0]}},
+            {"command": "select.set", "params": {"ids": []}},
+            {"command": "edit.paste", "params": {}}
+        ]}),
+    )
+    .await;
+    assert!(!failed(&pasted), "{pasted}");
+    let copy = figcraft_collab::NodeId(payload(&pasted)[2]["ids"][0].as_u64().unwrap_or_else(|| panic!("{pasted}")));
+    let want = vec!["Beranda".to_string(), "Kamar tersedia".to_string()];
+    pump(&mut [&mut a], "the copy at Ada with its title", |s| {
+        let d = s[0].doc().unwrap();
+        d.contains(copy) && texts_under(d, copy) == want
+    });
+    let doc = a.doc().unwrap();
+    assert_eq!(texts_under(doc, home), want, "the original keeps its texts too");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn writing_to_a_folder_is_refused_with_the_way_to_get_the_file() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    let made = tool(&w, &ada, &s, "run_command", json!({"command": "shape.rectangle", "params": {"width": 30, "height": 30}})).await;
+    let id = payload(&made)["id"].as_u64().unwrap();
+    assert!(!failed(&tool(&w, &ada, &s, "run_command", json!({"command": "export.add", "params": {"ids": [id]}})).await));
+    let r = tool(&w, &ada, &s, "export_assets", json!({"ids": [id], "dir": "/tmp/out"})).await;
+    assert!(failed(&r), "{r}");
+    assert!(r.to_string().contains("export_link"), "it names the way to a file: {r}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_recolours_every_layer_of_a_placed_group_in_two_calls() {
+    let w = web();
+    let ada = token_for(&w, "ada@example.com").await;
+    let s = initialize(&w, &ada).await;
+    assert!(!failed(&tool(&w, &ada, &s, "open_file", json!({"file": w.f.file})).await));
+    // An icon as placed: a frame of black vector layers.
+    let made = tool(&w, &ada, &s, "batch", json!({"commands": [
+        {"command": "node.create", "params": {"type": "frame", "name": "icon", "width": 24, "height": 24, "props": {"fills": []}}},
+        {"command": "node.create", "params": {"type": "rectangle", "parent": {"$step": 0}, "width": 10, "height": 10, "props": {"fill": "#000000"}}},
+        {"command": "node.create", "params": {"type": "ellipse", "parent": {"$step": 0}, "x": 12, "width": 10, "height": 10, "props": {"fill": "#000000"}}}
+    ]})).await;
+    assert!(!failed(&made), "{made}");
+    let icon = payload(&made)[0]["id"].as_u64().unwrap();
+    let colours = tool(&w, &ada, &s, "run_command", json!({"command": "selection.colors", "params": {"ids": [icon]}})).await;
+    assert!(!failed(&colours), "{colours}");
+    let targets = payload(&colours)["colors"][0]["targets"].clone();
+    let set = tool(&w, &ada, &s, "run_command", json!({"command": "selection.setPaint", "params": {"targets": targets, "paint": "#1256AB"}})).await;
+    assert!(!failed(&set), "{set}");
+    let after = payload(&tool(&w, &ada, &s, "run_command", json!({"command": "selection.colors", "params": {"ids": [icon]}})).await);
+    let list = after["colors"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "one colour left: {after}");
+    let c = &list[0]["paint"]["color"];
+    assert!(c["b"].as_f64().unwrap() > 0.6 && c["r"].as_f64().unwrap() < 0.1, "the new blue: {after}");
+    assert_eq!(list[0]["targets"].as_array().map(Vec::len), Some(2), "on both layers: {after}");
 }

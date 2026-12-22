@@ -149,6 +149,7 @@ const ALLOWED_PREFIXES: &[&str] = &[
     "proto.",
     "section.",
     "select.",
+    "selection.",
     "shape.",
     "stroke.",
     "style.",
@@ -367,14 +368,14 @@ fn file_tools() -> Vec<Value> {
         json!({
         "name": "place_icon",
         "title": "Place icon",
-        "description": "Place an icon from the server's icon libraries (Phosphor Icons, the default, and Bootstrap Icons; find names with run_command icons.search {query}) as editable vector layers, `size` px, in `color`, inside `parent` at x, y. Many at once: `items` (at most 200, each with the same fields), one undo step. In your own batch: icons.insert with `as`, then node.reparent into the frame. When the libraries aren't on the server the answer says so: use place_svg then.",
+        "description": "Place an icon from the server's icon libraries (Phosphor Icons, the default, and Bootstrap Icons; find names with run_command icons.search {query}) as editable vector layers, `size` px, in `color`, inside `parent` at x, y. Many at once: `items` (at most 200, each with the same fields), one undo step. In your own batch: icons.insert with `as`, then node.reparent into the frame. When the libraries aren't on the server the answer says so: use place_svg then. Give `color` here: it colours every layer of the icon (fills and strokes); a fill set on the icon's frame afterwards does not reach them. To recolour an icon already placed: run_command selection.colors {ids: [icon]} lists its colours with their targets, then selection.setPaint {targets, paint} changes them.",
         "inputSchema": {"type": "object", "properties": {
             "items": {"type": "array", "items": {"type": "object"}, "description": "instead of one: a list of {name, library?, variant?, size?, color?, parent?, x?, y?}"},
             "name": {"type": "string", "description": "the icon's name, e.g. house, bell, magnifying-glass"},
             "library": {"type": "string", "enum": ["phosphor", "bootstrap"], "description": "default phosphor"},
             "variant": {"type": "string", "description": "phosphor: regular, thin, light, bold, fill, duotone; bootstrap: regular, fill"},
             "size": {"type": "number", "description": "px (default 24)"},
-            "color": {"type": "string", "description": "#RRGGBB (default black)"},
+            "color": {"type": "string", "description": "#RRGGBB or a CSS name (default black): every layer of the icon"},
             "parent": {"type": "integer", "description": "the frame to put it in (default the page)"},
             "x": {"type": "number"}, "y": {"type": "number"},
             "opId": op_id_schema(),
@@ -427,6 +428,16 @@ fn num_arg(args: &Value, key: &str) -> f64 {
     args.get(key).and_then(Value::as_f64).unwrap_or(0.0)
 }
 
+/// The portal gives agents no folder to write to: a tool that tried says where the file goes instead.
+fn no_folders_here(mut r: Value) -> Value {
+    let Some(content) = r.pointer_mut("/result/content").and_then(Value::as_array_mut) else { return r };
+    let refused = content.iter().any(|c| c["text"].as_str().is_some_and(|t| t.contains("no folder may be written")));
+    if refused {
+        content.push(json!({"type": "text", "text": "On the portal nothing is written to a folder: call export for the picture in the answer, or export_link for a download link to give the person (export_assets with dryRun lists what to export)."}));
+    }
+    r
+}
+
 fn op_id_schema() -> Value {
     json!({"type": "string", "maxLength": MAX_OP_ID, "description": "Any unique text for this change. Call again with the same opId after a lost answer: if the first call ran, its answer comes back and nothing runs twice."})
 }
@@ -442,6 +453,12 @@ fn adjust_tool(t: &mut Value) {
     if !READ_ONLY_TOOLS.contains(&name.as_str()) {
         props.insert("opId".into(), op_id_schema());
     }
+    if name == "screenshot" {
+        props.insert(
+            "transparent".into(),
+            json!({"type": "boolean", "description": "true: transparent parts stay transparent (a PNG with alpha, to use as an asset). By default they are drawn over a light checkerboard so you can see them. For a picture to put in a document, export (format png) is the way: it keeps transparency and can give a download link."}),
+        );
+    }
     if name == "screenshot"
         && let Some(m) = props.get_mut("maxSize")
     {
@@ -451,7 +468,7 @@ fn adjust_tool(t: &mut Value) {
     let example = match name.as_str() {
         "batch" => Some(BATCH_EXAMPLE),
         "set_properties" => Some(
-            r#" Example: {"ids": [12], "props": {"layout": "horizontal", "gap": 16, "padding": [12, 24, 12, 24], "crossAlign": "center", "sizingH": "hug"}}. Rotation turns about the layer's centre; to resize in place set width and height (transform.scale moves what it scales)."#,
+            r#" Example: {"ids": [12], "props": {"layout": "horizontal", "gap": 16, "padding": [12, 24, 12, 24], "crossAlign": "center", "sizingH": "hug"}}. Rotation turns about the layer's centre; to resize in place set width and height (transform.scale moves what it scales; run_command transform.scale {ids, factor} keeps the top-left). x and y are a rotated layer's own turned top-left: add "anchor": "topLeft" or "center" to props to place the box it shows instead."#,
         ),
         "run_command" => Some(
             r#" Prototype example: {"command": "proto.interaction.add", "params": {"id": <button>, "trigger": {"type": "onClick"}, "action": {"type": "navigate", "dest": <frame>}, "transition": {"type": "smartAnimate"}, "durationMs": 300}}; more in the resource bidtech://guide/prototyping."#,
@@ -906,6 +923,7 @@ impl Worker {
         if let Err(e) = self.own_document(&mut args) {
             return tool_error(id, e);
         }
+        let clear = name == "screenshot" && render::wants_transparent(&mut args);
         if name == "screenshot" {
             let asked = args.get("maxSize").and_then(Value::as_f64).unwrap_or(SCREENSHOT_MAX);
             args["maxSize"] = json!(asked.min(SCREENSHOT_MAX));
@@ -943,6 +961,7 @@ impl Worker {
             };
             let mut r = self.server.handle(msg.take()).unwrap_or(Value::Null);
             if name == "screenshot"
+                && !clear
                 && let Some(result) = r.get_mut("result")
             {
                 render::show_transparency(result);
@@ -951,6 +970,7 @@ impl Worker {
         } else {
             self.server.handle(msg.take()).unwrap_or(Value::Null)
         };
+        let r = no_folders_here(r);
         self.finish(name, &args, r)
     }
 
