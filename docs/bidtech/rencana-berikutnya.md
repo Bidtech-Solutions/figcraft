@@ -7,17 +7,20 @@ Setiap langkah mengikuti alur di `AGENT-HANDOFF.md`: build, uji lokal (tes Rust,
 ## Jalur S: sinkron dengan upstream storytold/figcraft 0.21
 
 ### Keadaan (diukur 2026-12-22)
+
 - Upstream berada di v0.21.0. Ada **517 commit** (351 tanpa merge) yang belum kita punya, sejak merge terakhir 2026-12-15 (`f44d20d4c`).
 - Kita punya 159 commit yang tidak ada di upstream.
 - Diff upstream sejak titik cabang: 388 file, +30rb/−5rb baris.
 - **44 file diubah di kedua sisi.** Area terberat: `crates/engine/src/cmd/proto.rs`, `crates/doc/src/proto.rs`, `crates/ui-egui/src/present/*`, `crates/engine/src/proto_html_tests.rs`, `crates/format/src/video.rs`, `crates/mcp/src/tools.rs`, `apps/figcraft-web`, dan locale `en.toml`/`id.toml`.
 
 ### Keputusan operator (2026-12-22)
+
 - **Merge penuh**, bukan cherry-pick. Plugin contoh `dial-power`/`aod-twin`, terjemahan fi/sv, sticker dan Hugeicons ikut masuk. Keempatnya tidak diprioritaskan saat pengujian.
 - Bila konflik, perilaku Bidtech yang dipertahankan: prototipe HTML, presenter berlapis, device bars, lapisan video, `proto.wire`/`graph`/`test`, `design.*`.
 - Workflow `.github/workflows/` tetap versi kita. Nightly dan rilis upstream tidak dipakai.
 
 ### Yang diambil dan dicek secara khusus
+
 1. **Prototyping:**
    - preview pane mengikuti navigasi;
    - drag flow start ke frame lain;
@@ -45,6 +48,7 @@ Setiap langkah mengikuti alur di `AGENT-HANDOFF.md`: build, uji lokal (tes Rust,
    - perbaikan undo dan clipboard.
 
 ### Langkah
+
 - [ ] **S1 — Merge sampai sebelum bump craft-libs.**
   - Merge upstream sampai commit tepat sebelum `deps: craft-libs at storytold/craft-libs#10106 (craft-agent)`, lewat `packaging/bidtech/dev/sync-upstream.sh` di branch `sync/upstream-0.21-s1`.
   - Selesaikan konflik, lalu jalankan `cargo fmt`, clippy dan tes untuk engine, doc, format, mcp, ui-egui dan bidtech-portal.
@@ -66,6 +70,7 @@ Sinkron upstream berikutnya **manual**: hanya dijalankan bila operator memintany
 Kesan umum: `batch` dengan `onError: continue`, `snapshot_save`, `place_asset` lintas file dan `screenshot` paling membantu. Temuan di bawah berasal dari pemakaian. Penyebab di server diperiksa di tiap langkah.
 
 ### Bug
+
 - **F-b1 — Paste kehilangan layer.** `edit.copy` lalu `edit.paste` frame "Beranda" mobile kehilangan teks judul. Buat ulang kasusnya dengan tes (frame dengan teks, instance, auto layout), cari layer yang hilang, perbaiki, dan tambahkan ke sweep.
 - **F-b2 — Koneksi putus.** Muncul "connection lost", dan `open_file` baru jalan lagi setelah beberapa detik. Periksa log portal: restart, timeout sesi MCP, proxy atau Cloudflare. Sesi harus bisa dilanjutkan tanpa membuka file ulang.
 - **F-b3 — Screenshot transparan.** `screenshot` menggambar pola kotak-kotak di area transparan. Tambahkan `background: "transparent"` (PNG ber-alpha) dan sebut di deskripsi bahwa `export` adalah jalan untuk aset.
@@ -73,6 +78,7 @@ Kesan umum: `batch` dengan `onError: continue`, `snapshot_save`, `place_asset` l
 - **F-b5 — Bentuk hasil tidak seragam.** `edit.duplicate` mengembalikan `{ids}`, `node.create` mengembalikan `{id}`. Lihat F-s6.
 
 ### Saran (urutan kerja)
+
 - [ ] **F1 — Paket cepat:**
   - F-b1 (paste kehilangan layer);
   - F-b3 (screenshot transparan);
@@ -108,6 +114,7 @@ Kesan umum: `batch` dengan `onError: continue`, `snapshot_save`, `place_asset` l
   - `Retry-After` yang jelas saat server sibuk.
 
 ## Urutan gabungan
+
 1. S1 (merge tahap 1). Banyak perbaikan upstream menyentuh clipboard dan paste, jadi F-b1 dicek ulang sesudahnya.
 2. F1 dan F2 (cepat, langsung terasa oleh agen).
 3. S2 (bump craft-libs/egui).
@@ -119,4 +126,5 @@ Kesan umum: `batch` dengan `onError: continue`, `snapshot_save`, `place_asset` l
 Perkiraan kasar: 3–5 minggu.
 
 ## Perlu keputusan operator
+
 - Belum ada.
