@@ -18,7 +18,8 @@ test("inviting someone new sends them an email with the way in", async ({ page, 
   await page.getByLabel("Add a person by email").fill(guest);
   await page.locator("#grant-role").selectOption("editor");
   await page.getByRole("button", { name: "Add", exact: true }).first().click();
-  await expect(page.getByRole("status")).toContainText(`Invited ${guest}`);
+  // The page has a second, screen-reader-only status for the copy buttons.
+  await expect(page.getByRole("status").filter({ hasText: `Invited ${guest}` })).toBeVisible();
   expect(new URL(page.url()).search).toContain("embed=1");
 
   // The invitation arrived, naming the file, with a link to join that works.
