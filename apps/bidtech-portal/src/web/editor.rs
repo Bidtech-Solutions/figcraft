@@ -31,11 +31,15 @@ pub(crate) fn attr(s: &str) -> String {
     out
 }
 
-/// The editor's `index.html` with `metas` (`<meta name content>`) added at the end of its head.
-/// None: it has no `</head>`.
+/// The editor's `index.html` with `metas` (`<meta name content>`) added at the end of its head,
+/// and the portal's icon when the page names none (FigCraft's own page has no icon, so the tab
+/// would show the browser's blank one). None: it has no `</head>`.
 pub fn with_metas(index: &str, metas: &[(&str, &str)]) -> Option<String> {
     let at = index.find("</head>")?;
-    let tags: String = metas.iter().map(|(n, c)| format!("<meta name=\"{}\" content=\"{}\">\n", attr(n), attr(c))).collect();
+    let mut tags: String = metas.iter().map(|(n, c)| format!("<meta name=\"{}\" content=\"{}\">\n", attr(n), attr(c))).collect();
+    if !index[..at].contains("rel=\"icon\"") {
+        tags.push_str("<link rel=\"icon\" href=\"/static/logo.png\">\n");
+    }
     Some(format!("{}{tags}{}", &index[..at], &index[at..]))
 }
 
@@ -189,6 +193,9 @@ mod tests {
         let (head, body) = page.split_once("</head>").unwrap();
         assert!(head.contains("content=\"A &quot;B&quot; &lt;c&gt;\""), "{head}");
         assert!(!body.contains("bidtech-user"));
+        assert!(head.contains("rel=\"icon\""), "the tab shows the portal's icon: {head}");
+        let own = with_metas("<html><head><link rel=\"icon\" href=\"/a.png\"></head></html>", &[]).unwrap();
+        assert_eq!(own.matches("rel=\"icon\"").count(), 1, "a page's own icon stays the only one: {own}");
         assert!(with_metas("<html>no head end", &[]).is_none());
     }
 
