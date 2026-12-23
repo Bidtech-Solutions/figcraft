@@ -38,21 +38,21 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "design.audit",
             "Check design",
-            "{scope?: selection|page|document (default: selection when something is selected, else page), ids?: [layer ids] (instead of scope), rules?: [rule ids], minSeverity?: low|medium|high (default low), preset?: recommended|strict|accessibility (default: the file's), modes?: {collection: mode} (resolve bound colours in these variable modes; the contrast check uses them), limit?: 1000-1000000 (nodes before the report says truncated; default 50000)} → {preset, grid, modes?, scope, score, counts: {high, medium, low}, byRule: {rule: count}, nodes, limit, findings: [{rule, severity, node, path, message, fixable, suggestion?}], truncated, unchecked: [{rule, reason, layers?}]}  reads the design and reports the AI-slop tells; changes nothing (unchecked names the rules the run could not check: truncated, or a measure cap)",
+            "{scope?: selection|page|document (default: selection when something is selected, else page), ids?: [layer ids] (instead of scope), rules?: [rule ids], minSeverity?: low|medium|high (default low), preset?: recommended|strict|accessibility (default: the file's), modes?: {collection: mode} (resolve bound colours in these variable modes; the contrast check uses them), limit?: 1000-1000000 (nodes before the report says truncated; default 50000)} → {preset, grid, modes?, scope, score, counts: {high, medium, low}, byRule: {rule: count}, nodes, limit, findings: [{rule, severity, node, path, message, fixable, suggestion?}], truncated, unchecked: [{rule, reason, layers?}], note?}  reads the design and reports the AI-slop tells; changes nothing (unchecked names the rules the run could not check: truncated, or a measure cap; note says when only the selection or `ids` were checked)",
             false,
             audit_cmd
         ),
         spec!(
             "design.lint",
             "Check for broken layout",
-            "{scope?: selection|page|document (default: selection when something is selected, else page), ids?: [layer ids] (instead of scope), limit?: 1000-1000000 (nodes before the report says truncated; default 50000)} → the design.audit report for only the rules that mean something is broken, not unpolished: layout.text-overflow (a fixed text box shorter than its text), layout.text-cut (text past a clipping frame above it), layout.clipped, layout.overlap, layout.outside-screen (a layer outside its top-level frame), type.missing-font (text drawn in a stand-in font), color.contrast; whatever the file's preset; changes nothing",
+            "{scope?: selection|page|document (default: selection when something is selected, else page), ids?: [layer ids] (instead of scope), limit?: 1000-1000000 (nodes before the report says truncated; default 50000)} → the design.audit report for only the rules that mean something is broken, not unpolished: layout.text-overflow (a fixed text box shorter than its text), layout.text-outside (text past the frame it is in), layout.text-cut (text past a clipping frame further up), layout.text-overlap (text over text), layout.clipped, layout.overlap, layout.outside-screen (a layer outside its top-level frame), type.missing-font (text drawn in a stand-in font), color.contrast; whatever the file's preset; plus fallbackChars for the whole file, as file.fontReport gives them (characters an installed font lacks, drawn in another font or as missing glyphs), and fallbackCharsComplete; changes nothing",
             false,
             lint_cmd
         ),
         spec!(
             "design.fix",
             "Fix design",
-            "{scope?: selection|page|document (default: selection when something is selected, else page), ids?: [layer ids] (instead of scope), rules?: [rule ids], preset?: recommended|strict|accessibility (default: the file's), exact?: bool (with ids: repair only findings on those layers, not their descendants), limit?: 1000-1000000 (nodes the walk looks at; default 50000), dryRun?: bool (default false)} → {scope, dryRun, changed, skipped, byRule, before: {score, counts, nodes, findings}, after: {score, counts, nodes, findings}}  repairs the findings marked fixable in one undo step; content, naming and gradients are left alone",
+            "{scope?: selection|page|document (default: selection when something is selected, else page), ids?: [layer ids] (instead of scope), rules?: [rule ids], preset?: recommended|strict|accessibility (default: the file's), exact?: bool (with ids: repair only findings on those layers, not their descendants), limit?: 1000-1000000 (nodes the walk looks at; default 50000), dryRun?: bool (default false)} → {scope, dryRun, changed, skipped, byRule, before: {score, counts, nodes, findings, unchecked}, after: {score, counts, nodes, findings, unchecked}}  repairs the findings marked fixable in one undo step; content, naming and gradients are left alone (unchecked names the rules a measure cap or the node limit left partly unchecked, as in design.audit)",
             true,
             fix_cmd
         ),
@@ -125,8 +125,17 @@ fn audit_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The rules `design.lint` runs: a design that is broken, whatever the file's review settings.
-pub const LINT_RULES: [&str; 7] =
-    ["layout.text-overflow", "layout.text-cut", "layout.clipped", "layout.overlap", "layout.outside-screen", "type.missing-font", "color.contrast"];
+pub const LINT_RULES: [&str; 9] = [
+    "layout.text-overflow",
+    "layout.text-outside",
+    "layout.text-cut",
+    "layout.text-overlap",
+    "layout.clipped",
+    "layout.overlap",
+    "layout.outside-screen",
+    "type.missing-font",
+    "color.contrast",
+];
 
 fn lint_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "design.lint";
@@ -134,7 +143,16 @@ fn lint_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let limit = limit_arg(CMD, p)?;
     let filter: BTreeSet<String> = LINT_RULES.iter().map(|r| r.to_string()).collect();
     // Strict checks every rule; the filter keeps these.
-    Ok(audit::run(s.doc()?, &roots, &label, anchor, &path, Severity::Low, Some(&filter), Some(DesignPreset::Strict), BTreeMap::new(), limit))
+    let doc = s.doc()?;
+    let mut report = audit::run(doc, &roots, &label, anchor, &path, Severity::Low, Some(&filter), Some(DesignPreset::Strict), BTreeMap::new(), limit);
+    // Characters an installed font lacks (an emoji, ✓, a script it has no letters for) draw in
+    // another font or as empty boxes: the file's, as file.fontReport lists them.
+    let fallbacks = crate::fonts::fallback_chars(doc);
+    if let Some(o) = report.as_object_mut() {
+        o.insert("fallbackChars".into(), Value::Array(fallbacks.found.iter().map(crate::fonts::Fallback::to_json).collect()));
+        o.insert("fallbackCharsComplete".into(), Value::Bool(fallbacks.complete));
+    }
+    Ok(report)
 }
 
 fn contrast_cmd(s: &mut Session, p: &Value) -> Result<Value> {

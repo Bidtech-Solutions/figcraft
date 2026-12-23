@@ -39,6 +39,16 @@ fn lint_names_text_cut_by_a_clip_above_it_and_layers_outside_their_screen() {
     assert!(outside.contains(&away) && outside.contains(&past), "wholly and partly outside the open screen: {r}");
     assert!(!outside.contains(&inside_away), "only the outermost layer outside is named: {r}");
     assert!(!outside.contains(&card), "the card is inside: {r}");
+    // Text past the clipping frame it is in is text-outside's, named once.
+    let edge = make(&mut s, json!({"type": "text", "name": "Edge", "text": "A rather long title", "parent": card, "x": 150, "y": 60}));
+    let r = s.execute("design.lint", &json!({"scope": "page"})).unwrap();
+    assert!(flagged(&r, "layout.text-outside").contains(&edge), "{r}");
+    assert!(!flagged(&r, "layout.text-cut").contains(&edge), "its own frame is not named twice: {r}");
+    assert!(flagged(&r, "layout.text-cut").contains(&cut), "the clip further up still is: {r}");
+    let spills = r["findings"].as_array().unwrap().iter().filter(|f| f["rule"] == "layout.overlap").map(|f| f["message"].to_string());
+    assert!(spills.into_iter().all(|m| !m.contains("Edge")), "nor as a spill of the card: {r}");
+    s.execute("edit.delete", &json!({"ids": [edge]})).unwrap();
+    let r = s.execute("design.lint", &json!({"scope": "page"})).unwrap();
     let rules: Vec<&str> = r["findings"].as_array().unwrap().iter().filter_map(|f| f["rule"].as_str()).collect();
     assert!(rules.iter().all(|r| crate::design::LINT_RULES.contains(r)), "lint reports only its rules: {rules:?}");
 

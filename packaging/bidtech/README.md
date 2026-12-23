@@ -260,7 +260,7 @@ Skrip ini menambah remote `upstream` bila belum ada, lalu menggabungkan `upstrea
 
 Sinkron dijalankan **manual, hanya bila operator memintanya** (keputusan operator 2026-12-22).
 
-**Upstream yang sudah diserap:** storytold/figcraft sampai `f684d94e3` (versi 0.21.0, termasuk bump craft-libs, egui dan winit), digabung 2026-12-22 (S1) dan 2026-12-23 (S2). Rinciannya di `docs/bidtech/rencana-berikutnya.md`. Saat sinkron berikutnya, perbarui baris ini.
+**Upstream yang sudah diserap:** storytold/figcraft sampai `8a5c462f8` (versi 0.21, termasuk bump craft-libs, egui dan winit), digabung 2026-12-22 (S1), 2026-12-23 (S2, sampai `f684d94e3`) dan 2026-12-23 (S4, 105 commit berikutnya). Rinciannya di `docs/bidtech/rencana-berikutnya.md`. Saat sinkron berikutnya, perbarui baris ini.
 
 ## Pengecualian aturan khusus fork Bidtech
 

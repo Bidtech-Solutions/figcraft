@@ -681,3 +681,6 @@ mod flow_picker_tests;
 
 #[cfg(test)]
 mod touch_tests;
+
+#[cfg(test)]
+mod xd_links_tests;

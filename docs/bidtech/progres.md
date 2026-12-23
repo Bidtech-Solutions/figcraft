@@ -29,6 +29,7 @@ Catatan kerja untuk melanjutkan dari mana saja. Rencana: [rencana-hosting.md](re
 - [x] F8 (2026-12-23): tool `ping`, sesi agen berlanjut setelah portal restart (file terakhir disimpan di database), `Retry-After` saat server penuh.
 - [x] F5 (2026-12-23): `export_link {public: true}`: link ekspor yang bisa dibuka siapa pun yang memegangnya selama 24 jam.
 - [x] S3 (2026-12-23): dokumentasi sinkron: upstream yang diserap dan pengecualian baru dicatat di `packaging/bidtech/README.md`.
+- [x] S4 (2026-12-23): sinkron upstream kedua sampai `8a5c462f8` (105 commit): aturan audit `layout.text-outside`/`layout.text-overlap` dipadukan dengan `design.lint` tanpa temuan ganda, karakter dari font pengganti di `design.lint`.
 
 
 **Link prototipe HTML dan brief desain gabungan** (disetujui operator 2026-12-13). Rincian, ukuran dan keputusan: arsip di bawah ("Arsip: rencana link prototipe HTML dan brief desain").

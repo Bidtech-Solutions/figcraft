@@ -1,5 +1,5 @@
 //! Checks for a design that is broken rather than unpolished (Bidtech, `design.lint`): text cut off
-//! by a clipping frame above it, layers that fall outside their screen, and text set in a font the
+//! by a clipping frame above its own, layers that fall outside their screen, and text set in a font the
 //! machine doesn't have, so it draws in a stand-in.
 
 use figcraft_doc::{Node, NodeId, NodeKind, TextData};
@@ -56,9 +56,12 @@ impl Ctx<'_> {
     }
 
     /// Text that reaches past a clipping frame above it (any level up, the page aside): the part
-    /// outside is cut off. A fixed box too short for its own text is `layout.text-overflow`.
+    /// outside is cut off. A fixed box too short for its own text is `layout.text-overflow`; the
+    /// frame the text is in is `layout.text-outside`'s when that rule is checked, so one edge is
+    /// never named twice.
     fn check_text_cut(&mut self, n: &Node, path: &str) {
         let Some(text) = self.doc.world_bounds(n.id) else { return };
+        let own = super::containing_frame(self.doc, n).filter(|_| self.settings.checks("layout.text-outside")).map(|f| f.id);
         let mut up = n.parent;
         while let Some(id) = up {
             let Some(a) = self.doc.node(id) else { return };
@@ -66,6 +69,7 @@ impl Ctx<'_> {
                 return;
             }
             if a.clip
+                && Some(id) != own
                 && let Some(frame) = self.doc.world_bounds(id)
                 && !inside(frame, text)
             {

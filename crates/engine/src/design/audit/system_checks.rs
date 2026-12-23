@@ -134,8 +134,12 @@ impl Ctx<'_> {
     }
 
     /// Content siblings that overlap partly (text over text at all), outside auto layout, and
-    /// content spilling past a clipping frame; on a page, screens that overlap.
+    /// content spilling past a clipping frame; on a page, screens that overlap. Text over text and
+    /// text past its frame are left to `layout.text-overlap` and `layout.text-outside` when those
+    /// are checked: they measure the drawn lines, and one problem is named once.
     fn check_overlap(&mut self, n: &Node, path: &str) {
+        let text_pairs_elsewhere = self.settings.checks("layout.text-overlap");
+        let text_spills_elsewhere = self.settings.checks("layout.text-outside");
         if matches!(n.kind, NodeKind::Instance { .. }) || n.children.len() < 2 && !n.clip || n.children.len() > MAX_SIBLINGS {
             return;
         }
@@ -156,6 +160,9 @@ impl Ctx<'_> {
                     continue;
                 }
                 let texts = matches!(a.kind, NodeKind::Text(_)) && matches!(b.kind, NodeKind::Text(_));
+                if texts && text_pairs_elsewhere {
+                    continue;
+                }
                 if texts || n.is_page() || !(super::contains(*ra, *rb) || super::contains(*rb, *ra)) {
                     pairs.push(format!("\"{}\" × \"{}\"", super::label(a), super::label(b)));
                 }
@@ -167,6 +174,9 @@ impl Ctx<'_> {
             && let Some(frame) = self.doc.world_bounds(n.id)
         {
             for (c, r) in &kids {
+                if text_spills_elsewhere && matches!(c.kind, NodeKind::Text(_)) {
+                    continue;
+                }
                 if super::overlaps(*r, frame)
                     && !super::contains(frame, *r)
                     && (r.x1 - frame.x1 > 1.0 || frame.x0 - r.x0 > 1.0 || r.y1 - frame.y1 > 1.0 || frame.y0 - r.y0 > 1.0)

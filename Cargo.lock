@@ -3477,6 +3477,8 @@ dependencies = [
  "sha2 0.10.9",
  "tar",
  "thiserror 2.0.21",
+ "unicode-properties",
+ "unicode-script",
  "ureq",
  "wat",
  "web-time",
@@ -3715,6 +3717,7 @@ dependencies = [
  "toml",
  "wat",
  "web-time",
+ "zip",
 ]
 
 [[package]]

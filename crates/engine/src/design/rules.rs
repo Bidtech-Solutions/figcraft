@@ -155,6 +155,13 @@ pub(crate) const RULES: &[Rule] = &[
         fixable: false,
         description: "A corner radius not among the Radius/… variables, or an unstyled text's font size not among the text styles' sizes; each only when the file has those variables or text styles. Fix: variable.bind cornerRadius to a Radius/ variable, style.apply a text style",
     },
+    Rule {
+        id: "layout.text-outside",
+        severity: Severity::High,
+        fixable: false,
+        description: "A text layer runs past the edge of the frame it is in, so it is cut off or spills over",
+    },
+    Rule { id: "layout.text-overlap", severity: Severity::High, fixable: false, description: "Two visible text layers overlap, so neither reads" },
 ];
 
 pub(crate) fn rule(id: &str) -> Option<&'static Rule> {
@@ -177,6 +184,8 @@ pub(crate) fn enabled(id: &str, preset: DesignPreset) -> bool {
                     | "layout.clipped"
                     | "layout.text-cut"
                     | "type.missing-font"
+                    | "layout.text-outside"
+                    | "layout.text-overlap"
             )
         }
     }
